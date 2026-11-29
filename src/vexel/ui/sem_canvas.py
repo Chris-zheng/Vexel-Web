@@ -12,7 +12,14 @@ angle       three clicks: an arm, the vertex, the other arm
 polyline    clicks; double-click or Enter to finish
 polygon     clicks; double-click or Enter to close
 freehand    press, draw, release
-wand        one click inside a region
+wand        one click inside a region; the wheel widens or narrows the tolerance, Enter keeps it
+outline     click a particle: Segment Anything outlines it (the magic wand without it); the
+            wheel makes the outline larger or smaller (Ctrl/Cmd + wheel zooms), Shift+click or a
+            right click marks "not this", Ctrl+click adds a point, Tab the next candidate, Enter
+            keeps it, Esc drops it
+fix_*       correcting an automatic particle measurement: fix_outline (add by a click),
+            fix_draw (add by drawing), fix_delete, fix_merge (clicks, Enter), fix_split (a line),
+            fix_erase (draw around what to remove)
 circle      three or more clicks on the edge; double-click or Enter to fit
 ellipse     five or more clicks on the edge; double-click or Enter to fit
 point       each click marks one object; Enter (or another tool) ends the count
@@ -37,8 +44,11 @@ from qtpy.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QP
 from vexel.i18n import tr
 from qtpy.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
 
-AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2}
-FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1}
+AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
+               "fix_delete": 1, "fix_split": 2}  # fmt: skip
+FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
+PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
+DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
 TOOL_HINTS = {
     "pan": tr("拖动平移，滚轮缩放；点击测量可选中，拖动小圆点修改"),
     "line": tr("点击起点和终点"),
@@ -47,7 +57,14 @@ TOOL_HINTS = {
     "polyline": tr("逐点点击；双击或按回车结束"),
     "polygon": tr("逐点点击轮廓；双击或按回车闭合"),
     "freehand": tr("按住鼠标沿轮廓画，松开结束"),
-    "wand": tr("点击区域内部，自动找出连通的相似区域"),
+    "wand": tr("点击区域内部，自动找出连通的相似区域；滚轮放宽或收紧容差（Ctrl+滚轮缩放图像），回车确认，Esc 放弃"),
+    "outline": tr("点击颗粒自动勾出轮廓；滚轮放大或缩小轮廓（Ctrl+滚轮缩放图像），Shift+点击或右键点“不是这里”，Ctrl+点击补充一点，Tab 换一个候选，回车确认，Esc 放弃"),
+    "fix_outline": tr("点击漏掉的颗粒自动勾出轮廓；滚轮放大或缩小轮廓，Shift+点击或右键点“不是这里”，Tab 换一个候选，回车确认添加"),
+    "fix_delete": tr("点击要删除的颗粒（灰尘、误检）"),
+    "fix_merge": tr("依次点击应当是同一个颗粒的几部分，回车合并"),
+    "fix_split": tr("在粘在一起的颗粒之间画一条线：点击线的两端"),
+    "fix_draw": tr("按住鼠标沿颗粒轮廓画一圈，松开添加"),
+    "fix_erase": tr("按住鼠标圈出要擦掉的部分，松开擦除"),
     "circle": tr("在圆周上点击三个或更多点；双击或回车拟合"),
     "ellipse": tr("在椭圆周上点击五个或更多点；双击或回车拟合"),
     "point": tr("点击每个要计数的目标；回车结束这一组"),
@@ -109,6 +126,9 @@ class ImageView(QGraphicsView):
     point_moved = Signal(int, int, float, float)  # item id, point index, x, y
     item_clicked = Signal(int)  # item id (or -1: empty space)
     hovered = Signal(float, float)
+    prompt_click = Signal(float, float, int, bool)  # x, y, label (1 this, 0 not this), add to the outline being made
+    prompt_key = Signal(str)  # "confirm", "discard", "next", "undo"
+    prompt_wheel = Signal(int)  # wheel steps: + larger outline, - smaller
 
     def __init__(self) -> None:
         super().__init__()
@@ -137,6 +157,8 @@ class ImageView(QGraphicsView):
         self.shapes: list[tuple[int, str, Any, str, tuple[float, float], str]] = []
         self._freehand = False
         self.selected: int | None = None
+        self.prompt_active = False  # an outline is waiting to be confirmed: the wheel adjusts it
+        self._prompt_items: list[Any] = []
         self.set_tool("pan")
 
     # -- image and calibration overlay ---------------------------------------------------------
@@ -256,7 +278,7 @@ class ImageView(QGraphicsView):
         if not pts:
             return
         pen = _pen("#f59e0b", 2, dash=True)
-        if self.tool in ("point", "circle", "ellipse"):
+        if self.tool in ("point", "circle", "ellipse", "fix_merge"):
             for p in self.points:
                 self._preview.append(self.scene().addEllipse(QRectF(p.x() - 4, p.y() - 4, 8, 8), _pen("#f59e0b", 2)))
             return
@@ -416,6 +438,14 @@ class ImageView(QGraphicsView):
         return self.mapToScene(event.position().toPoint())
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self.tool in PROMPT_TOOLS and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            p = self._scene_pos(event)
+            mods = event.modifiers()
+            negative = event.button() == Qt.MouseButton.RightButton or bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            add = negative or bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
+            self.setFocus()
+            self.prompt_click.emit(p.x(), p.y(), 0 if negative else 1, add)
+            return
         if self.tool == "example" and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             p = self._scene_pos(event)
             negative = event.button() == Qt.MouseButton.RightButton or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -431,12 +461,9 @@ class ImageView(QGraphicsView):
             ids = [it.data(0) for it in self.items(event.position().toPoint()) if it.data(0) is not None]
             self.item_clicked.emit(int(ids[0]) if ids else -1)
             return super().mousePressEvent(event)
-        if self.tool == "freehand":
+        if self.tool in DRAW_TOOLS:
             self.points = [p]
             self._freehand = True
-            return
-        if self.tool == "wand":
-            self.shape_done.emit("wand", [[p.x(), p.y()]])
             return
         self._add_point(p)
 
@@ -456,9 +483,10 @@ class ImageView(QGraphicsView):
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         if self._freehand:
             pts = [[q.x(), q.y()] for q in self.points]
+            tool = self.tool
             self.cancel()
             if len(pts) >= 3:
-                self.shape_done.emit("polygon", pts)
+                self.shape_done.emit("polygon" if tool == "freehand" else tool, pts)
             return
         super().mouseReleaseEvent(event)
 
@@ -471,6 +499,12 @@ class ImageView(QGraphicsView):
 
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         key = event.key()
+        if self.tool in PROMPT_TOOLS and self.prompt_active:
+            what = {Qt.Key.Key_Return: "confirm", Qt.Key.Key_Enter: "confirm", Qt.Key.Key_Escape: "discard", Qt.Key.Key_Tab: "next",
+                    Qt.Key.Key_Backspace: "undo"}.get(key)  # fmt: skip
+            if what:
+                self.prompt_key.emit(what)
+                return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.finish()
         elif key == Qt.Key.Key_Escape:
@@ -481,9 +515,51 @@ class ImageView(QGraphicsView):
         else:
             super().keyPressEvent(event)
 
+    def focusNextPrevChild(self, forward: bool) -> bool:  # noqa: N802 - Qt: Tab picks the next outline candidate
+        if self.tool in PROMPT_TOOLS and self.prompt_active:
+            return False
+        return super().focusNextPrevChild(forward)
+
     def wheelEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        """Zoom; while an outline waits to be confirmed, the wheel makes it larger or smaller
+        (Ctrl or Cmd + wheel still zooms)."""
+        zoom_mod = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
+        if self.tool in PROMPT_TOOLS and self.prompt_active and not (event.modifiers() & zoom_mod):
+            self._wheel_rest = getattr(self, "_wheel_rest", 0) + event.angleDelta().y()
+            steps = int(self._wheel_rest / 120)  # one notch = 120; touchpads send smaller steps
+            if steps:
+                self._wheel_rest -= steps * 120
+                self.prompt_wheel.emit(steps)
+            return
         factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
         self.scale(factor, factor)
+
+    def visible_rect(self) -> tuple[float, float, float, float]:
+        """The part of the image on screen: x0, y0, x1, y1 in image pixels."""
+        r = self.mapToScene(self.viewport().rect()).boundingRect()
+        return r.left(), r.top(), r.right(), r.bottom()
+
+    def show_prompt(self, outline: list[list[float]] | None, points: list[tuple[float, float]] = (), labels: list[int] = ()) -> None:
+        """The outline waiting to be confirmed (dashed) and the clicks that made it."""
+        for it in self._prompt_items:
+            self.scene().removeItem(it)
+        self._prompt_items = []
+        self.prompt_active = outline is not None
+        if outline is None:
+            return
+        if len(outline) > 2:
+            path = QPainterPath(QPointF(*outline[0]))
+            for x, y in outline[1:]:
+                path.lineTo(QPointF(x, y))
+            path.closeSubpath()
+            item = self.scene().addPath(path, _pen("#22d3ee", 2, dash=True), QBrush(QColor(34, 211, 238, 40)))
+            item.setZValue(20)
+            self._prompt_items.append(item)
+        for (x, y), lab in zip(points, labels):
+            r = 4 / max(self.transform().m11(), 1e-6)  # 4 screen pixels at any zoom
+            dot = self.scene().addEllipse(QRectF(x - r, y - r, 2 * r, 2 * r), _pen("#ffffff", 1), QBrush(QColor("#16a34a" if lab else "#dc2626")))
+            dot.setZValue(21)
+            self._prompt_items.append(dot)
 
 
 class ProfilePlot(QGraphicsView):

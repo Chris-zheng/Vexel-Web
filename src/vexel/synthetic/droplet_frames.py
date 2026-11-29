@@ -136,7 +136,7 @@ def sample(size: int | tuple[int, int] = 256, seed: int = 0, *, scene: str | Non
     h, w = (size, size) if isinstance(size, int) else size
     scene = scene or str(rng.choice(SCENES, p=[0.35, 0.2, 0.2, 0.25]))
     style = cell_style or str(rng.choice(CELL_STYLES, p=[0.45, 0.35, 0.2]))
-    dd = float(np.exp(rng.uniform(np.log(24), np.log(min(130, 0.7 * min(h, w))))))
+    dd = float(np.exp(rng.uniform(np.log(16), np.log(min(130, 0.7 * min(h, w))))))
     cd = float(np.clip(dd * rng.uniform(0.07, 0.22), 4, 16))
     lam = rng.uniform(0.2, 2.5)
     drops, geo = _layout(scene, h, w, dd, rng)

@@ -61,6 +61,8 @@ class AnalysisSpec(BaseModel):
     region: list[float] | None = None  # [x0, y0, x1, y1] image pixels; None: the whole micrograph
     params: dict[str, Any] = Field(default_factory=dict)
     name: str = ""
+    edits: list[dict[str, Any]] = Field(default_factory=list)  # particle corrections (vexel.packs.sem.corrections), image pixels
+    checked: bool = False  # a person checked every particle: usable as training data even without edits
 
 
 @dataclass
@@ -228,11 +230,23 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
         from vexel.plugins import load_model
 
         labels = load_model(p["model"]).instances(np.asarray(a, np.float32), 0)
+    status: list[str] = []
+    if spec.edits:
+        from vexel.packs.sem.corrections import apply
+
+        if labels is None:  # the threshold route's particles, before measuring
+            labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
+                               smooth=p["smooth"], mask=mask)["labels"]  # fmt: skip
+        labels, status = apply(labels, spec.edits, (X0, Y0))
     res = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask,
                     solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
-    if labels is not None:
+    if p.get("model"):
         an.warnings.insert(0, f"颗粒由模型 {p['model']} 找出（尺寸与形状按同样方法测量）")
+    if spec.edits:
+        missed = sum(st != "applied" for st in status)
+        an.warnings.insert(0, f"含 {len(spec.edits)} 处人工修正" + (f"（{missed} 处没有作用：指向的颗粒已不存在）" if missed else ""))
+        an.extra["edit_status"] = status
     sm = res["summary"]
     an.summary = [("particles", "颗粒数", sm["particles"], "count"), ("at_border", "被边界截断（未计入）", sm["at_border"], "count")]
     if sm.get("diameter_mean") is not None:

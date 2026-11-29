@@ -118,12 +118,15 @@ class OnnxInstances:
         return to_instances(maps[3 * head : 3 * head + 3], min_area=self.min_area(head) if min_area is None else min_area)
 
 
-def _loader(card: ModelCard) -> OnnxInstances:
+def _loader(card: ModelCard) -> Any:
+    if card.task == "segment.prompt":
+        from vexel.runtime.prompt import load
+
+        return load(card.ref)
     return OnnxInstances(card)
 
 
-def installed() -> list[tuple[ModelCard, Path]]:
-    """Imported models on this computer (newest version last), with their folders."""
+def _cards(task: str) -> list[tuple[ModelCard, Path]]:
     root = models_dir()
     out = []
     for p in sorted(root.glob(f"*/*/{CARD}")) if root.exists() else []:
@@ -131,9 +134,19 @@ def installed() -> list[tuple[ModelCard, Path]]:
             card = card_from_json(json.loads(p.read_text(encoding="utf-8")))
         except Exception:  # noqa: BLE001  a damaged folder is skipped (and shown by `vexel models list`)
             continue
-        if card.framework == "onnx" and card.task == "segment.instances":
+        if card.framework == "onnx" and card.task == task:
             out.append((card, p.parent))
     return out
+
+
+def installed() -> list[tuple[ModelCard, Path]]:
+    """Imported instance models on this computer (newest version last), with their folders."""
+    return _cards("segment.instances")
+
+
+def prompt_models() -> list[tuple[ModelCard, Path]]:
+    """Imported Segment Anything models (click-to-outline), with their folders."""
+    return _cards("segment.prompt")
 
 
 def register_installed() -> list[str]:
@@ -141,7 +154,7 @@ def register_installed() -> list[str]:
     from vexel.plugins import _MODELS, register_model
 
     done = []
-    for card, _ in installed():
+    for card, _ in installed() + prompt_models():
         if card.ref not in _MODELS:
             register_model(card, _loader)
             done.append(card.ref)
@@ -204,8 +217,10 @@ def check(folder: str | Path) -> Check:
         raise ImportError_(f"缺少 {CARD}：这不是 Vexel 导出的模型") from None
     except Exception as e:  # noqa: BLE001
         raise ImportError_(f"模型卡无法读取：{e}") from None
-    if card.task != "segment.instances" or card.framework != "onnx":
-        raise ImportError_(f"不支持的模型类型：{card.task} / {card.framework}（目前只支持 ONNX 实例分割）")
+    if card.framework != "onnx" or card.task not in ("segment.instances", "segment.prompt"):
+        raise ImportError_(f"不支持的模型类型：{card.task} / {card.framework}（支持 ONNX 实例分割与 Segment Anything）")
+    if card.task == "segment.prompt":
+        return _check_prompt(folder, raw, card)
     weights = folder / (card.file or WEIGHTS)
     if Path(card.file).is_absolute() or card.file not in ("", WEIGHTS) or not weights.exists():
         raise ImportError_(f"缺少权重文件 {WEIGHTS}")
@@ -242,6 +257,72 @@ def check(folder: str | Path) -> Check:
     return Check(card, diff, found, seconds)
 
 
+def _files(raw: dict[str, Any], card: ModelCard) -> list[str]:
+    """Every file of an exported model: card, weights (one, or encoder + decoder), acceptance, licence."""
+    names = [CARD, card.file or WEIGHTS] + [f["file"] for f in (card.output.get("files") or {}).values()]
+    names.append((raw.get("acceptance") or {}).get("file", ACCEPTANCE))
+    return list(dict.fromkeys(names)) + ["LICENSE"]
+
+
+def _check_prompt(folder: Path, raw: dict[str, Any], card: ModelCard) -> Check:
+    """A Segment Anything export: both files' checksums, then the acceptance clicks must give
+    the same outlines here (at least 99 % of the pixels agree)."""
+    import time
+
+    from vexel.runtime.prompt import SamOnnx
+
+    enc = folder / card.file
+    files = card.output.get("files") or {}
+    if "decoder" not in files:
+        raise ImportError_("模型卡没有列出解码器文件（decoder）")
+    dec = folder / files["decoder"]["file"]
+    for path, want in ((enc, card.sha256), (dec, files["decoder"].get("sha256", ""))):
+        if not path.exists():
+            raise ImportError_(f"缺少 {path.name}")
+        if not want or sha256(path) != want:
+            raise ImportError_(f"{path.name} 与模型卡的 SHA-256 不一致：文件不完整或被改动过")
+    if not card.training_data:
+        raise ImportError_("模型卡没有列出训练数据及其许可证")
+    acc = raw.get("acceptance") or {}
+    acc_path = folder / acc.get("file", ACCEPTANCE)
+    if not acc or not acc_path.exists() or sha256(acc_path) != acc.get("sha256"):
+        raise ImportError_(f"缺少验收图片（{ACCEPTANCE}），或它与模型卡的 SHA-256 不一致")
+    with np.load(acc_path) as z:
+        image, points, labels, crop, masks = z["image"], z["points"], z["labels"], tuple(int(v) for v in z["crop"]), z["masks"]
+    t0 = time.perf_counter()
+    try:
+        sam = SamOnnx(enc, dec, device="cpu")
+        got = sam.predict(image, [tuple(p) for p in points], labels.tolist(), crop=crop)
+    except Exception as e:  # noqa: BLE001
+        raise ImportError_(f"模型在这台电脑上无法运行：{type(e).__name__}: {e}") from None
+    agree = [float(np.mean((got.logits[k] > 0) == masks[k])) for k in range(len(masks))]
+    if min(agree) < 0.99:
+        raise ImportError_(f"验收图片上的轮廓与导出时不一致（一致的像素 {min(agree):.1%}）")
+    return Check(card, 1.0 - min(agree), [[int(m.sum()) for m in masks]], time.perf_counter() - t0)
+
+
+def write_prompt_acceptance(folder: str | Path) -> dict[str, Any]:
+    """Acceptance clicks for a Segment Anything export (``vexel.train.sam_export``): a test
+    image, two clicks and the three outlines they give, recorded in ``card.json``."""
+    from vexel.runtime.prompt import SamOnnx
+
+    folder = Path(folder)
+    raw = json.loads((folder / CARD).read_text(encoding="utf-8"))
+    card = card_from_json(raw)
+    rng = np.random.default_rng(0)
+    img = rng.normal(100, 8, (400, 400)).astype(np.float32)
+    yy, xx = np.mgrid[0:400, 0:400]
+    img[(yy - 200) ** 2 + (xx - 180) ** 2 < 50**2] += 90
+    img[(yy - 200) ** 2 + (xx - 260) ** 2 < 35**2] += 70
+    points, labels, crop = np.array([[180.0, 200.0], [265.0, 200.0]], np.float32), np.array([1, 0], np.int32), np.array([0, 0, 400, 400])
+    sam = SamOnnx(folder / card.file, folder / card.output["files"]["decoder"]["file"], device="cpu")
+    r = sam.predict(img, [tuple(p) for p in points], labels.tolist(), crop=tuple(int(v) for v in crop))
+    np.savez_compressed(folder / ACCEPTANCE, image=img, points=points, labels=labels, crop=crop, masks=r.logits > 0)
+    raw["acceptance"] = {"file": ACCEPTANCE, "sha256": sha256(folder / ACCEPTANCE), "clicks": 2}
+    (folder / CARD).write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return raw["acceptance"]
+
+
 def import_model(src: str | Path, *, replace: bool = False) -> Check:
     """Check and install an exported model (a folder or a .zip). Returns the check."""
     src = Path(src)
@@ -268,8 +349,10 @@ def import_model(src: str | Path, *, replace: bool = False) -> Check:
             unregister(result.card.ref)
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
-        for name in (CARD, WEIGHTS, ACCEPTANCE):
-            shutil.copy2(folder / name, dest / name)
+        raw = json.loads((folder / CARD).read_text(encoding="utf-8"))
+        for name in _files(raw, result.card):
+            if (folder / name).exists():
+                shutil.copy2(folder / name, dest / name)
         register_installed()
         return result
     finally:
@@ -287,7 +370,7 @@ def unregister(ref: str) -> None:
 def remove(ref: str) -> None:
     """Delete an imported model from this computer (results made with it keep its card in their
     provenance)."""
-    for card, folder in installed():
+    for card, folder in installed() + prompt_models():
         if card.ref == ref:
             unregister(ref)
             shutil.rmtree(folder)
@@ -297,5 +380,5 @@ def remove(ref: str) -> None:
     raise KeyError(f"没有导入过 {ref}")
 
 
-__all__ = ["ACCEPTANCE", "CARD", "WEIGHTS", "Check", "ImportError_", "OnnxInstances", "check", "import_model", "installed",
-           "register_installed", "remove", "supported", "with_head", "write_acceptance"]  # fmt: skip
+__all__ = ["ACCEPTANCE", "CARD", "WEIGHTS", "Check", "ImportError_", "OnnxInstances", "check", "import_model", "installed", "prompt_models",
+           "register_installed", "remove", "supported", "with_head", "write_acceptance", "write_prompt_acceptance"]  # fmt: skip

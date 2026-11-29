@@ -27,7 +27,7 @@ HEADS = {"particles": "颗粒", "droplets": "液滴", "cells": "细胞"}
 
 
 def describe(card: Any) -> tuple[str, str, str]:
-    heads = "、".join(HEADS.get(h, h) for h in card.output.get("heads") or [])
+    heads = "、".join(HEADS.get(h, h) for h in card.output.get("heads") or []) or ("点选轮廓（Segment Anything）" if card.task == "segment.prompt" else "")
     data = "；".join(f"{d.name}（{d.license}）" for d in card.training_data)
     use = {True: "可以商用", False: "不可商用", None: "许可证未知"}[card.commercial_use]
     return heads, data, use
@@ -75,9 +75,9 @@ class ModelsDialog(QDialog):
         self.refresh()
 
     def refresh(self) -> None:
-        from vexel.runtime.model_store import installed
+        from vexel.runtime.model_store import installed, prompt_models
 
-        items = installed()
+        items = installed() + prompt_models()
         self.table.setRowCount(len(items))
         for i, (card, _folder) in enumerate(items):
             heads, data, use = describe(card)
@@ -112,7 +112,8 @@ class ModelsDialog(QDialog):
         self.refresh()
         self.changed.emit()
         heads, data, use = describe(result.card)
-        QMessageBox.information(self, tr("已导入"), tr(f"{result.card.ref}：找{heads}。验收图片上的结果与导出时一致"
+        heads = heads if result.card.task == "segment.prompt" else f"找{heads}"
+        QMessageBox.information(self, tr("已导入"), tr(f"{result.card.ref}：{heads}。验收图片上的结果与导出时一致"
                                                      f"（最大差 {result.max_difference:.3f}）。训练数据：{data}；{use}。"))  # fmt: skip
         return True
 

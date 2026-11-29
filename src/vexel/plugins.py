@@ -57,6 +57,7 @@ TASKS = {
     "segment.classes": ({"image"}, {"labels"}),
     "count.inclusions": ({"image", "labels"}, {"table", "labels"}),
     "classify.objects": ({"image", "labels"}, {"table"}),
+    "segment.prompt": ({"image"}, {"labels"}),  # Segment Anything: an outline from clicks (vexel.runtime.prompt)
 }
 NON_COMMERCIAL = ("nc", "non-commercial", "noncommercial", "research only", "academic")
 

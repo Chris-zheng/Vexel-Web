@@ -51,7 +51,7 @@ TASKS: dict[str, Task] = {
                           {"particle_diameter_px": [6, 60], "polarity": "bright or dark particles"}),
     "droplet_cells": Task("droplet_cells", "vexel-droplet-cells", ("droplets", "cells"), (40, 6),
                           "brightfield droplets and the cells (or beads) inside them",
-                          {"droplet_diameter_px": [24, 130], "cell_diameter_px": [4, 16], "polarity": "brightfield (bright background)"}),
+                          {"droplet_diameter_px": [16, 130], "cell_diameter_px": [4, 16], "polarity": "brightfield (bright background)"}),
 }  # fmt: skip
 
 __all__ = ["TASKS", "Task"]

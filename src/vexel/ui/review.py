@@ -219,6 +219,15 @@ class ReviewWindow(QMainWindow):
             self.tool_buttons[key] = b
             tools.addWidget(b)
             b.toggled.connect(lambda on, k=key: on and self.set_tool(k))
+        self.edit_target = QComboBox()
+        self.edit_target.addItem(f"改{self.adapter.object_name}轮廓", self.adapter.labels)
+        marks = self.inspector.review.marks if self.inspector.review else None
+        if marks:
+            self.edit_target.addItem("改细胞位置", marks)
+            self.edit_target.setToolTip("删除、补画、擦除、合并作用于液滴轮廓还是细胞。改细胞位置时，该液滴的细胞数随之更新；"
+                                        "改过细胞位置的帧导出训练包时也带上细胞标注")  # fmt: skip
+        self.edit_target.setVisible(bool(marks))
+        tools.addWidget(self.edit_target)
         tools.addStretch(1)
         self.zoom_btn = QPushButton("放大选中")
         self.zoom_btn.setCheckable(True)
@@ -385,6 +394,7 @@ class ReviewWindow(QMainWindow):
         self.frame = t
         image, labels, marks = self.inspector.view(t)
         self._labels = labels
+        self._marks = marks
         self.canvas.set_image(overlay_rgb(image, labels, marks))
         self.caption.setText(f"第 {t} 帧 / 共 {self.inspector.n_frames} 帧 · 红线为轮廓" + ("，黄圈为检出的细胞" if marks is not None else ""))
         self.prev_btn.setEnabled(t > 0)
@@ -473,30 +483,69 @@ class ReviewWindow(QMainWindow):
         self.inspector.invalidate(edit.frame)
         self._fill_edits()
 
+    def _target(self) -> str:
+        return self.edit_target.currentData() or self.adapter.labels
+
+    def _cells(self) -> bool:
+        return self._target() != self.adapter.labels
+
     def _on_click(self, y: float, x: float) -> None:
         tool = getattr(self, "tool", "select")
-        labels_ref = self.adapter.labels
+        labels_ref = self._target()
         if tool == "select":
             self.select(y, x)
             return
         if tool == "delete":
-            if not self._labels[int(round(np.clip(y, 0, self._labels.shape[0] - 1))), int(round(np.clip(x, 0, self._labels.shape[1] - 1)))]:
-                self.status.setText("这里没有轮廓。")
+            shown = self._marks if self._cells() else self._labels
+            if shown is None or not shown[int(round(np.clip(y, 0, shown.shape[0] - 1))), int(round(np.clip(x, 0, shown.shape[1] - 1)))]:
+                self.status.setText("这里没有细胞。" if self._cells() else "这里没有轮廓。")
                 return
             self._record(Edit(kind="labels.delete", target=labels_ref, frame=self.frame, at=(y, x)))
+            self._sync_cells([(y, x)])
         elif tool == "merge":
             if self._merge_first is None:
                 self._merge_first = (y, x)
                 self.status.setText("再点要合并的另一个目标。")
                 return
             self._record(Edit(kind="labels.merge", target=labels_ref, frame=self.frame, points=[self._merge_first, (y, x)]))
+            self._sync_cells([self._merge_first, (y, x)])
             self._merge_first = None
         self.show_frame(self.frame)
 
     def _on_circle(self, y: float, x: float, r: float) -> None:
         kind = "labels.paint" if getattr(self, "tool", "") == "paint" else "labels.erase"
-        self._record(Edit(kind=kind, target=self.adapter.labels, frame=self.frame, shape={"circle": [y, x, r]}))
+        self._record(Edit(kind=kind, target=self._target(), frame=self.frame, shape={"circle": [y, x, r]}))
+        self._sync_cells([(y, x)])
         self.show_frame(self.frame)
+
+    def _sync_cells(self, points: list[tuple[float, float]]) -> None:
+        """After a cell was deleted, added, merged or erased: set the cell count of the droplets
+        at ``points`` to the cells now marked in them (a cell belongs to the droplet its centre
+        lies in), so the count and the positions agree."""
+        if not self._cells():
+            return
+        from scipy import ndimage as ndi
+
+        field = next((f for f in self.adapter.fields if f.key == "n_inclusions"), None)
+        if field is None:
+            return
+        _, labels, marks = self.inspector.view(self.frame)
+        if marks is None:
+            return
+        n = int(marks.max())
+        centres = ndi.center_of_mass(np.ones_like(marks), marks, range(1, n + 1)) if n else []
+        owner = [int(labels[min(int(round(cy)), labels.shape[0] - 1), min(int(round(cx)), labels.shape[1] - 1)]) for cy, cx in centres]
+        done = set()
+        for y, x in points:
+            d = int(labels[int(np.clip(round(y), 0, labels.shape[0] - 1)), int(np.clip(round(x), 0, labels.shape[1] - 1))])
+            if not d or d in done:
+                continue
+            done.add(d)
+            cy, cx = ndi.center_of_mass(labels == d)
+            count = sum(o == d for o in owner)
+            self._record(Edit(kind="table.set", target=field.target, frame=self.frame, at=(float(cy), float(cx)), values={field.key: count}))
+        if done:
+            self.status.setText(f"已按标出的细胞更新细胞数（{len(done)} 个液滴）。")
 
     def set_fields(self) -> None:
         obj = self.selected

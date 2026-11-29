@@ -1026,9 +1026,10 @@ def cmd_models(args: argparse.Namespace) -> int:
         why = store.supported()
         if why:
             print(why)
-        items = store.installed()
+        items = store.installed() + store.prompt_models()
         for card, folder in items:
-            print(f"{card.ref:48s} {','.join(card.output.get('heads') or []):18s} commercial use: {card.commercial_use}  {folder}")
+            what = ",".join(card.output.get("heads") or []) or ("click-to-outline" if card.task == "segment.prompt" else "")
+            print(f"{card.ref:48s} {what:18s} commercial use: {card.commercial_use}  {folder}")
         if not items:
             print("no imported models")
         return 0
@@ -1041,6 +1042,21 @@ def cmd_models(args: argparse.Namespace) -> int:
         print(f"removed {args.ref}")
         return 0
     return 2
+
+
+def cmd_sem_bundle(args: argparse.Namespace) -> int:
+    """Corrected or checked particle measurements as training data (vexel.packs.sem.annotate)."""
+    from vexel.packs.sem.annotate import bundle_from_files
+    from vexel.train.bundle import BundleError
+
+    try:
+        sha, n = bundle_from_files(args.images, args.out, license=args.license, customer=args.customer, use_ocr=not args.no_ocr)
+    except (BundleError, OSError) as e:
+        print(f"no bundle: {e}")
+        return 2
+    print(f"{args.out}: {n} measurement(s)\nsha256 {sha}\nin a job: "
+          f"{json.dumps({'path': str(args.out), 'sha256': sha, 'license': args.license, 'customer': args.customer}, ensure_ascii=False)}")  # fmt: skip
+    return 0
 
 
 def cmd_sem_report(args: argparse.Namespace) -> int:
@@ -1678,6 +1694,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--no-3d", action="store_true", help="leave out the tilt 3D reconstruction even when the record has one")
     c.add_argument("--no-ocr", action="store_true")
     c.set_defaults(func=cmd_sem_report)
+    c = ssub.add_parser("bundle", help="a training bundle from the particle measurements of these images that were corrected or checked")
+    c.add_argument("images", nargs="+")
+    c.add_argument("--out", required=True, type=Path, help="bundle .zip to write")
+    c.add_argument("--license", required=True, help="licence of these images (who owns them, may they be used for training)")
+    c.add_argument("--customer", action="store_true", help="the images belong to an organisation (cloud training only with its consent)")
+    c.add_argument("--no-ocr", action="store_true")
+    c.set_defaults(func=cmd_sem_bundle)
     c = ssub.add_parser("info", help="instrument metadata of an SEM image")
     c.add_argument("file")
     c.add_argument("--json", action="store_true")

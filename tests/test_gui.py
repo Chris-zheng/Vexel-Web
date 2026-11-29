@@ -364,6 +364,43 @@ def test_review_window_records_edits_and_reruns(app, hard_run):
     _dispose(w)
 
 
+def test_review_window_edits_cell_positions_and_their_count(app, hard_run, tmp_path):
+    """Cell positions can be corrected; the droplet's cell count follows, and the frame's cells
+    go into a training bundle (0.8 step C)."""
+    import shutil
+
+    from vexel.train.bundle import from_run
+    from vexel.ui.review import ReviewWindow
+
+    run = tmp_path / "run"
+    shutil.copytree(hard_run, run)
+    (run / "corrections.json").unlink(missing_ok=True)
+    w = ReviewWindow(run)
+    w.warn = lambda *a: pytest.fail(f"unexpected warning {a}")
+    assert w.edit_target.isVisibleTo(w) and w.edit_target.count() == 2
+    w.queue.setCurrentRow(0)
+    y, x = w.selected["y"], w.selected["x"]
+    _, labels, marks = w.inspector.view(w.frame)
+    d = int(labels[int(round(y)), int(round(x))])
+    w.edit_target.setCurrentIndex(1)  # cells
+    w.tool_buttons["paint"].setChecked(True)
+    w._on_circle(y, x, 2.5)  # a cell in the middle of the droplet
+    kinds = [(e.kind, e.target) for e in w.corrections.edits]
+    assert kinds[0] == ("labels.paint", w.inspector.review.marks) and kinds[1][0] == "table.set"
+    _, labels, marks = w.inspector.view(w.frame)
+    from scipy import ndimage as ndi
+
+    n = int(marks.max())
+    in_drop = sum(int(labels[int(round(cy)), int(round(cx))]) == d for cy, cx in ndi.center_of_mass(np.ones_like(marks), marks, range(1, n + 1)))
+    assert w.corrections.edits[1].values == {"n_inclusions": in_drop}
+    w.edit_target.setCurrentIndex(0)
+    w.tool_buttons["delete"].setChecked(True)
+    w._on_click(y, x)  # the droplet outline
+    b = from_run(run, license="test", customer=False)
+    assert len(b.samples) == 1 and set(b.samples[0].labels) == {"droplets", "cells"}
+    _dispose(w)
+
+
 def test_review_button_on_results(window, hard_run):
     window.load_results(hard_run)
     assert window.review_btn.isVisibleTo(window)
@@ -1404,3 +1441,58 @@ def test_feature_audit_previews_are_hidden(app, tmp_path, monkeypatch):
     s = SemWindow()
     assert "nested" in [s.recipe.itemData(i) for i in range(s.recipe.count())]
     _dispose(s)
+
+
+def test_sem_outline_tool_wheel_and_particle_corrections(app, tmp_path, monkeypatch):
+    """Click-to-outline without Segment Anything falls back to the magic wand; the wheel widens or
+    narrows it; corrections change the automatic particle count and export as training data."""
+    import tifffile
+    from scipy import ndimage as ndi
+
+    from vexel.synthetic.particles import sample
+    from vexel.train.bundle import read
+    from vexel.ui.sem_window import SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))  # no models imported: no SAM
+    img, lab, spec = sample(320, seed=900_000_021, layout="isolated")
+    tifffile.imwrite(tmp_path / "p.tif", np.clip((img - img.min()) / np.ptp(img) * 255, 0, 255).astype(np.uint8))
+    w = SemWindow()
+    assert w.open_path(tmp_path / "p.tif", wait=True)
+    pid = max((i for i in np.unique(lab)[1:]), key=lambda i: ((lab == i).sum() if 80 < ndi.center_of_mass(lab == i)[0] < 240 else 0))
+    d = ndi.distance_transform_edt(lab == pid)
+    y, x = (float(v) for v in np.unravel_index(d.argmax(), d.shape))
+    w.set_tool("outline")
+    w.prompt_click(x, y)
+    assert w._prompt is not None and not w._prompt["sam"] and w.view.prompt_active
+    a0 = w._prompt_mask().sum()
+    w.prompt_wheel(-3)
+    assert w._prompt["tolerance"] == pytest.approx(0.35) and w._prompt_mask().sum() <= a0
+    w.prompt_click(x, y, 0, True)  # "not this" needs SAM: refused, the outline stays
+    assert len(w._prompt["points"]) == 1
+    item = w._prompt_confirm()
+    assert item.kind == "polygon" and item.params["source"].startswith("wand") and not w.view.prompt_active
+    w.set_tool("wand")
+    w.prompt_click(x, y)
+    w.prompt_wheel(2)
+    item = w._prompt_confirm()
+    assert item.kind == "wand" and item.params["tolerance"] == pytest.approx(0.6)  # recomputable from seed and tolerance
+    w.run_analysis("particles", None, feature="dark" if spec.dark else "bright")
+    count = lambda: dict((k, v) for k, _, v, _ in w.analyses[0].summary)["particles"]  # noqa: E731
+    n0 = count()
+    assert w.fix_box.isVisibleTo(w)
+    w.set_tool("fix_delete")
+    assert w.fix_buttons["fix_delete"].isChecked()
+    w._shape_done("fix_delete", [[x, y]])
+    assert count() == n0 - 1 and w.ms.analyses[0].edits[-1]["kind"] == "delete"
+    w.set_tool("fix_outline")
+    w.prompt_click(x, y)
+    while w._prompt_mask().sum() > 1.3 * (lab == pid).sum() and w._prompt["tolerance"] > 0.1:  # narrow the wand until it holds the particle
+        w.prompt_wheel(-1)
+    w._prompt_key("confirm")
+    assert count() == n0 and w.ms.analyses[0].edits[-1]["kind"] == "add"
+    w.undo()
+    assert count() == n0 - 1
+    w.fix_checked.setChecked(True)
+    sha, n = w.export_training(tmp_path / "b.zip", license="own", customer=False)
+    assert n == 1 and read(tmp_path / "b.zip", sha, "sem_particles").samples[0].labels["particles"].max() >= n0 - 1
+    _dispose(w)

@@ -115,9 +115,10 @@ def read(path: str | Path, expect_sha256: str | None = None, task: str | None = 
 
 
 def from_run(run_dir: str | Path, *, license: str, customer: bool, frames: list[int] | None = None) -> Bundle:
-    """The frames of a reviewed droplet run whose droplet outlines a person corrected (or
-    ``frames``), with the corrected outlines as the droplet annotation. Cells are annotated
-    only in frames where their marks were corrected too."""
+    """The frames of a reviewed droplet run where a person corrected droplet outlines or cell
+    positions (or ``frames``): the corrected outlines are the droplet annotation (a person
+    looking at a frame checks its outlines); cells are annotated only in frames where their
+    positions were corrected."""
     from vexel.engine.review import FrameInspector
 
     ins = FrameInspector(run_dir)
@@ -125,11 +126,11 @@ def from_run(run_dir: str | Path, *, license: str, customer: bool, frames: list[
     if rv is None:
         raise BundleError("the run's recipe has no review section")
     edits = ins.corrections.label_edits()
-    edited = sorted(edits.get(rv.labels, {}))
+    marks_edited = set(edits.get(rv.marks, {})) if rv.marks else set()
+    edited = sorted(set(edits.get(rv.labels, {})) | marks_edited)  # outlines or cell positions corrected
     frames = edited if frames is None else frames
     if not frames:
-        raise BundleError("no corrected frames: correct the droplet outlines of some frames in the review window first")
-    marks_edited = set(edits.get(rv.marks, {})) if rv.marks else set()
+        raise BundleError("no corrected frames: correct the droplet outlines or cell positions of some frames in the review window first")
     samples = []
     for t in frames:
         image, labels, marks = ins.view(t)

@@ -55,17 +55,21 @@ from qtpy.QtWidgets import (
 
 from vexel.i18n import tr
 from vexel.ui.sem_canvas import TOOL_HINTS, ImageView, ProfilePlot
+
+FIX_TOOLS = [("fix_outline", "点选添加"), ("fix_draw", "画轮廓添加"), ("fix_delete", "删除"), ("fix_merge", "合并"), ("fix_split", "切开"),
+             ("fix_erase", "擦除")]  # fmt: skip
+SAM_STEP, WAND_STEP = 0.5, 0.05  # one wheel notch: SAM logit threshold, magic-wand tolerance
 from vexel.ui.widgets import heading, muted
 
 VENDORS = {"thermo_fisher": tr("Thermo Fisher（FEI）"), "zeiss": "Zeiss", "tescan": "TESCAN", "hitachi": "Hitachi", "jeol": "JEOL", "imagej": tr("ImageJ 标定")}
 SOURCES = {"metadata": tr("仪器元数据"), "databar": tr("信息栏比例尺识别"), "manual": tr("手动"), "none": tr("无")}
 STATE_COLOURS = {"confirmed": "#16a34a", "pending": "#d97706", "none": "#dc2626"}
-TOOLS = [("pan", tr("选择"), "V"), ("line", tr("长度"), "L"), ("polyline", tr("折线"), "Shift+L"), ("polygon", tr("面积"), "A"), ("freehand", tr("自由画"), "F"),
+TOOLS = [("pan", tr("选择"), "V"), ("outline", tr("点选轮廓"), "S"), ("line", tr("长度"), "L"), ("polyline", tr("折线"), "Shift+L"), ("polygon", tr("面积"), "A"), ("freehand", tr("自由画"), "F"),
          ("wand", tr("魔棒"), "W"), ("angle", tr("角度"), "G"), ("point", tr("计数"), "N"), ("circle", tr("圆"), "C"), ("ellipse", tr("椭圆"), "E"),
          ("profile", tr("线剖面"), "P")]  # fmt: skip
 PREVIEW_RECIPES = ("nested", "traces")  # listed only with VEXEL_PREVIEW=1 (0.8 feature audit)
 SYNTHETIC_ONLY = ("lines", "holes", "layers", "profile", "tip", "pores", "fibres")  # accepted on synthetic images only so far
-CORE_TOOLS = ("pan", "line", "polygon", "point")  # on the toolbar; the others under "更多工具"
+CORE_TOOLS = ("pan", "outline", "line", "point")  # 面积 (polygon) under "更多工具": click-to-outline covers most areas (gate 1: <= 12 controls)  # on the toolbar; the others under "更多工具"
 EDGE_METHODS = [("threshold", tr("阈值（50% 等）")), ("gradient", tr("最大梯度")), ("peak", tr("亮边峰值"))]
 TAB_CALIBRATION, TAB_PROCESSING, TAB_MEASURE, TAB_AUTO, TAB_3D = range(5)
 
@@ -320,6 +324,11 @@ class SemWindow(QMainWindow):
         self.view.point_moved.connect(self._point_moved)
         self.view.item_clicked.connect(self._select)
         self.view.hovered.connect(self._hover)
+        self.view.prompt_click.connect(self.prompt_click)
+        self.view.prompt_key.connect(self._prompt_key)
+        self.view.prompt_wheel.connect(self.prompt_wheel)
+        self._prompt: dict[str, Any] | None = None  # the outline being made by clicks
+        self._sam: Any = None  # Segment Anything (loaded on first use)
         self._build_toolbar()
 
         central = QWidget()
@@ -418,7 +427,7 @@ class SemWindow(QMainWindow):
         self.more_btn.setText(tr("更多工具"))
         self.more_btn.setMenu(self.more_menu)
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.more_btn.setToolTip(tr("折线、自由画、魔棒、角度、圆、椭圆、线剖面"))
+        self.more_btn.setToolTip(tr("面积、折线、自由画、魔棒、角度、圆、椭圆、线剖面"))
         bar.addWidget(self.more_btn)
         group.triggered.connect(self._tool_chosen)
         self.tool_actions["pan"].setChecked(True)
@@ -453,6 +462,8 @@ class SemWindow(QMainWindow):
         m.addAction(self.load_act)
         m.addAction(self.export_act)
         m.addSeparator()
+        self.training_act = m.addAction(tr("导出训练包（修正过的颗粒）…"))
+        self.training_act.triggered.connect(self._export_training_dialog)
         self.models_act = m.addAction(tr("模型（导入、删除）…"))
         self.models_act.triggered.connect(self.open_models)
         m = menus.addMenu(tr("编辑"))
@@ -479,6 +490,7 @@ class SemWindow(QMainWindow):
 
     def _models_changed(self) -> None:
         """Offer the newly imported (or no longer removed) models in the settings, keeping the rest."""
+        self._sam = None  # Segment Anything may have been imported or removed
         if not getattr(self, "_auto_widgets", None):
             return
         params = self._recipe_params()
@@ -810,6 +822,32 @@ class SemWindow(QMainWindow):
         v.addLayout(xrow)
         self.example_info = muted("")
         v.addWidget(self.example_info)
+        # correct the particles themselves: the corrected particles are also training data
+        from qtpy.QtWidgets import QGridLayout
+
+        self.fix_box = QWidget()
+        fl = QVBoxLayout(self.fix_box)
+        fl.setContentsMargins(0, 4, 0, 4)
+        fl.addWidget(QLabel(tr("<b>修正颗粒</b>")))
+        grid = QGridLayout()
+        self.fix_buttons: dict[str, QPushButton] = {}
+        for i, (tool, label) in enumerate(FIX_TOOLS):
+            b = QPushButton(tr(label))
+            b.setCheckable(True)
+            b.setToolTip(TOOL_HINTS[tool])
+            b.toggled.connect(lambda on, t=tool: self._fix_toggled(t, on))
+            grid.addWidget(b, i // 2, i % 2)  # two columns: the side panel is narrow
+            self.fix_buttons[tool] = b
+        fl.addLayout(grid)
+        self.fix_info = muted("")
+        self.fix_info.setWordWrap(True)
+        self.fix_checked = QCheckBox(tr("已逐个核对"))
+        self.fix_checked.setToolTip(tr("每个颗粒都看过、都对了：这次测量可以导出为训练数据（文件 → 导出训练包）"))
+        self.fix_checked.toggled.connect(self._fix_checked)
+        fl.addWidget(self.fix_info)
+        fl.addWidget(self.fix_checked)
+        v.addWidget(self.fix_box)
+        self.fix_box.hide()
         self._examples: dict[str, list[list[float]]] = {"yes": [], "no": []}
         # saved methods
         mrow = QHBoxLayout()
@@ -1244,7 +1282,7 @@ class SemWindow(QMainWindow):
             from vexel.packs.sem.calibrate import format_length
 
             text += f"  ({format_length(x * self.cal.pixel_size)}, {format_length(y * (self.cal.pixel_size_y or self.cal.pixel_size))})"
-        hint = TOOL_HINTS.get(self.view.tool, "")
+        hint = self._prompt_text() if self._prompt is not None else TOOL_HINTS.get(self.view.tool, "")
         self.statusBar().showMessage(f"{hint}  ·  {text}" if self.view.tool != "pan" else text)  # follows the pointer
 
     # -- confirming and manual calibration ------------------------------------------------
@@ -1294,13 +1332,20 @@ class SemWindow(QMainWindow):
     def set_tool(self, tool: str) -> None:
         if tool == "calibrate":
             self.tabs.setCurrentIndex(TAB_CALIBRATION)
-        elif tool in ("region", "example"):
+        elif tool in ("region", "example") or tool.startswith("fix_"):
             self.tabs.setCurrentIndex(TAB_AUTO)
         elif tool in ("hprofile", "box_lower", "box_upper"):
             self._update_3d_tab()
             self.tabs.setCurrentIndex(TAB_3D)
         elif tool != "pan":
             self.tabs.setCurrentIndex(TAB_MEASURE)  # the results appear there
+        if self._prompt is not None and tool != self.view.tool:
+            self._prompt_discard()
+        for t, b in getattr(self, "fix_buttons", {}).items():
+            if b.isChecked() != (t == tool):
+                b.blockSignals(True)
+                b.setChecked(t == tool)
+                b.blockSignals(False)
         self.view.set_tool(tool)
         if tool in self.tool_actions:
             self.tool_actions[tool].setChecked(True)
@@ -1311,6 +1356,260 @@ class SemWindow(QMainWindow):
         self._update_tool_settings(tool)
         self.view.setFocus()
         self.say(TOOL_HINTS.get(tool, ""))
+
+    # -- click-to-outline (Segment Anything, or the magic wand without it) -------------------
+
+    def _sam_engine(self) -> Any:
+        if self._sam is None:
+            from vexel.runtime import prompt
+
+            try:
+                self._sam = prompt.load() or False
+            except Exception as e:  # noqa: BLE001 - fall back to the magic wand, say why
+                self._sam = False
+                self.say(tr(f"Segment Anything 无法加载（{type(e).__name__}），改用魔棒"))
+        return self._sam or None
+
+    def _prompt_image(self) -> Any:
+        res = self._processed()
+        return res.analysis if res is not None else self.image
+
+    def prompt_click(self, x: float, y: float, label: int = 1, add: bool = False) -> None:
+        """A click with the outline tool: a new outline (the one waiting is confirmed first), or,
+        with ``add``, one more point for it (``label`` 0: "not this")."""
+        if self.ms is None or self.image is None:
+            return
+        if self._prompt is not None and not add:
+            self._prompt_confirm()
+        if self._prompt is None:
+            if label == 0:
+                self.say(tr("先点击要勾出的颗粒"))
+                return
+            sam = None if self.view.tool == "wand" else self._sam_engine()
+            img = self._prompt_image()
+            crop = None
+            if sam is not None:
+                from vexel.runtime.prompt import square_crop
+
+                crop = square_crop(self.view.visible_rect(), img.shape[:2], (x, y))
+            mode = {"fix_outline": "fix", "wand": "wand"}.get(self.view.tool, "measure")
+            self._prompt = {"mode": mode, "sam": sam is not None, "crop": crop,
+                            "points": [], "labels": [], "threshold": 0.0, "tolerance": 0.5, "index": None, "result": None}  # fmt: skip
+        pr = self._prompt
+        if not pr["sam"] and label == 0:
+            self.say(tr("魔棒不支持“不是这里”：导入 Segment Anything 模型后可用（文件 → 模型）"))
+            return
+        if not pr["sam"] and pr["points"]:
+            pr["points"], pr["labels"] = [], []  # the wand has one seed: the newest click
+        pr["points"].append((float(x), float(y)))
+        pr["labels"].append(int(label))
+        self._prompt_run()
+
+    def _prompt_run(self) -> None:
+        pr = self._prompt
+        if pr is None:
+            return
+        if not pr["points"]:
+            self._prompt_discard()
+            return
+        if pr["sam"]:
+            QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                pr["result"] = self._sam_engine().predict(self._prompt_image(), pr["points"], pr["labels"], crop=pr["crop"])
+            finally:
+                QGuiApplication.restoreOverrideCursor()
+        self._prompt_show()
+
+    def _prompt_mask(self) -> Any:
+        pr = self._prompt
+        img = self._prompt_image()
+        if pr is None or img is None:
+            return None
+        if pr["sam"]:
+            return pr["result"].mask(img.shape[:2], pr["threshold"], pr["index"]) if pr["result"] is not None else None
+        from vexel.packs.sem.measure import wand_region
+
+        try:
+            return wand_region(img, pr["points"][0], pr["tolerance"])
+        except ValueError:
+            return None
+
+    def _prompt_outline(self, mask: Any) -> list[list[float]]:
+        from skimage.measure import approximate_polygon
+
+        from vexel.packs.sem.measure import mask_outline
+
+        if mask is None or not mask.any():
+            return []
+        poly = mask_outline(mask)
+        if len(poly) > 8:
+            poly = approximate_polygon(poly, tolerance=0.4)[:-1]
+        return poly.tolist()
+
+    def _prompt_show(self) -> None:
+        pr = self._prompt
+        if pr is None:
+            self.view.show_prompt(None)
+            return
+        self.view.show_prompt(self._prompt_outline(self._prompt_mask()), pr["points"], pr["labels"])
+        self.statusBar().showMessage(self._prompt_text())
+
+    def _prompt_text(self) -> str:
+        pr = self._prompt
+        if pr is None:
+            return ""
+        m = self._prompt_mask()
+        area = int(m.sum()) if m is not None else 0
+        if pr["sam"]:
+            k = pr["result"].best if pr["index"] is None and pr["result"] is not None else (pr["index"] or 0)
+            how = tr(f"Segment Anything：轮廓阈值 {pr['threshold']:+.1f}，候选 {k + 1}/3")
+        else:
+            how = tr(f"魔棒：容差 {pr['tolerance']:.2f}")
+        return tr(f"{how}，{area} 像素 — 滚轮放大或缩小，回车确认，Esc 放弃")
+
+    def prompt_wheel(self, steps: int) -> None:
+        """Wheel up: a larger outline (a lower SAM threshold, a wider wand tolerance)."""
+        pr = self._prompt
+        if pr is None:
+            return
+        if pr["sam"]:
+            pr["threshold"] = float(np.clip(pr["threshold"] - steps * SAM_STEP, -12.0, 12.0))
+        else:
+            pr["tolerance"] = float(np.clip(pr["tolerance"] + steps * WAND_STEP, 0.05, 1.5))
+        self._prompt_show()
+
+    def _prompt_key(self, what: str) -> None:
+        pr = self._prompt
+        if pr is None:
+            return
+        if what == "confirm":
+            self._prompt_confirm()
+        elif what == "discard":
+            self._prompt_discard()
+        elif what == "next" and pr["sam"] and pr["result"] is not None:
+            current = pr["result"].best if pr["index"] is None else pr["index"]
+            pr["index"] = (current + 1) % len(pr["result"].iou)
+            self._prompt_show()
+        elif what == "undo":
+            pr["points"].pop()
+            pr["labels"].pop()
+            self._prompt_run()
+
+    def _prompt_discard(self) -> None:
+        self._prompt = None
+        self.view.show_prompt(None)
+
+    def _prompt_confirm(self) -> Any:
+        """The outline becomes an area measurement, or (correcting particles) an added particle."""
+        pr = self._prompt
+        if pr is None:
+            return None
+        outline = self._prompt_outline(self._prompt_mask())
+        self._prompt_discard()
+        if pr["mode"] == "wand" and len(outline) >= 3:  # recomputable from the seed and the tolerance
+            return self.add_measurement("wand", [list(pr["points"][0])], params={"tolerance": round(pr["tolerance"], 3)})
+        if len(outline) < 3:
+            self.say(tr("轮廓是空的：滚轮放大一些，或换个位置点击"))
+            return None
+        if pr["sam"]:
+            source = f"sam:{self._sam_engine().ref} threshold={pr['threshold']:+.1f}"
+        else:
+            source = f"wand@tolerance={pr['tolerance']:.2f}"
+        if pr["mode"] == "fix":
+            return self.add_particle_edit({"kind": "add", "polygon": [tuple(p) for p in outline], "source": source})
+        return self.add_measurement("polygon", outline, params={"source": source})
+
+    # -- correcting an automatic particle measurement ------------------------------------------
+
+    def _shown_analysis(self) -> Any:
+        row = self.auto_list.currentRow() if hasattr(self, "auto_list") else -1
+        if self.ms is None or not 0 <= row < len(self.ms.analyses):
+            return None
+        return self.ms.analyses[row]
+
+    def add_particle_edit(self, edit: dict[str, Any]) -> Any:
+        """Add a correction to the selected particle measurement and recompute it."""
+        from vexel.packs.sem.corrections import ParticleEdit
+
+        spec = self._shown_analysis()
+        if spec is None or spec.recipe != "particles":
+            self.say(tr("先在“自动测量”里选中一次颗粒测量"))
+            return None
+        try:
+            ParticleEdit.model_validate(edit)
+        except ValueError as e:
+            self.say(tr(f"无法修正：{e}"))
+            return None
+        self._push_undo()
+        spec.edits.append({k: v for k, v in edit.items() if v is not None})
+        self._auto_select = spec.id
+        self._changed()
+        return spec
+
+    def _fix_toggled(self, tool: str, on: bool) -> None:
+        if on:
+            self.set_tool(tool)
+        elif self.view.tool == tool:
+            self.set_tool("pan")
+
+    def _fix_checked(self, on: bool) -> None:
+        spec = self._shown_analysis()
+        if spec is None or spec.checked == on:
+            return
+        self._push_undo()
+        spec.checked = on
+        self._auto_select = spec.id
+        self._changed()
+
+    def _update_fix_box(self) -> None:
+        spec = self._shown_analysis()
+        an = next((a for a in self.analyses if spec is not None and a.spec.id == spec.id), None)
+        show = spec is not None and spec.recipe == "particles" and an is not None and not an.error
+        self.fix_box.setVisible(show)
+        if not show:
+            if self.view.tool.startswith("fix_"):
+                self.set_tool("pan")
+            return
+        st = an.extra.get("edit_status", [])
+        missed = sum(x != "applied" for x in st)
+        self.fix_info.setText(tr(f"修正 {len(spec.edits)} 处") + (tr(f"（{missed} 处没有作用）") if missed else "") if spec.edits else tr("还没有修正"))
+        self.fix_checked.blockSignals(True)
+        self.fix_checked.setChecked(spec.checked)
+        self.fix_checked.blockSignals(False)
+
+    def export_training(self, path: str | Path, *, license: str, customer: bool) -> tuple[str, int]:
+        """This image's corrected or checked particle measurements as a training bundle."""
+        from vexel.packs.sem.annotate import samples
+        from vexel.train.bundle import Bundle, BundleError, write
+
+        if self.ms is None or self.image is None:
+            raise BundleError("no image")
+        smp = samples(self.ms, self.image, Path(self.path).name if getattr(self, "path", None) else "")
+        if not smp:
+            raise BundleError(tr("没有修正过或核对过的颗粒测量"))
+        return write(path, Bundle("sem_particles", ["particles"], license, customer, smp, f"SEM window, {len(smp)} measurement(s)")), len(smp)
+
+    def _export_training_dialog(self) -> None:
+        from vexel.packs.sem.annotate import annotated
+
+        if self.ms is None or not annotated(self.ms):
+            QMessageBox.information(self, tr("导出训练包"), tr("这张图还没有修正过或标为“已逐个核对”的颗粒测量。"))
+            return
+        lic, ok = QInputDialog.getText(self, tr("导出训练包"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
+        if not ok or not lic.strip():
+            return
+        customer = QMessageBox.question(self, tr("导出训练包"), tr("这是客户（其他组织）的图像吗？是的话，只有该组织同意才能在云端训练。")) == QMessageBox.StandardButton.Yes
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出训练包"), "particles-bundle.zip", "Zip (*.zip)")
+        if not path:
+            return
+        from vexel.train.bundle import BundleError
+
+        try:
+            sha, n = self.export_training(path, license=lic.strip(), customer=customer)
+        except (BundleError, OSError) as e:
+            QMessageBox.warning(self, tr("导出训练包"), str(e))
+            return
+        self.say(tr(f"已导出 {n} 次测量到 {Path(path).name}（SHA-256 {sha[:12]}…）"))
 
     def _update_tool_settings(self, tool: str) -> None:
         """Only the settings of the tool in use: the count category for counting, width and edge
@@ -1347,6 +1646,13 @@ class SemWindow(QMainWindow):
             return
         if tool in ("example_yes", "example_no"):
             self.add_example(points[0], tool == "example_yes")
+            return
+        if tool.startswith("fix_"):
+            pts = [(float(x), float(y)) for x, y in points]
+            edit = {"fix_delete": {"kind": "delete", "at": pts[0]}, "fix_merge": {"kind": "merge", "points": pts},
+                    "fix_split": {"kind": "split", "line": pts}, "fix_draw": {"kind": "add", "polygon": pts, "source": "drawn"},
+                    "fix_erase": {"kind": "erase", "polygon": pts}}[tool]  # fmt: skip
+            self.add_particle_edit(edit)
             return
         if tool == "region":
             self.set_tool("pan")
@@ -1715,6 +2021,8 @@ class SemWindow(QMainWindow):
 
     def _load_params(self, params: dict[str, Any], recipe: str | None = None) -> None:
         """Show a method and its settings in the panel (without re-running anything)."""
+        from vexel.packs.sem.analysis import RECIPES
+
         self._loading_params = True
         try:
             if recipe and recipe != self.recipe.currentData():
@@ -2278,6 +2586,7 @@ class SemWindow(QMainWindow):
             self.auto_table.setRowCount(0)
             self.auto_table.setColumnCount(0)
             self.auto_chart.hide()
+            self._update_fix_box()
             self._set_buttons()
             return
         if unit is None or f is None:
@@ -2311,6 +2620,7 @@ class SemWindow(QMainWindow):
                 text = f"{val:.4g}" if isinstance(val, float) else str(val)
                 self.auto_table.setItem(i, j, QTableWidgetItem(text))
         self._fill_chart(an, unit, f)
+        self._update_fix_box()
         self._set_buttons()
 
     def _fill_chart(self, an: Any, unit: str, f: float) -> None:
