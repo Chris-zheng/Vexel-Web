@@ -196,7 +196,7 @@ def model_record(params: Any, spec: Any = None) -> dict[str, Any] | None:
     """Provenance entry for a step whose parameters name a model (``params.model``); also
     checks that the operator has the inputs and outputs its model's task requires."""
     ref = getattr(params, "model", None)
-    if not isinstance(ref, str):
+    if not isinstance(ref, str) or not ref:  # "" = the step's classical method
         return None
     card = get_card(ref)
     if spec is not None:
@@ -228,7 +228,19 @@ def load_plugins(force: bool = False) -> list[PluginInfo]:
         info.ops = sorted(set(registry._REGISTRY) - ops_before)
         info.models = sorted(set(_MODELS) - models_before)
         _PLUGINS.append(info)
+    register_imported()
     return _PLUGINS
+
+
+def register_imported() -> list[str]:
+    """Models imported with ``vexel models import`` (``vexel.runtime.model_store``); a damaged
+    model folder is skipped, never stops Vexel."""
+    try:
+        from vexel.runtime.model_store import register_installed
+
+        return register_installed()
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _sha256(path: Path) -> str:

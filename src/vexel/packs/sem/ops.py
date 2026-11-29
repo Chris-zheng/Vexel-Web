@@ -45,6 +45,8 @@ def _params_model(name: str, params: list[Any], extra: dict[str, Any] | None = N
     for p in params:
         if p.kind == "choice":
             fields[p.name] = (Literal[tuple(c[0] for c in p.choices)], Field(p.default, description=p.help or p.label))  # type: ignore[misc]
+        elif p.kind == "model":  # "" = no model; else <id>@<version> of an imported model (recorded in provenance)
+            fields[p.name] = (str, Field(str(p.default), description=p.help or p.label))
         elif p.kind == "bool":
             fields[p.name] = (bool, Field(bool(p.default), description=p.help or p.label))
         elif p.kind == "int":

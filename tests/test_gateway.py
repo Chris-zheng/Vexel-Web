@@ -152,7 +152,7 @@ def test_http_api(store):
     assert client.post("/v1/plan", json={"plan_id": "x", "context": _ctx()}).status_code == 401
     assert client.post("/v1/plan", headers={**h, "content-length": "5000000"}, content=b"{}").status_code == 413
     paths = {r.path for r in client.app.routes}
-    assert paths == {"/v1/health", "/v1/auth/redeem", "/v1/quota", "/v1/plan"}  # nothing else: no chat, no docs
+    assert paths == {"/v1/health", "/v1/auth/redeem", "/v1/quota", "/v1/plan", "/v1/train/jobs", "/v1/train/jobs/{tid}"}  # nothing else: no chat, no docs
 
 
 def test_redteam_seed_prompts():

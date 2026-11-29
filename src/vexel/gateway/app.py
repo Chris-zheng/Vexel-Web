@@ -1,4 +1,4 @@
-"""The gateway's HTTP API (FastAPI). Four endpoints, nothing else:
+"""The gateway's HTTP API (FastAPI). Six endpoints, nothing else:
 
 - ``GET  /v1/health``: up, and which providers have keys (names only).
 - ``POST /v1/auth/redeem`` ``{"invite": "VX-…", "label": "computer name"}``: a token for one
@@ -6,6 +6,9 @@
 - ``GET  /v1/quota`` (``Authorization: Bearer <token>``): requests, tokens and budget left.
 - ``POST /v1/plan`` (bearer token) ``{"plan_id", "context", "image"?}``: one planning step
   (``vexel.gateway.service.plan``).
+- ``POST /v1/train/jobs`` (bearer token) ``{"job": {...}, "backend"?}``: a training job
+  (``vexel.gateway.training.submit``; GPU backends are dry runs until step D).
+- ``GET  /v1/train/jobs/{id}`` (bearer token): a training job of the caller's organisation.
 
 Requests over ``MAX_BODY`` bytes are refused before they are read. Run with
 ``vexel gateway serve`` behind a TLS proxy (see ``deploy/gateway``).
@@ -111,6 +114,29 @@ def create_app(store: Any = None) -> Any:
         import asyncio
 
         out = await asyncio.to_thread(service.plan, store, token, body)  # providers are slow: off the event loop
+        return JSONResponse(out.body, status_code=out.status)
+
+    @app.post("/v1/train/jobs")
+    async def train_submit(request: Request) -> Any:
+        from vexel.gateway import training
+
+        token = _token(request)
+        if not plan_limit.allow(token or _client(request)):
+            return JSONResponse({"refused": "rate", "message": "too many requests, wait a minute"}, status_code=429)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "body is not JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be an object"}, status_code=400)
+        out = training.submit(store, token, body)
+        return JSONResponse(out.body, status_code=out.status)
+
+    @app.get("/v1/train/jobs/{tid}")
+    def train_status(tid: str, request: Request) -> Any:
+        from vexel.gateway import training
+
+        out = training.status(store, _token(request), tid)
         return JSONResponse(out.body, status_code=out.status)
 
     return app

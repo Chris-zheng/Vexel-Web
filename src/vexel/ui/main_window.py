@@ -175,6 +175,8 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction("在线监控（回放录像 / 监视采集文件夹）…", self.open_live)
         file_menu.addAction("批量分析（多个文件、分组统计）…", self.open_batch)
+        file_menu.addSeparator()
+        file_menu.addAction("模型（导入、删除）…", self.open_models)
         help_menu = self.menuBar().addMenu("帮助")
         help_menu.addAction("显示引导", self.show_guide)
         help_menu.addAction("打开示例数据", self.open_sample)
@@ -264,7 +266,9 @@ class MainWindow(QMainWindow):
         self.seg_combo = QComboBox()
         self.seg_combo.addItem("自动（找圆）", "circles")
         self.seg_combo.addItem("画笔训练", "brush")
-        self.seg_combo.setToolTip("自动适用于圆形液滴；轮廓找不准时，改用画笔在图上标几笔，训练一个识别器")
+        self._fill_models()
+        self.seg_combo.setToolTip("自动适用于圆形液滴；轮廓找不准时，改用画笔在图上标几笔，训练一个识别器；"
+                                  "或用导入的模型（文件 → 模型），它也能数液滴里的细胞（明场）")  # fmt: skip
         self.seg_combo.currentIndexChanged.connect(self._seg_mode_changed)
         self.brush_btn = QPushButton("训练…")
         self.brush_btn.setToolTip("在图上用画笔标出液滴和背景")
@@ -540,10 +544,39 @@ class MainWindow(QMainWindow):
         self.update_guide()
         return True
 
+    def _fill_models(self) -> None:
+        """Imported models that find droplets, as choices after the built-in methods."""
+        from vexel.runtime.model_store import supported, with_head
+
+        current = self.seg_combo.currentData()
+        while self.seg_combo.count() > 2:
+            self.seg_combo.removeItem(2)
+        if supported() is None:
+            for card in with_head("droplets"):
+                cells = "（含细胞计数）" if "cells" in (card.output.get("heads") or []) else ""
+                self.seg_combo.addItem(f"模型 {card.id}（{card.version}）{cells}", f"model:{card.ref}")
+        self.seg_combo.setCurrentIndex(max(0, self.seg_combo.findData(current)))
+
+    def open_models(self) -> None:
+        from vexel.ui.models_dialog import ModelsDialog
+
+        dlg = ModelsDialog(self)
+        dlg.changed.connect(self._fill_models)
+        dlg.exec()
+
+    def model_ref(self) -> str | None:
+        data = self.seg_combo.currentData() or ""
+        return data[len("model:") :] if data.startswith("model:") else None
+
     def build_recipe(self) -> Recipe:
         """The built-in recipe for the chosen analyses, with the settings applied and, when
-        brush training is chosen, its segmentation replaced by the trained classifier."""
+        brush training or a model is chosen, its segmentation replaced by it (a model with a
+        'cells' output also counts brightfield cells)."""
         overrides = self.overrides()
+        if (ref := self.model_ref()) is not None:
+            from vexel.packs.droplet.ops import use_model_in_recipe
+
+            return use_model_in_recipe(Recipe.load(self.recipe_name()).with_overrides(overrides), ref)
         if self.seg_combo.currentData() == "brush" and self.brush is not None:
             from vexel.ops.classify import use_in_recipe
 
@@ -555,7 +588,7 @@ class MainWindow(QMainWindow):
         brush = self.seg_combo.currentData() == "brush"
         for key in ("seg.min_diameter_px", "seg.max_diameter_px", "seg.min_score", "seg.motion_threshold"):
             spin, _ = self.spins[key]
-            spin.setEnabled(not brush)
+            spin.setEnabled(not brush and self.model_ref() is None)
         if brush and self.brush is None and self.path is not None:
             self.open_brush()
 

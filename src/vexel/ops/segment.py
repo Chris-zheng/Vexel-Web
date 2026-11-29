@@ -305,3 +305,37 @@ def circles(params: CirclesParams, ctx: Context, *, image: np.ndarray, contrast:
         "foreground_fraction": float((labels > 0).mean()),
     }
     return OpResult({"labels": labels}, qc)
+
+
+class ModelInstancesParams(Params):
+    model: str = Field(..., description="the model, as <id>@<version> (an imported model: `vexel models list`)")
+    head: str = Field("", description="which of the model's outputs: droplets, cells, particles; empty = its first")
+    min_area_px: int | None = Field(None, ge=1, description="drop objects smaller than this; None = the model card's value")
+
+
+def model_head(model: object, head: str) -> int:
+    heads = model.heads  # type: ignore[attr-defined]
+    if not head:
+        return 0
+    if head not in heads:
+        raise ValueError(f"model {model.card.ref} has outputs {heads}, not {head!r}")  # type: ignore[attr-defined]
+    return heads.index(head)
+
+
+@register_op(
+    "segment.model_instances",
+    scope=Scope.FRAME,
+    inputs={"image": Kind.IMAGE},
+    outputs={"labels": Kind.LABELS},
+    params=ModelInstancesParams,
+)
+def model_instances(params: ModelInstancesParams, ctx: Context, *, image: np.ndarray) -> OpResult:
+    """Objects (droplets, particles) found by an imported instance model; touching objects are
+    split at the centres the model predicts. Sizes and everything after are measured by the
+    same deterministic steps as with the classical segmentation."""
+    from vexel.plugins import load_model
+
+    model = load_model(params.model)
+    labels = model.instances(image, model_head(model, params.head), params.min_area_px)  # type: ignore[attr-defined]
+    qc = {"n_objects": float(labels.max()), "foreground_fraction": float((labels > 0).mean())}
+    return OpResult({"labels": labels.astype(np.int32)}, qc)

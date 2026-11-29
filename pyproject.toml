@@ -50,6 +50,12 @@ gateway = [
     "uvicorn>=0.32",
     "httpx>=0.27",
 ]
+# model training (developer machines and the rented GPUs; the desktop app only runs ONNX models)
+train = [
+    "onnx>=1.17; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "onnxscript>=0.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]  # httpx: FastAPI's test client

@@ -104,7 +104,21 @@ class _CalibrateJob(QObject):
 
 def _param_widget(prm: Any, value: Any) -> Any:
     """An input for one recipe or processing setting."""
-    if prm.kind == "choice":
+    if prm.kind == "model":  # no model, then the imported models with the right output
+        w: Any = QComboBox()
+        choices = prm.model_choices()
+        if value and value not in [c[0] for c in choices]:
+            choices.append((value, f"{value}（这台电脑上没有）"))
+        for v, label in choices:
+            w.addItem(tr(label) if not v else label, v)
+        w.setCurrentIndex(max(0, [c[0] for c in choices].index(value or "")))
+        from vexel.runtime.model_store import supported
+
+        why = supported()
+        if why or len(choices) == 1:
+            w.setToolTip(tr(why or "还没有导入模型：文件 → 导入模型…"))
+            return w
+    elif prm.kind == "choice":
         w: Any = QComboBox()
         w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         w.setMinimumContentsLength(6)
@@ -130,7 +144,7 @@ def _param_widget(prm: Any, value: Any) -> Any:
 
 
 def _param_value(prm: Any, w: Any) -> Any:
-    if prm.kind == "choice":
+    if prm.kind in ("choice", "model"):
         return w.currentData()
     if prm.kind == "bool":
         return w.isChecked()
@@ -438,6 +452,9 @@ class SemWindow(QMainWindow):
         m.addAction(self.open_act)
         m.addAction(self.load_act)
         m.addAction(self.export_act)
+        m.addSeparator()
+        self.models_act = m.addAction(tr("模型（导入、删除）…"))
+        self.models_act.triggered.connect(self.open_models)
         m = menus.addMenu(tr("编辑"))
         m.addAction(self.undo_act)
         m.addAction(self.redo_act)
@@ -452,6 +469,21 @@ class SemWindow(QMainWindow):
         m.addAction(self.lang_act)
         self.addAction(self.redo_act)
         self.addAction(self.fit_act)
+
+    def open_models(self) -> None:
+        from vexel.ui.models_dialog import ModelsDialog
+
+        dlg = ModelsDialog(self)
+        dlg.changed.connect(self._models_changed)
+        dlg.exec()
+
+    def _models_changed(self) -> None:
+        """Offer the newly imported (or no longer removed) models in the settings, keeping the rest."""
+        if not getattr(self, "_auto_widgets", None):
+            return
+        params = self._recipe_params()
+        self._show_recipe()
+        self._load_params(params)
 
     def open_ai_service(self) -> None:
         from vexel.ui.ai_service import AiServiceDialog
@@ -1632,6 +1664,8 @@ class SemWindow(QMainWindow):
         self._mark_params()
 
     def _default_text(self, prm: Any) -> str:
+        if prm.kind == "model":
+            return tr("阈值（不用模型）")
         if prm.kind == "choice":
             return tr(dict(prm.choices).get(prm.default, str(prm.default)))
         if prm.kind == "bool":
@@ -1689,7 +1723,7 @@ class SemWindow(QMainWindow):
                 self.recipe.setCurrentIndex(self.recipe.findData(recipe))
             for name, (prm, w) in self._auto_widgets.items():
                 v = params.get(name, prm.default)
-                if prm.kind == "choice":
+                if prm.kind in ("choice", "model"):
                     w.setCurrentIndex(max(0, w.findData(v)))
                 elif prm.kind == "bool":
                     w.setChecked(bool(v))

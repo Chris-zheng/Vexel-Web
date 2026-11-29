@@ -287,7 +287,7 @@ def lattice(centres: np.ndarray, shape: tuple[int, int], tolerance: float = 0.3)
 
 def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid", split: bool = True, min_diameter: float = 3.0,
               smooth: float = 0.5, mask: np.ndarray | None = None, fill: bool = True, solidity_min: float = 0.85,
-              outlier_k: float = 4.0) -> dict[str, Any]:  # fmt: skip
+              outlier_k: float = 4.0, labels: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
     """Particles: one row per particle (equivalent diameter, Feret max/min, circularity,
     aspect ratio, solidity, convexity, mean grey level, centre, whether it touches others,
     a class) and the size distribution.
@@ -297,12 +297,15 @@ def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid",
     ``irregular`` has a solidity (area / convex-hull area) below ``solidity_min``: broken,
     angular or fused particles; ``outlier`` differs from the population by more than
     ``outlier_k`` robust standard deviations in log size or in grey level: possibly foreign
-    material; ``normal`` otherwise. ``fill`` fills holes inside objects (off for pores)."""
+    material; ``normal`` otherwise. ``fill`` fills holes inside objects (off for pores).
+
+    ``labels`` (instances from a model, ``vexel.runtime.instances``) replaces the threshold and
+    the split; everything measured from them is the same."""
     from scipy import ndimage as ndi
-    from skimage.measure import find_contours, regionprops
-    from skimage.segmentation import watershed
 
     a = np.asarray(a, IMAGE_DTYPE)
+    if labels is not None:
+        return _particles_from_labels(a, np.asarray(labels, np.int32), mask, min_diameter, solidity_min, outlier_k)
     sm = ndi.gaussian_filter(a, smooth) if smooth else a
     vals = sm[~mask] if mask is not None and mask.any() else sm.ravel()
     if threshold == "local":
@@ -334,6 +337,24 @@ def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid",
         lab = _merge_oversplit(_split_touching(fg, comp, max(1.0, min_diameter / 4)))
     else:
         lab = comp
+    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, t)
+
+
+def _particles_from_labels(a: np.ndarray, labels: np.ndarray, mask: np.ndarray | None, min_diameter: float, solidity_min: float,
+                           outlier_k: float) -> dict[str, Any]:  # fmt: skip
+    from scipy import ndimage as ndi
+
+    lab = np.where(mask, 0, labels) if mask is not None else labels
+    fg = lab > 0
+    comp, _ = ndi.label(fg)  # objects in one connected blob touch each other
+    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, float("nan"))
+
+
+def _measure_particles(a: np.ndarray, lab: np.ndarray, comp: np.ndarray, fg: np.ndarray, min_diameter: float, solidity_min: float,
+                       outlier_k: float, t: float) -> dict[str, Any]:  # fmt: skip
+    from scipy import ndimage as ndi
+    from skimage.measure import find_contours, regionprops
+
     min_area = math.pi * (min_diameter / 2) ** 2
     per_comp: dict[int, int] = {}
     props = [p for p in regionprops(lab, intensity_image=a) if p.area >= min_area]

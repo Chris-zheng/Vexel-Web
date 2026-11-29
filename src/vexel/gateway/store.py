@@ -1,6 +1,6 @@
 """The gateway's records, in one SQLite file (``VEXEL_GATEWAY_DB``, default
 ``~/.vexel/gateway.db``): organisations and their limits, invite codes, users and their tokens,
-the usage ledger and the response cache.
+the usage ledger, the response cache and training jobs.
 
 Nothing here holds an image, a goal's text or a model's answer text except the cache, which
 keeps the validated, structured answer (method and settings) under a hash of its request.
@@ -45,7 +45,20 @@ CREATE INDEX IF NOT EXISTS usage_org_ts ON usage(org_id, ts);
 CREATE INDEX IF NOT EXISTS usage_plan ON usage(plan_id);
 CREATE TABLE IF NOT EXISTS cache (
     key TEXT PRIMARY KEY, answer TEXT NOT NULL, provider TEXT, model TEXT, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS train_jobs (
+    id TEXT PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES orgs(id), user_id INTEGER, job_id TEXT NOT NULL,
+    backend TEXT NOT NULL, status TEXT NOT NULL,     -- dry_run | queued | running | done | failed | cancelled
+    job TEXT NOT NULL, submission TEXT NOT NULL, est_cost_usd REAL NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0,
+    created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS train_jobs_org ON train_jobs(org_id, created);
 """
+
+# columns added after the first release of the schema: (table, column, definition)
+MIGRATIONS = [
+    ("orgs", "allow_training", "INTEGER NOT NULL DEFAULT 0"),  # may submit training jobs
+    ("orgs", "train_budget_usd", "REAL NOT NULL DEFAULT 0"),  # per month, separate from the planning budget
+    ("orgs", "allow_customer_data", "INTEGER NOT NULL DEFAULT 0"),  # its own images may be used for training
+]
 
 CACHE_DAYS = 7
 
@@ -69,6 +82,9 @@ class Org:
     daily_requests: int
     daily_tokens: int
     active: bool
+    allow_training: bool = False
+    train_budget_usd: float = 0.0
+    allow_customer_data: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,6 +105,9 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            for table, col, definition in MIGRATIONS:
+                if col not in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.commit()
 
@@ -115,10 +134,12 @@ class Store:
         if not rows:
             raise KeyError(f"no organisation {name_or_id!r}")
         r = rows[0]
-        return Org(r["id"], r["name"], r["region"], r["monthly_budget_usd"], bool(r["allow_images"]), r["daily_requests"], r["daily_tokens"], bool(r["active"]))
+        return Org(r["id"], r["name"], r["region"], r["monthly_budget_usd"], bool(r["allow_images"]), r["daily_requests"], r["daily_tokens"],
+                   bool(r["active"]), bool(r["allow_training"]), float(r["train_budget_usd"]), bool(r["allow_customer_data"]))  # fmt: skip
 
     def set_org(self, name: str, **fields: Any) -> Org:
-        allowed = {"region", "monthly_budget_usd", "allow_images", "daily_requests", "daily_tokens", "active"}
+        allowed = {"region", "monthly_budget_usd", "allow_images", "daily_requests", "daily_tokens", "active", "allow_training",
+                   "train_budget_usd", "allow_customer_data"}  # fmt: skip
         bad = set(fields) - allowed
         if bad:
             raise ValueError(f"cannot set {sorted(bad)}")
@@ -213,6 +234,41 @@ class Store:
     def put_cache(self, key: str, answer: dict[str, Any], provider: str, model: str) -> None:
         self._q("INSERT OR REPLACE INTO cache (key, answer, provider, model, created) VALUES (?,?,?,?,?)",
                 (key, json.dumps(answer, ensure_ascii=False), provider, model, time.time()), commit=True)  # fmt: skip
+
+
+    # -- training jobs --------------------------------------------------------------------------
+
+    def add_train_job(self, *, user: User, job_id: str, backend: str, status: str, job: dict[str, Any], submission: dict[str, Any],
+                      est_cost_usd: float) -> str:  # fmt: skip
+        tid = "tj_" + secrets.token_hex(8)
+        now = time.time()
+        self._q("INSERT INTO train_jobs (id, org_id, user_id, job_id, backend, status, job, submission, est_cost_usd, created, updated)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (tid, user.org.id, user.id, job_id, backend, status, json.dumps(job), json.dumps(submission), est_cost_usd, now, now), commit=True)  # fmt: skip
+        return tid
+
+    def train_job(self, tid: str, org: Org) -> dict[str, Any] | None:
+        rows = self._q("SELECT * FROM train_jobs WHERE id = ? AND org_id = ?", (tid, org.id))
+        if not rows:
+            return None
+        r = dict(rows[0])
+        r["job"], r["submission"] = json.loads(r["job"]), json.loads(r["submission"])
+        return r
+
+    def train_jobs(self, org: str) -> list[dict[str, Any]]:
+        o = self.org(org)
+        return [dict(r) for r in self._q("SELECT id, job_id, backend, status, est_cost_usd, cost_usd, created FROM train_jobs"
+                                         " WHERE org_id = ? ORDER BY created DESC", (o.id,))]  # fmt: skip
+
+    def org_month_train_cost(self, org: Org) -> float:
+        """Training spent this month, estimates of jobs not finished yet included (dry runs cost nothing)."""
+        import calendar
+
+        t = time.gmtime()
+        start = calendar.timegm((t.tm_year, t.tm_mon, 1, 0, 0, 0))
+        r = self._q("SELECT COALESCE(SUM(CASE WHEN status = 'done' OR status = 'failed' THEN cost_usd WHEN status IN ('queued', 'running')"
+                    " THEN est_cost_usd ELSE 0 END), 0) c FROM train_jobs WHERE org_id = ? AND created >= ?", (org.id, start))  # fmt: skip
+        return float(r[0]["c"])
 
 
 __all__ = ["CACHE_DAYS", "Org", "Store", "User", "db_path"]

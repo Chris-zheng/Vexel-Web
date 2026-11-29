@@ -223,9 +223,16 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
     from vexel.packs.sem.objects import particles
 
     s = math.sqrt(sx * sy)
+    labels = None
+    if p.get("model"):
+        from vexel.plugins import load_model
+
+        labels = load_model(p["model"]).instances(np.asarray(a, np.float32), 0)
     res = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask,
-                    solidity_min=p["solidity_min"], outlier_k=p["outlier_k"])  # fmt: skip
+                    solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
+    if labels is not None:
+        an.warnings.insert(0, f"颗粒由模型 {p['model']} 找出（尺寸与形状按同样方法测量）")
     sm = res["summary"]
     an.summary = [("particles", "颗粒数", sm["particles"], "count"), ("at_border", "被边界截断（未计入）", sm["at_border"], "count")]
     if sm.get("diameter_mean") is not None:
@@ -511,6 +518,8 @@ RECIPES: dict[str, Recipe] = {
             Param("min_diameter", "最小直径（像素）", "float", 4.0, lo=2, hi=1000, step=1),
         ], "孔径（圆与椭圆拟合）、圆度、孔径均匀性、阵列周期与缺失的孔", _holes),
         Recipe("particles", "颗粒与缺陷", [
+            Param("model", "找颗粒", "model", "", head="particles",
+                  help="阈值：经典方法。模型：用导入的模型找颗粒并分开接触、叠加的颗粒，尺寸和形状仍按同样的方法测量；用模型时“颗粒是”“阈值”“分开”“平滑”不起作用"),
             FEATURE, Param("threshold", "阈值", "choice", "mid", (("mid", "全图（两类灰度的中点）"), ("local", "局部（亮度不均时）"))),
             Param("split", "分开相互接触的颗粒", "bool", True), Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
             Param("smooth", "平滑（像素）", "float", 0.5, lo=0, hi=10, step=0.5, help="平滑会让小颗粒的轮廓向内收：颗粒小于 15 像素时不要超过 0.5"),

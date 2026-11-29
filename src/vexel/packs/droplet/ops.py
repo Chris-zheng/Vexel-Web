@@ -1018,3 +1018,72 @@ def flags(params: FlagParams, ctx: Context, *, table: pd.DataFrame, tracks: pd.D
         **{f"n_{k}": v for k, v in counts.items()},
     }
     return OpResult({"table": out, "summary": summary}, {"flagged_fraction": flagged / n if n else 0.0, "n_flagged": float(flagged)})
+
+
+class ModelInclusionParams(Params):
+    model: str = Field(..., description="the model, as <id>@<version>; it needs a 'cells' output")
+    head: str = Field("cells", description="the model's output that holds the cells")
+    min_area_px: int | None = Field(None, ge=1, description="drop cells smaller than this; None = the model card's value")
+    skip_border: bool = Field(True, description="do not count cells in droplets cut by the image border (NaN for that frame)")
+
+
+@register_op(
+    "droplet.model_inclusions",
+    scope=Scope.FRAME,
+    inputs={"image": Kind.IMAGE, "labels": Kind.LABELS},
+    outputs={"table": Kind.TABLE, "labels": Kind.LABELS},
+    params=ModelInclusionParams,
+)
+def model_inclusions(params: ModelInclusionParams, ctx: Context, *, image: np.ndarray, labels: np.ndarray) -> OpResult:
+    """Count cells (or beads) inside each droplet with an imported model: each cell the model
+    finds belongs to the droplet its centre lies in. Touching and overlapping cells are
+    separate objects of the model, so they are not merged into one spot."""
+    from vexel.ops.segment import model_head
+    from vexel.plugins import load_model
+
+    model = load_model(params.model)
+    cells = model.instances(image, model_head(model, params.head), params.min_area_px)  # type: ignore[attr-defined]
+    n = int(labels.max())
+    idx = np.arange(1, n + 1)
+    counts = np.zeros(n + 1, np.int64)
+    k = int(cells.max())
+    if k and n:
+        for y, x in ndi.center_of_mass(np.ones_like(cells), cells, range(1, k + 1)):
+            d = int(labels[min(int(round(y)), labels.shape[0] - 1), min(int(round(x)), labels.shape[1] - 1)])
+            counts[d] += 1
+    value = counts[1:].astype(np.float64)
+    if params.skip_border and n:
+        edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+        value[np.isin(idx, edge)] = np.nan
+    table = pd.DataFrame({"label": idx.astype(np.int64), "n_inclusions": value})
+    return OpResult({"table": table, "labels": cells.astype(np.int32)}, {"n_inclusions": float(np.nansum(value)) if n else 0.0})
+
+
+def use_model_in_recipe(recipe, ref: str):  # noqa: ANN001, ANN201 (Recipe)
+    """A copy of a droplet recipe that finds droplets with the model ``ref`` (its 'droplets'
+    output) and, when the recipe counts dark (brightfield) cells and the model has a 'cells'
+    output, counts them with it too. Steps keep their ids, so the steps after them still apply;
+    apply overrides of the replaced steps' classical settings before, not after."""
+    from vexel.engine.recipe import Recipe
+    from vexel.plugins import get_card
+
+    heads = get_card(ref).output.get("heads") or []
+    if "droplets" not in heads:
+        raise ValueError(f"model {ref} has no 'droplets' output (it has {heads})")
+    data = recipe.model_dump(mode="json")
+    target = (recipe.review.labels.split(".")[0] if recipe.review else None) or "seg"
+    done, image = False, "source"
+    for step in data["steps"]:
+        if step["id"] == target:
+            image = step["inputs"].get("image", "source")
+            image = image if image == "source" or image.startswith("source.") else "source"  # the recorded image, not a processed one
+            step.update(op="segment.model_instances", inputs={"image": image}, params={"model": ref, "head": "droplets"}, qc=[])
+            done = True
+        elif step["op"] == "droplet.inclusions" and "cells" in heads and step.get("params", {}).get("polarity", "dark") == "dark":
+            # (bright cells in a fluorescence channel stay with the classical counter: the model knows brightfield)
+            # the model sees the brightfield image it found the droplets in (one network run per frame)
+            step.update(op="droplet.model_inclusions", inputs={**step["inputs"], "image": image}, params={"model": ref, "head": "cells"})
+    if not done:
+        raise ValueError(f"recipe has no step {target!r} to replace with the model")
+    data["description"] = (data.get("description") or "") + f" Segmentation{' and cell counting' if 'cells' in heads else ''}: model {ref}."
+    return Recipe.model_validate(data)

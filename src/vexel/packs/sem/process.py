@@ -74,13 +74,23 @@ class Processing(BaseModel):
 class Param:
     name: str
     label: str
-    kind: str  # choice | float | int | bool
+    kind: str  # choice | float | int | bool | model
     default: Any
     choices: tuple[tuple[str, str], ...] = ()  # (value, label)
     lo: float = 0.0
     hi: float = 1e9
     step: float = 1.0
     help: str = ""
+    head: str = ""  # kind "model": the output the model must have ("particles"); "" (the default) = no model
+
+    def model_choices(self) -> list[tuple[str, str]]:
+        """Kind "model": no model first, then the imported models with the right output."""
+        from vexel.runtime.model_store import supported, with_head
+
+        out = [("", "阈值（不用模型）")]
+        if supported() is None:
+            out += [(c.ref, f"模型 {c.id}（{c.version}）") for c in with_head(self.head)]
+        return out
 
 
 @dataclass
@@ -105,6 +115,8 @@ class Op:
             if p.kind == "choice":
                 if v not in [c[0] for c in p.choices]:
                     raise ValueError(f"{self.name}: {p.name} must be one of {[c[0] for c in p.choices]}")
+            elif p.kind == "model":
+                v = str(v or "")  # checked when it runs: a record made with a model opens without it
             elif p.kind == "bool":
                 v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
             elif p.kind == "int":

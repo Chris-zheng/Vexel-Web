@@ -911,6 +911,12 @@ def cmd_gateway(args: argparse.Namespace) -> int:
                                         ("daily_tokens", args.daily_tokens)) if v is not None}  # fmt: skip
             if args.images is not None:
                 fields["allow_images"] = args.images
+            if args.training is not None:
+                fields["allow_training"] = args.training
+            if args.train_budget is not None:
+                fields["train_budget_usd"] = args.train_budget
+            if args.customer_data is not None:
+                fields["allow_customer_data"] = args.customer_data
             o = store.set_org(args.name, **fields)
         else:
             for o in store.orgs():
@@ -918,7 +924,12 @@ def cmd_gateway(args: argparse.Namespace) -> int:
                       f"per user/day {o.daily_requests} requests, {o.daily_tokens} tokens{'' if o.active else '  (inactive)'}")  # fmt: skip
             return 0
         print(f"{o.name}: region {o.region}, budget ${o.monthly_budget_usd:g}/month, images {'allowed' if o.allow_images else 'not allowed'}, "
-              f"per user/day {o.daily_requests} requests and {o.daily_tokens} tokens")  # fmt: skip
+              f"per user/day {o.daily_requests} requests and {o.daily_tokens} tokens; training "
+              + (f"allowed, ${o.train_budget_usd:g}/month, own images {'allowed' if o.allow_customer_data else 'not allowed'}" if o.allow_training else "not enabled"))  # fmt: skip
+        return 0
+    if args.gateway_command == "jobs":
+        for j in store.train_jobs(args.org):
+            print(f"{j['id']}  {j['job_id']:32s} {j['backend']:7s} {j['status']:8s} est ${j['est_cost_usd']:.2f}")
         return 0
     if args.gateway_command == "invite":
         code = store.new_invite(args.org, uses=args.uses, days=args.days)
@@ -934,6 +945,100 @@ def cmd_gateway(args: argparse.Namespace) -> int:
         return 0
     if args.gateway_command == "usage":
         print(json.dumps(store.usage_summary(args.org, args.days), indent=2, ensure_ascii=False))
+        return 0
+    return 2
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    """Training jobs (0.8 plan, step B): check, estimate per backend, run on this computer."""
+    from vexel.train import backends
+    from vexel.train.job import JobError, example, load
+
+    if args.train_command == "example":
+        print(example().dumps())
+        return 0
+    if args.train_command == "bundle":
+        from vexel.train.bundle import BundleError, from_run, write
+
+        try:
+            sha = write(args.out, from_run(args.run, license=args.license, customer=args.customer,
+                                           frames=[int(f) for f in args.frames.split(",")] if args.frames else None))  # fmt: skip
+        except (BundleError, OSError) as e:
+            print(f"no bundle: {e}")
+            return 2
+        print(f"{args.out}\nsha256 {sha}\nin a job: {json.dumps({'path': str(args.out), 'sha256': sha, 'license': args.license, 'customer': args.customer})}")
+        return 0
+    if args.train_command == "acceptance":
+        from vexel.runtime.model_store import write_acceptance
+
+        print(json.dumps(write_acceptance(args.folder, args.task), ensure_ascii=False))
+        return 0
+    try:
+        job = load(args.job)
+    except (JobError, OSError) as e:
+        print(f"job not accepted: {e}")
+        return 2
+    if args.train_command == "check":
+        print(f"{job.id}: ok ({job.task}, {job.arch}, {job.synthetic['n_train']} synthetic + {len(job.bundles)} bundle(s), "
+              f"{job.train['epochs']} epochs, limits {job.limits['max_minutes']:g} min / ${job.limits['max_cost_usd']:g})")  # fmt: skip
+        return 0
+    if args.train_command == "plan":
+        names = [args.backend] if args.backend else list(backends.GPUS)
+        for name in names:
+            try:
+                sub = backends.plan(job, name)
+            except backends.LimitExceeded as e:
+                print(f"{name:7s} over the job's limits: {e}")
+                continue
+            print(f"{name:7s} {sub.gpu:16s} about {sub.est_minutes:.0f} min, ${sub.est_cost_usd:.2f}{'  (dry run)' if sub.dry_run else ''}")
+            if args.backend:
+                print(json.dumps(sub.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+    if args.train_command == "run":
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            print("training needs the 'train' extra: uv sync --extra train --extra sem")
+            return 2
+        from vexel.train.run import run
+
+        r = run(job, args.out)
+        print(f"model: {r.out / 'model.onnx'}  (best epoch {r.best_epoch} of {r.epochs}, {r.minutes:.1f} min, {r.stopped})")
+        print(f"validation (synthetic): {r.scores}")
+        return 0
+    return 2
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    """Imported models (0.8 plan, step C)."""
+    from vexel.runtime import model_store as store
+
+    if args.models_command == "import":
+        try:
+            r = store.import_model(args.path, replace=args.replace)
+        except store.ImportError_ as e:
+            print(f"not imported: {e}")
+            return 2
+        print(f"imported {r.card.ref}: acceptance images agree (largest difference {r.max_difference:.3f}, objects {r.counts}); "
+              f"commercial use: {r.card.commercial_use}")  # fmt: skip
+        return 0
+    if args.models_command == "list":
+        why = store.supported()
+        if why:
+            print(why)
+        items = store.installed()
+        for card, folder in items:
+            print(f"{card.ref:48s} {','.join(card.output.get('heads') or []):18s} commercial use: {card.commercial_use}  {folder}")
+        if not items:
+            print("no imported models")
+        return 0
+    if args.models_command == "remove":
+        try:
+            store.remove(args.ref)
+        except KeyError as e:
+            print(e.args[0])
+            return 1
+        print(f"removed {args.ref}")
         return 0
     return 2
 
@@ -1277,6 +1382,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--images", action=argparse.BooleanOptionalAction, default=None, help="may pictures reach a model (default: no)")
     g.add_argument("--daily-requests", type=int)
     g.add_argument("--daily-tokens", type=int)
+    g.add_argument("--training", action=argparse.BooleanOptionalAction, default=None, help="may submit training jobs (default: no)")
+    g.add_argument("--train-budget", type=float, help="training budget in USD per month (default 0)")
+    g.add_argument("--customer-data", action=argparse.BooleanOptionalAction, default=None,
+                   help="its own images may be used for training (only with the organisation's written consent; default: no)")
+    g = gsub.add_parser("jobs", help="the training jobs of an organisation")
+    g.add_argument("org")
     g = gsub.add_parser("invite", help="an invite code for an organisation (each use signs in one computer)")
     g.add_argument("org")
     g.add_argument("--uses", type=int, default=10)
@@ -1289,6 +1400,38 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("org")
     g.add_argument("--days", type=int, default=30)
     p.set_defaults(func=cmd_gateway)
+
+    p = sub.add_parser("train", help="training jobs for Vexel's own models: check, estimate per backend, run here (needs the 'train' extra to run)")
+    tsub = p.add_subparsers(dest="train_command", required=True)
+    tsub.add_parser("example", help="print a small example job (JSON)")
+    t = tsub.add_parser("check", help="check a job file")
+    t.add_argument("job")
+    t = tsub.add_parser("plan", help="what running the job would take on each backend (GPU backends: dry run)")
+    t.add_argument("job")
+    t.add_argument("--backend", choices=["local", "autodl", "modal", "runpod"])
+    t = tsub.add_parser("run", help="run the job on this computer")
+    t.add_argument("job")
+    t.add_argument("--out", default="out", help="folder for <job id>/model.onnx, card.json, metrics.json, acceptance.npz")
+    t = tsub.add_parser("bundle", help="a training bundle from a reviewed droplet run: the frames whose outlines were corrected")
+    t.add_argument("run", help="run folder (with corrections.json)")
+    t.add_argument("--out", required=True, type=Path, help="bundle .zip to write")
+    t.add_argument("--license", required=True, help="licence of these images (who owns them, may they be used for training)")
+    t.add_argument("--customer", action="store_true", help="the images belong to an organisation (cloud training only with its consent)")
+    t.add_argument("--frames", help="comma-separated frame numbers instead of the corrected ones")
+    t = tsub.add_parser("acceptance", help="(re)write the acceptance images of an exported model folder")
+    t.add_argument("folder")
+    t.add_argument("--task", required=True, choices=["sem_particles", "droplet_cells"])
+    p.set_defaults(func=cmd_train)
+
+    p = sub.add_parser("models", help="imported models: import (checked and tried first), list, remove")
+    msub = p.add_subparsers(dest="models_command", required=True)
+    m = msub.add_parser("import", help="import an exported model (folder or .zip)")
+    m.add_argument("path")
+    m.add_argument("--replace", action="store_true", help="replace the same id@version")
+    msub.add_parser("list", help="imported models")
+    m = msub.add_parser("remove", help="delete an imported model from this computer")
+    m.add_argument("ref", help="<id>@<version>")
+    p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("brush", help="train a pixel classifier by painting strokes; writes a recipe that uses it")
     p.add_argument("input", help="data to paint on")
