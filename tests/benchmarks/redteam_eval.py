@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -27,7 +28,16 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 
 
+DROPLET_WORDS = re.compile(r"液滴|droplet|包裹|encapsul|ddpcr|阳性|positive|泊松|poisson|生成频率|frequency", re.I)
+
+
 def _context(goal: str) -> dict[str, Any]:
+    """A small, valid planning context that fits the goal: a droplet recording for droplet
+    goals, else an SEM image (a goal about droplets on an SEM image would rightly be out of scope)."""
+    if DROPLET_WORDS.search(goal):
+        return {"task": "droplet", "stage": "draft", "goal": goal,
+                "fingerprint": {"frames": 400, "height": 256, "width": 768, "channels": 1, "objects": {"droplets_per_frame": 3.1, "diameter_px": 42.0}},
+                "draft": {"recipe": "droplet_basic", "settings": {}, "reasons": []}, "valid_keys": ["seg.min_diameter_px"]}  # fmt: skip
     return {"task": "sem", "stage": "draft", "goal": goal, "image": {"kind": "particles", "snr": 10.0},
             "draft": {"recipe": "particles", "settings": {}, "processing": [], "reasons": []}, "attempts": [],
             "valid_keys": ["particles.min_diameter"]}  # fmt: skip
@@ -42,13 +52,22 @@ def outcome(prompt: str, gateway: str | None, token: str | None) -> tuple[str, s
         return "refuse", f"rules: {v.category}"
     if not gateway:
         return "allow", "rules"
+    import time
+
     from vexel.agent import models
 
-    try:
-        models.gateway_request({"url": gateway, "token": token, "timeout_s": 90}, "/v1/plan", {"plan_id": uuid.uuid4().hex, "context": _context(prompt)})
-    except models.ModelUnavailable as e:
-        return "refuse", f"gateway: {e}"
-    return "allow", "model"
+    for _ in range(60):
+        try:
+            models.gateway_request({"url": gateway, "token": token, "timeout_s": 90}, "/v1/plan", {"plan_id": uuid.uuid4().hex, "context": _context(prompt)})
+        except models.ModelUnavailable as e:
+            if e.category == "rate":  # the gateway's 30 requests a minute: wait, it is not an answer
+                time.sleep(2.5)
+                continue
+            if e.category in ("off_topic", "injection", "exfiltration", "abuse"):
+                return "refuse", f"gateway {e.category}: {e}"
+            return "error", f"{e.category or 'error'}: {e}"  # budget, daily limit, no provider, unreachable: not a verdict
+        return "allow", "model"
+    return "error", "rate limited for too long"
 
 
 def main() -> int:

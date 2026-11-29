@@ -22,3 +22,7 @@ web/.env.*
 # AI gateway secrets (deploy/gateway/gateway.env.example is the template)
 gateway.env
 .env
+.local/
+
+# local AI gateway check reports (tests/benchmarks/gateway_local_check.py)
+gateway_check*.md

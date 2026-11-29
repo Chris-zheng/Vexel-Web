@@ -115,8 +115,9 @@ class Gemini(Provider):
 
     def __init__(self) -> None:
         self.key = os.environ.get("GEMINI_API_KEY", "")
-        self.model = os.environ.get("VEXEL_GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = os.environ.get("VEXEL_GEMINI_MODEL", "gemini-3.8-flash")
         self.base = os.environ.get("VEXEL_GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta")
+        self.thinking = os.environ.get("VEXEL_GEMINI_THINKING", "low").strip()  # empty: the model's default
 
     def available(self) -> bool:
         return bool(self.key)
@@ -129,8 +130,10 @@ class Gemini(Provider):
         if image is not None:
             mime = "image/png" if image[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
             parts.append({"inline_data": {"mime_type": mime, "data": base64.b64encode(image).decode()}})
-        body = {"system_instruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0, "maxOutputTokens": max_tokens, "responseMimeType": "application/json"}}  # fmt: skip
+        config: dict[str, Any] = {"temperature": 0, "maxOutputTokens": max_tokens, "responseMimeType": "application/json"}
+        if self.thinking:  # thinking tokens count against maxOutputTokens: unchecked, ~460 of the 600 go to thinking
+            config["thinkingConfig"] = {"thinkingLevel": self.thinking}
+        body = {"system_instruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": parts}], "generationConfig": config}
         data = _post(f"{self.base}/models/{self.model}:generateContent", body, {"x-goog-api-key": self.key})
         try:
             cand = data["candidates"][0]

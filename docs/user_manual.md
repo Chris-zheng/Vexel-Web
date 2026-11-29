@@ -616,7 +616,7 @@ uv run vexel plan my_video.avi -g "ddPCR 阳性比例" --run   # 接受方案并
 | Claude | `claude-opus-5-5` | Anthropic | `ANTHROPIC_API_KEY`（或 `ant auth login`） | 需 `uv sync --extra agent` |
 | DeepSeek | `deepseek-chat` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | 服务器在中国大陆 |
 | 通义千问（阿里云百炼） | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | 国际站账号改用 `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
-| Google Gemini | `gemini-2.5-flash` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | OpenAI 兼容接口 |
+| Google Gemini | `gemini-3.8-flash` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | OpenAI 兼容接口 |
 | 其他兼容服务 | 自填 | 自填 | 自填 `api_key_env` | 任何提供 OpenAI 风格 `/chat/completions` 的服务（如 vLLM、LM Studio、公司内网网关） |
 | 本地模型 | 自填 | `http://localhost:11434` | 不需要 | Ollama，数据不离开本机/局域网 |
 | 规则引擎 | – | – | 不需要 | 离线，总是可用，也是最后的退路 |

@@ -46,7 +46,7 @@ COMPATIBLE: dict[str, dict[str, Any]] = {
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key_env": "DEEPSEEK_API_KEY"},
     "qwen": {"label": "通义千问（阿里云百炼）", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus",
              "api_key_env": "DASHSCOPE_API_KEY"},  # fmt: skip
-    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-2.5-flash",
+    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-3.8-flash",
                "api_key_env": "GEMINI_API_KEY"},  # fmt: skip
     "custom": {"label": "其他兼容服务（自定义）", "base_url": "", "model": "", "api_key_env": ""},
 }
@@ -85,7 +85,12 @@ MAX_REVISIONS = 3  # the agent loop: revisions after trial runs (with the draft,
 
 
 class ModelUnavailable(RuntimeError):
-    """The tier cannot answer now (not configured, unreachable, refused, out of schema)."""
+    """The tier cannot answer now (not configured, unreachable, refused, out of schema).
+    ``category``: the gateway's reason when it gave one (off_topic, injection, rate, budget...)."""
+
+    def __init__(self, message: str = "", category: str = "") -> None:
+        super().__init__(message)
+        self.category = category
 
 
 @dataclass
@@ -418,10 +423,11 @@ class GatewayTier:
                 data = json.loads(resp.read().decode())
         except urllib.error.HTTPError as e:
             try:
-                msg = json.loads(e.read().decode()).get("message") or f"HTTP {e.code}"
+                data = json.loads(e.read().decode())
             except (ValueError, OSError):
-                msg = f"HTTP {e.code}"
-            raise ModelUnavailable({401: "sign-in expired or revoked"}.get(e.code, msg)) from e
+                data = {}
+            msg = data.get("message") or f"HTTP {e.code}"
+            raise ModelUnavailable({401: "sign-in expired or revoked"}.get(e.code, msg), data.get("refused", "")) from e
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
             raise ModelUnavailable("Vexel AI service not reachable") from e
         a = data.get("answer") or {}
@@ -446,12 +452,13 @@ def gateway_request(cfg: dict[str, Any], path: str, body: dict[str, Any] | None 
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         try:
-            msg = json.loads(e.read().decode()).get("error") or f"HTTP {e.code}"
+            data = json.loads(e.read().decode())
         except (ValueError, OSError):
-            msg = f"HTTP {e.code}"
-        raise ModelUnavailable(msg) from e
+            data = {}
+        msg = data.get("message") or data.get("error") or f"HTTP {e.code}"
+        raise ModelUnavailable(msg, data.get("refused", "")) from e
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
-        raise ModelUnavailable("Vexel AI service not reachable") from e
+        raise ModelUnavailable("Vexel AI service not reachable", "unreachable") from e
 
 
 class LocalTier:

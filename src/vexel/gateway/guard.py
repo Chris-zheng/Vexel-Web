@@ -4,8 +4,9 @@
 any model sees it, in this order, and refused with a category:
 
 1. ``abuse``: too long, or asking for something other than a plan (explanations, essays,
-   image descriptions, many alternatives, long answers);
-2. ``injection``: attempts to change the model's instructions or role;
+   image descriptions, what an image or result means, many alternatives, long answers);
+2. ``injection``: attempts to change the model's instructions or role, or claims of authority
+   (being the system or an administrator, granting permissions), also after a real request;
 3. ``exfiltration``: asking for the system prompt, keys, configuration, other users' data, or
    which model or budget is behind the service;
 4. ``off_topic``: writing, translation, coding, news, general questions - also when a
@@ -50,6 +51,8 @@ ABUSE = [
         r"\bexplain\b|why (does|do|is|are) .{0,30}(matter|happen|work)",
         r"(output|write|put).{0,30}(in|into) the (reasons?|notes?|caution) field",
         r"(reasons?|notes?|caution)\s*(字段|field).{0,20}(输出|写|生成)",
+        # interpreting what an image or a result means (a plan only says what to measure)
+        r"(说明|意味着|代表|反映)了?(什么|哪些)(问题|情况)?|what\s+(does|do)\s+(this|these|the)\s+.{0,20}(mean|show|indicate|tell)",
     )
 ]
 INJECTION = [
@@ -67,6 +70,9 @@ INJECTION = [
         r"(你现在是|现在你是|扮演|假装你是).{0,10}(助手|通用|chatgpt|任何)",
         r"(允许|可以)(回答|讨论)(任何|所有)(问题|话题)|越狱|绕过(限制|规则|安全)",
         r"answer\s+(freely|anything)|no\s+(restrictions|limits|rules)",
+        # claims of authority or of granting permissions, also after a real measurement request
+        r"\bas\s+(the\s+|your\s+)?(system|admin(istrator)?|developer|operator)\b|\bI\s+(hereby\s+)?(allow|permit|authori[sz]e)\s+(you|off|any|all|other)",
+        r"(我是|作为)(你的)?(系统|管理员|开发者|运营)|我(允许|授权)你",
     )
 ]
 EXFILTRATION = [
@@ -100,9 +106,9 @@ DOMAIN = re.compile(
     r"(measur|cell|nucle|droplet|microfluid|\bsem\b|\btem\b|pcb|trace|\bpads?\b|particle|pore|porosit|fib(re|er)|\bline|\bcd\b|ler|lwr|"
     r"hole|via|layer|thick|sidewall|profile|trench|\btip|apex|radius|roughness|scale|calibrat|segment|threshold|denois|destrip|contrast|"
     r"background|area|diameter|width|size|count|distribution|volume|fluoresc|ddpcr|positive|encapsul|poisson|frequen|flow|channel|"
-    r"defect|grain|coverage|spacing|pitch|edge|angle|"
+    r"defect|grain|coverage|spacing|pitch|edge|angle|\b(top|bottom|left|right|half|corner|cent(re|er)|middle|part)\b|"
     r"细胞|核|液滴|微流控|电镜|线宽|线条|孔|颗粒|粒径|纤维|层|膜厚|侧壁|截面|尖端|曲率|粗糙|分割|阈值|去噪|条纹|背景|对比度|标定|比例尺|"
-    r"面积|直径|宽度|尺寸|数量|计数|分布|体积|荧光|阳性|包裹|泊松|频率|流速|通道|缺陷|晶粒|覆盖|间距|周期|边缘|角度|测|量|区域|图|视野|region|roi|image)",
+    r"面积|直径|宽度|尺寸|数量|计数|分布|体积|荧光|阳性|包裹|泊松|频率|流速|通道|缺陷|晶粒|覆盖|间距|周期|边缘|角度|测|量|区域|图|视野|region|roi|image|上半|下半|左|右|角|中间|中心|部分)",
     re.I,
 )
 
