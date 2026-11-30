@@ -116,13 +116,23 @@ class MeasurementSet(BaseModel):
     def next_id(self) -> int:
         return max((i.id for i in self.items), default=0) + 1
 
-    def add_analysis(self, recipe: str, region: list[float] | None = None, **params: Any) -> AnalysisSpec:
+    def add_analysis(self, recipe: str, region: list[float] | None = None, *, prep: list[Any] | None = None, preset: str = "",
+                     **params: Any) -> AnalysisSpec:  # fmt: skip
+        """Add an automatic measurement. ``prep``: its own preprocessing (``process.Step`` or
+        dicts), run on its region before it segments; ``preset``: the PRESETS entry it came from."""
         from vexel.packs.sem.analysis import RECIPES
+        from vexel.packs.sem.process import OPS, Step
 
         if recipe not in RECIPES:
             raise ValueError(f"unknown recipe {recipe!r}; one of {', '.join(RECIPES)}")
         RECIPES[recipe].resolve(params)
-        spec = AnalysisSpec(id=max((a.id for a in self.analyses), default=0) + 1, recipe=recipe, region=region, params=params)
+        steps = [s if isinstance(s, Step) else Step(**s) for s in (prep or [])]
+        for s in steps:
+            if s.op not in OPS or OPS[s.op].role == "display":
+                raise ValueError(f"{s.op!r} cannot be a preprocessing step")
+            OPS[s.op].resolve(s.params)
+        spec = AnalysisSpec(id=max((a.id for a in self.analyses), default=0) + 1, recipe=recipe, region=region, params=params,
+                            prep=[s.model_copy(deep=True) for s in steps], preset=preset)  # fmt: skip
         self.analyses.append(spec)
         return spec
 
@@ -405,6 +415,11 @@ def _stats(a: list[float]) -> dict[str, float]:
 # -- values -----------------------------------------------------------------------------------
 
 
+def _circularity(area: float, perimeter: float) -> float:
+    """4πA/P²: 1 for a circle, smaller for elongated or ragged outlines."""
+    return float(min(1.0, 4 * math.pi * area / perimeter**2)) if perimeter > 0 else 0.0
+
+
 def compute(item: Item, scale: Scale, image: np.ndarray | None = None, mask: np.ndarray | None = None) -> dict[str, Any]:
     """All values of one item: physical sizes in metres (or pixels when uncalibrated), angles in degrees.
 
@@ -446,21 +461,27 @@ def compute(item: Item, scale: Scale, image: np.ndarray | None = None, mask: np.
         area, perim, c = polygon_area_perimeter(poly_px * np.array([scale.sx, scale.sy]))
         if k == "wand":
             area = area_px_count * scale.sx * scale.sy  # count pixels: the region's exact area
-        out.update(area=area, perimeter=perim, eq_diameter=float(2 * math.sqrt(area / math.pi)), cx=float(c[0]), cy=float(c[1]))
+        out.update(area=area, perimeter=perim, eq_diameter=float(2 * math.sqrt(area / math.pi)), cx=float(c[0]), cy=float(c[1]),
+                   circularity=_circularity(area, perim))  # fmt: skip
     elif k == "angle":
         out.update(angle=angle_at(p))
     elif k == "point":
         out.update(count=len(item.points), category=item.category)
     elif k == "circle":
         cx, cy, r, rms = fit_circle(p)
-        out.update(diameter=2 * r, cx=cx, cy=cy, residual=rms, n_points=len(p))
+        out.update(diameter=2 * r, cx=cx, cy=cy, residual=rms, n_points=len(p), area=math.pi * r * r, perimeter=2 * math.pi * r, circularity=1.0)
         if len(p) == 3:
             out["note"] = "3 点确定的圆，没有拟合误差估计"
     elif k == "ellipse":
         e = fit_ellipse(p)
         if e is None:
             raise ValueError("these points do not fit an ellipse")
-        out.update(cx=e[0], cy=e[1], major=e[2], minor=e[3], orientation=e[4], n_points=len(p))
+        a, b = e[2] / 2, e[3] / 2
+        h = ((a - b) / (a + b)) ** 2 if a + b > 0 else 0.0
+        perim = math.pi * (a + b) * (1 + 3 * h / (10 + math.sqrt(4 - 3 * h)))  # Ramanujan
+        area = math.pi * a * b
+        out.update(cx=e[0], cy=e[1], major=e[2], minor=e[3], orientation=e[4], n_points=len(p), area=area, perimeter=perim,
+                   circularity=_circularity(area, perim))  # fmt: skip
     elif k == "profile":
         if image is None:
             raise ValueError("a line profile needs the image")

@@ -91,6 +91,24 @@ def test_no_databar_in_a_plain_micrograph(sem_set):
     assert db.find_databar(semcal.load_image(sem_set["none"][0])) is None
 
 
+def test_databar_under_a_dark_micrograph_is_found():
+    """A black bar under a micrograph whose bottom is dark too: no change of grey at the boundary,
+    but the bar starts with a margin of rows all on its colour, then text."""
+    rng = np.random.default_rng(1)
+    img = rng.normal(0.35, 0.12, (400, 500)).clip(0, 1)
+    fade = np.linspace(0.35, 0.08, 90)[:, None]
+    img[250:340] = (fade + rng.normal(0, 0.08, (90, 500))).clip(0, 1)  # darkening towards the bottom (not black)
+    img[340:] = 0.0  # the bar
+    img[352:358, 20:150] = 1.0  # scale bar
+    for x in range(200, 480, 30):
+        img[365:378, x : x + 12] = 0.9  # text
+    bar = db.find_databar((img * 255).astype(np.uint8))
+    assert bar is not None and bar.top == 340 and bar.background == "dark"
+    plain = img.copy()
+    plain[340:] = (0.08 + rng.normal(0, 0.08, (60, 500))).clip(0, 1)  # dark to the bottom, no bar
+    assert db.find_databar((plain * 255).astype(np.uint8)) is None
+
+
 def test_table_lines_are_not_scale_bars(sem_set):
     """The Thermo Fisher layout has a table line in the scale cell, longer than the bar."""
     path, truth = sem_set["thermo"]
@@ -159,6 +177,10 @@ def test_manual_calibration_and_records(sem_set):
     assert cal.pixel_size == pytest.approx(truth.bar_value / truth.bar_length_px)
     clicked = semcal.manual(path, bar_length=100e-9, bar_px=50)
     assert clicked.pixel_size == pytest.approx(2e-9) and clicked.scale_bar["ends"] == "clicked"
+    placed = semcal.manual(path, bar_length=100e-9, bar_ends=(110.0, 60.0, 500))  # ends dragged on the image, either order
+    assert placed.pixel_size == pytest.approx(2e-9) and placed.scale_bar == {"x0": 60.0, "x1": 110.0, "y": 500, "thickness": 1, "ends": "placed", "length_px": 50.0}
+    with pytest.raises(ValueError):
+        semcal.manual(path, bar_length=100e-9, bar_ends=(60.0, 60.5, 500))
     with pytest.raises(ValueError):
         semcal.manual(path, pixel_size=5.0)  # 5 m per pixel
     with pytest.raises(ValueError):

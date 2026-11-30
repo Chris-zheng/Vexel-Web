@@ -97,7 +97,7 @@ class Param:
 class Op:
     name: str
     label: str
-    role: str  # correct | display
+    role: str  # correct | display | prep (only in a measurement's own preprocessing, before it segments)
     func: Callable[..., np.ndarray]
     params: list[Param]
     help: str = ""
@@ -373,6 +373,27 @@ def denoise(a: np.ndarray, *, method: str = "nlm", strength: float = 1.0, mask: 
     return y * span + lo
 
 
+def local_contrast(a: np.ndarray, *, window: float = 24.0, clip: float = 2.5, blend: float = 0.9, mask: np.ndarray | None = None) -> np.ndarray:
+    """Local contrast normalisation: each pixel as its z-score in a ``window``-pixel box (the
+    box's standard deviation floored at a quarter of the image's, so flat areas are not blown
+    up into noise), clipped at ``clip`` and mapped back to the image's grey range; ``blend``
+    mixes it with the original. Evens out uneven brightness and weak contrast before
+    segmenting; the grey levels are no longer the detector's."""
+    from scipy import ndimage as ndi
+
+    a = np.asarray(a, IMAGE_DTYPE)
+    lo, hi = _range(a)
+    span = max(hi - lo, 1e-12)
+    x = (a - lo) / span
+    k = 2 * max(4, int(window) // 2) + 1
+    m = ndi.uniform_filter(x, k, mode="reflect")
+    v = np.maximum(ndi.uniform_filter(x * x, k, mode="reflect") - m * m, 0)
+    floor = max(float(np.std(x[:: max(1, x.shape[0] // 512)])) * 0.24, 1e-6)
+    z = np.clip((x - m) / np.maximum(np.sqrt(v), floor), -clip, clip)
+    y = 0.5 + z / clip * 0.455
+    return ((1 - blend) * x + blend * y) * span + lo
+
+
 # -- display -------------------------------------------------------------------------------------
 
 
@@ -430,6 +451,11 @@ OPS: dict[str, Op] = {
             Param("method", "方法", "choice", "nlm", (("nlm", "非局部均值"), ("median", "中值"), ("bilateral", "双边"), ("gaussian", "高斯"))),
             Param("strength", "强度", "float", 1.0, lo=0.1, hi=10, step=0.1),
         ], help="降低像素噪声；高斯会把边缘抹宽，测线宽前慎用"),
+        Op("local_contrast", "局部对比度归一化", "prep", local_contrast, [
+            Param("window", "窗口（像素）", "float", 24.0, lo=8, hi=512, step=4, help="约为要分开的结构大小的 1–2 倍"),
+            Param("clip", "限幅（标准差）", "float", 2.5, lo=1.1, hi=6, step=0.1),
+            Param("blend", "混合", "float", 0.9, lo=0.05, hi=1, step=0.05, help="1：完全用归一化后的图；越小越接近原图"),
+        ], help="按局部均值与标准差归一化：亮度不均、对比度弱的图在分割前拉平；只用于分割前的预处理，改变灰度值"),
         Op("contrast", "对比度", "display", contrast, [
             Param("low", "黑点（百分位）", "float", 0.5, lo=0, hi=50, step=0.5),
             Param("high", "白点（百分位）", "float", 99.5, lo=50, hi=100, step=0.5),

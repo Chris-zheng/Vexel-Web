@@ -46,7 +46,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from vexel.packs.sem.objects import CLASSES
-from vexel.packs.sem.process import Param
+from vexel.packs.sem.process import Param, Step
 
 CLASS_NAMES = {"normal": "正常", "agglomerate": "团聚（相互接触）", "irregular": "不规则（可能破碎）", "outlier": "异常（尺寸或灰度，可能是异物）"}
 CLASS_COLOURS = {"normal": "#a3e635", "agglomerate": "#f59e0b", "irregular": "#f472b6", "outlier": "#ef4444"}
@@ -63,6 +63,8 @@ class AnalysisSpec(BaseModel):
     name: str = ""
     edits: list[dict[str, Any]] = Field(default_factory=list)  # particle corrections (vexel.packs.sem.corrections), image pixels
     checked: bool = False  # a person checked every particle: usable as training data even without edits
+    prep: list[Step] = Field(default_factory=list)  # this measurement's own preprocessing, run on its region before it segments
+    preset: str = ""  # the preset (PRESETS) it was made from, if any
 
 
 @dataclass
@@ -230,6 +232,11 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
         from vexel.plugins import load_model
 
         labels = load_model(p["model"]).instances(np.asarray(a, np.float32), 0)
+    if labels is None and p["separation"] == "edge":
+        from vexel.packs.sem.segment import edge_labels
+
+        labels = edge_labels(a, feature=p["feature"], min_diameter=p["min_diameter"], edge_strength=p["edge_strength"], split=p["split_level"],
+                             merge=p["merge_level"], mask=mask)  # fmt: skip
     status: list[str] = []
     if spec.edits:
         from vexel.packs.sem.corrections import apply
@@ -451,7 +458,9 @@ def _nested(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float,
     s = math.sqrt(sx * sy)
     A = sx * sy
     res = nested(a, parent=p["parent"], child=p["child"], membrane=p["membrane"], smooth=p["smooth"], min_diameter=p["min_diameter"],
-                 child_max=p["child_max"], max_children=p["max_children"], mask=mask)  # fmt: skip
+                 child_max=p["child_max"], max_children=p["max_children"], mask=mask, child_method=p["child_method"],
+                 contrast_z=p["contrast_z"], child_smooth=p["child_smooth"], margin=p["margin"], ring_min=p["ring_min"],
+                 ring_max=p["ring_max"], sensitivity=p["sensitivity"])  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
     sm = res["summary"]
     an.summary = [("parents", "区域数（完整）", sm["parents"], "count"), ("with_child", "含子区域的区域数", sm["with_child"], "count"),
@@ -463,7 +472,8 @@ def _nested(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float,
                        ("ratio_mean", "子区域/区域 面积比（平均）", sm["ratio_mean"], "ratio"), ("ratio_median", "子区域/区域 面积比（中位数）", sm["ratio_median"], "ratio"),
                        ("ratio_sd", "子区域/区域 面积比（标准差）", sm["ratio_sd"], "ratio"),
                        ("nc_mean", "子区域/其余部分（核质比 N/C，平均）", sm["nc_mean"], "ratio"), ("nc_median", "核质比 N/C（中位数）", sm["nc_median"], "ratio")]  # fmt: skip
-    an.summary.append(("boundary", "区域边界", {"membrane": "膜线中央", "bright": "亮对象边缘（半对比度）", "dark": "暗对象边缘（半对比度）"}[p["parent"]], "text"))
+    an.summary.append(("boundary", "区域边界", {"membrane": "膜线中央", "ring": "膜环（极坐标动态规划）", "bright": "亮对象边缘（半对比度）",
+                                                "dark": "暗对象边缘（半对比度）"}[p["parent"]], "text"))  # fmt: skip
     rows = []
     for i, q in enumerate(res["parents"], start=1):
         rows.append({"region": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "area": q["area"] * A, "eq_diameter": q["eq_diameter"] * s,
@@ -534,8 +544,16 @@ RECIPES: dict[str, Recipe] = {
         Recipe("particles", "颗粒与缺陷", [
             Param("model", "找颗粒", "model", "", head="particles",
                   help="阈值：经典方法。模型：用导入的模型找颗粒并分开接触、叠加的颗粒，尺寸和形状仍按同样的方法测量；用模型时“颗粒是”“阈值”“分开”“平滑”不起作用"),
-            FEATURE, Param("threshold", "阈值", "choice", "mid", (("mid", "全图（两类灰度的中点）"), ("local", "局部（亮度不均时）"))),
-            Param("split", "分开相互接触的颗粒", "bool", True), Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
+            FEATURE,
+            Param("separation", "分割方式", "choice", "threshold", (("threshold", "灰度阈值（分散的颗粒）"),
+                                                                ("edge", "亮边屏障（叠压的颗粒）")),
+                  help="亮边屏障：按颗粒边缘的亮边、缝隙与梯度划界，适合挤在一起、相互压盖、面上明暗不均的颗粒；阈值：颗粒与背景灰度分明时"),
+            Param("threshold", "阈值", "choice", "mid", (("mid", "全图（两类灰度的中点）"), ("local", "局部（亮度不均时）")), help="只用于灰度阈值方式"),
+            Param("split", "分开相互接触的颗粒", "bool", True, help="只用于灰度阈值方式"),
+            Param("edge_strength", "边缘权重", "float", 0.7, lo=0, hi=1, step=0.05, help="只用于亮边屏障：亮边与缝隙相对灰度梯度的权重"),
+            Param("split_level", "拆分程度", "float", 0.55, lo=0, hi=1, step=0.05, help="只用于亮边屏障：越大拆得越细（颗粒内部有弱边时）"),
+            Param("merge_level", "合并程度", "float", 0.5, lo=0, hi=1, step=0.05, help="只用于亮边屏障：越大越容易把边界很弱的相邻块并成一个颗粒"),
+            Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
             Param("smooth", "平滑（像素）", "float", 0.5, lo=0, hi=10, step=0.5, help="平滑会让小颗粒的轮廓向内收：颗粒小于 15 像素时不要超过 0.5"),
             Param("solidity_min", "不规则：凸度低于", "float", 0.85, lo=0, hi=1, step=0.05, help="面积 / 凸包面积；破碎、有棱角或粘连的颗粒较低"),
             Param("outlier_k", "异常：偏离超过（稳健标准差）", "float", 4.0, lo=1, hi=100, step=0.5, help="尺寸（对数）或平均灰度偏离总体的程度；至少 8 个颗粒时才判断"),
@@ -574,9 +592,19 @@ RECIPES: dict[str, Recipe] = {
             Param("fit_to", "侧壁拟合终点（高度比例）", "float", 0.9, lo=0.1, hi=1, step=0.05),
         ], "框选一个线条或沟槽的截面（四周留出背景）：高度、顶/中/底宽度、两侧侧壁角（在特征内部、底部量，90° 为垂直）", _profile),  # fmt: skip
         Recipe("nested", "嵌套区域（细胞核/细胞）", [
-            Param("parent", "区域是", "choice", "membrane", (("membrane", "由暗膜线围成（组织、带轮廓的细胞）"), ("dark", "比背景暗的对象"), ("bright", "比背景亮的对象"))),
+            Param("parent", "区域是", "choice", "membrane", (("membrane", "由暗膜线围成（组织、带轮廓的细胞）"), ("ring", "大细胞：暗色膜环包围"),
+                                                            ("dark", "比背景暗的对象"), ("bright", "比背景亮的对象")),
+                  help="大细胞：视野里只有一个或几个大细胞、外缘是一圈暗膜时，沿膜环吸附出细胞轮廓"),
             Param("child", "子区域是", "choice", "dark", (("dark", "暗（例如细胞核）"), ("bright", "亮"))),
+            Param("child_method", "子区域判定", "choice", "mid", (("mid", "两类灰度的中点"), ("robust", "明显偏离区域内典型灰度（纹理强时）")),
+                  help="偏离：比区域内灰度的中位数暗（亮）超过若干个稳健标准差，再闭运算、填洞；细胞内纹理很强时更稳"),
+            Param("contrast_z", "偏离程度（标准差）", "float", 2.1, lo=0.6, hi=4.5, step=0.1, help="只用于“明显偏离”"),
+            Param("child_smooth", "子区域平滑（像素）", "float", 3.0, lo=0, hi=8, step=0.5, help="只用于“明显偏离”：先平滑掉内部纹理"),
             Param("membrane", "膜线宽度（像素）", "float", 3.0, lo=1, hi=30, step=0.5, help="区域由膜线围成时：膜线的宽度"),
+            Param("margin", "子区域离边界至少（像素）", "float", 12.0, lo=0, hi=200, step=1, help="只用于大细胞：避开膜环本身"),
+            Param("ring_min", "大细胞最小半径（占短边）", "float", 0.14, lo=0.03, hi=0.4, step=0.01),
+            Param("ring_max", "大细胞最大半径（占短边）", "float", 0.44, lo=0.07, hi=0.55, step=0.01),
+            Param("sensitivity", "膜环灵敏度", "float", 0.58, lo=0.15, hi=0.95, step=0.05, help="越大越容易接受较弱、不连续的膜环"),
             SMOOTH, Param("min_diameter", "区域最小直径（像素）", "float", 12.0, lo=3, hi=10000, step=1),
             Param("child_max", "子区域最大占比", "float", 0.8, lo=0.05, hi=1, step=0.05),
             Param("max_children", "每个区域的子区域数", "int", 1, lo=1, hi=20),
@@ -589,6 +617,57 @@ RECIPES: dict[str, Recipe] = {
     ]
 }
 
+
+
+@dataclass
+class Preset:
+    """A ready-made workflow: a recipe, the settings that differ from its defaults, and the
+    preprocessing run on the region before it segments (the web workbench's built-in recipes)."""
+
+    key: str
+    label: str
+    recipe: str
+    params: dict[str, Any] = field(default_factory=dict)
+    prep: list[dict[str, Any]] = field(default_factory=list)  # Step dicts: op, params, enabled
+    help: str = ""
+    short: str = ""  # the tile's caption (default: the label before any bracket)
+
+    def steps(self) -> list[Step]:
+        return [Step(**s) for s in self.prep]
+
+
+def _st(op: str, enabled: bool = True, **params: Any) -> dict[str, Any]:
+    return {"op": op, "params": params, "enabled": enabled}
+
+
+_GAUSS = lambda s, on=True: _st("denoise", on, method="gaussian", strength=s)  # noqa: E731
+
+PRESETS: dict[str, Preset] = {
+    p.key: p
+    for p in [
+        Preset("lines", RECIPES["lines"].label, "lines", prep=[_st("line_level"), _st("destripe", strength=0.8)],
+               help="先逐行校平、傅里叶去条纹（去掉扫描条纹），再提取亚像素线边缘"),
+        Preset("holes", RECIPES["holes"].label, "holes", prep=[_st("background")], help="先扣除背景的大范围亮度不均，再测孔"),
+        Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background")],
+               help="先扣除背景亮度不均，再按灰度阈值分割，适合分散在基底上、与背景对比分明的颗粒"),
+        Preset("particles_edge", "叠压颗粒（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
+               prep=[_GAUSS(0.75)],
+               short="叠压颗粒", help="二次电子像中挤在一起、相互压盖的颗粒或晶体：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并"),
+        Preset("pores", RECIPES["pores"].label, "pores", prep=[_st("background")]),
+        Preset("fibres", RECIPES["fibres"].label, "fibres", prep=[_st("background")]),
+        Preset("traces", RECIPES["traces"].label, "traces", prep=[_st("background")]),
+        Preset("layers", RECIPES["layers"].label, "layers", prep=[_GAUSS(0.8)]),
+        Preset("layers_curved", "弯曲、弱对比的层", "layers", params={"geometry": "curved", "orientation": "auto"},
+               prep=[_st("local_contrast", window=24.0, clip=2.6, blend=0.9), _GAUSS(1.0)],
+               short="弯曲层", help="弯曲、明暗不均、噪声大的层：先做局部对比度归一化与去噪，再沿层的走向拉平后测厚度"),
+        Preset("profile", RECIPES["profile"].label, "profile"),
+        Preset("nested", RECIPES["nested"].label, "nested", prep=[_GAUSS(1.0)]),
+        Preset("nested_cell", "细胞 → 细胞核", "nested", params={"parent": "ring", "child_method": "robust", "min_diameter": 40.0, "child_max": 0.65},
+               prep=[_GAUSS(1.0)],
+               short="细胞与核", help="三段式：先沿暗色膜环找出细胞外边界，再只在每个细胞内部（避开膜环）分割比细胞质明显更暗的细胞核，最后给出核/细胞面积比"),
+        Preset("tip", RECIPES["tip"].label, "tip"),
+    ]
+}  # fmt: skip
 
 MIN_CONTRAST = 1.5  # contrast to noise below which a region is taken for noise (pure noise: 0.5-1.1; real images: 4.5 and up)
 
@@ -613,6 +692,33 @@ def contrast_to_noise(a: np.ndarray, mask: np.ndarray | None = None) -> float:
     return (hi - lo) / noise if noise > 0 else float("inf")
 
 
+_PREP_CACHE: list[tuple[Any, ...]] = []  # (image, region, steps key, mask key, result): the last few, for previews and re-runs
+
+
+def preprocess(image: np.ndarray, region: tuple[int, int, int, int], steps: list[Step], mask: np.ndarray | None = None) -> np.ndarray:
+    """A measurement's own preprocessing (``AnalysisSpec.prep``) on its region of the image."""
+    import json
+
+    from vexel.packs.sem.process import OPS
+
+    X0, Y0, X1, Y1 = region
+    active = [s for s in steps if s.enabled]
+    key = json.dumps([[s.op, s.params] for s in active], sort_keys=True, default=str)
+    mkey = None if mask is None else int(mask.sum())
+    for img, reg, k, mk, out in _PREP_CACHE:
+        if img is image and reg == region and k == key and mk == mkey:
+            return out
+    a = np.asarray(image[Y0:Y1, X0:X1], IMAGE_DTYPE)
+    for s in active:
+        if s.op not in OPS:
+            raise ValueError(f"unknown preprocessing step {s.op!r}")
+        op = OPS[s.op]
+        a = np.asarray(op.func(a, mask=mask, **op.resolve(s.params)), IMAGE_DTYPE)
+    _PREP_CACHE.append((image, region, key, mkey, a))
+    del _PREP_CACHE[:-4]
+    return a
+
+
 def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | None = None, crop_rows: int | None = None) -> Analysis:
     """Recompute one analysis on the (corrected) image with the record's scale."""
     if spec.recipe not in RECIPES:
@@ -626,6 +732,8 @@ def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | No
         cnr = contrast_to_noise(a, m)
         if cnr < MIN_CONTRAST:
             raise ValueError(f"区域内看不出结构：灰度差只有噪声的 {cnr:.1f} 倍，测出的数值只会是噪声（空白、失焦或噪声过大的图像）")
+        if any(s.enabled for s in spec.prep):
+            a = preprocess(image, (X0, Y0, X1, Y1), spec.prep, m)
         an = rec.run(a, m, X0, Y0, scale.sx, scale.sy, p, spec)
     except ValueError as e:
         return Analysis(spec=spec, error=str(e))
@@ -676,4 +784,4 @@ def objects_table(analyses: list[Analysis], unit: str, f: float) -> pd.DataFrame
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "RECIPES", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]
+__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "PRESETS", "RECIPES", "Preset", "preprocess", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]

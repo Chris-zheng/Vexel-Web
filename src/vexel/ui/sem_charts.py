@@ -104,7 +104,7 @@ class DistributionChart(QWidget):
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
+        row, row2 = QHBoxLayout(), QHBoxLayout()  # two rows: four choices side by side are wider than the side panel
         self.xq, self.yq, self.scale, self.weight = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         for text, data in ((tr("线性"), "lin"), (tr("对数"), "log"), (tr("双对数"), "loglog")):
             self.scale.addItem(text, data)
@@ -114,9 +114,10 @@ class DistributionChart(QWidget):
         for w in (self.xq, self.yq, self.scale, self.weight):
             w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             w.setMinimumContentsLength(4)
-            row.addWidget(w, 2 if w in (self.xq, self.yq) else 1)
+            (row if w in (self.xq, self.yq) else row2).addWidget(w, 1)
             w.currentIndexChanged.connect(lambda _i: self._draw())
         v.addLayout(row)
+        v.addLayout(row2)
         self.plot = _Plot()
         v.addWidget(self.plot)
         self.columns: dict[str, np.ndarray] = {}

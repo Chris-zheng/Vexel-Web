@@ -25,6 +25,7 @@ import os
 import platform
 import zipfile
 from datetime import datetime, timezone
+import re
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +99,12 @@ def _redact(value: Any, keep_paths: bool) -> Any:
             value = "~" + value[len(home) :]
         if ("/" in value or "\\" in value) and (value.startswith(("/", "~")) or (len(value) > 2 and value[1] == ":")):
             return ".../" + Path(value.replace("\\", "/")).name
+        # paths inside a message ("missing: put the weights at /Users/…/model.onnx")
+        value = _EMBEDDED_PATH.sub(lambda m: ".../" + Path(m.group(0).replace("\\", "/")).name, value)
     return value
+
+
+_EMBEDDED_PATH = re.compile(r"(?<![\w.:/])(?:~|[A-Za-z]:)?[/\\](?:[^\s\"'/\\]+[/\\])+[^\s\"',;)]+")
 
 
 def _secret(key: str) -> bool:
@@ -140,7 +146,7 @@ def write_bundle(out: str | Path, runs: list[str | Path] = (), *, note: str = ""
     listing: list[str] = []
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("environment.json", json.dumps(environment(), indent=2, ensure_ascii=False))
+        zf.writestr("environment.json", json.dumps(_redact(environment(), keep_paths), indent=2, ensure_ascii=False))
         listing.append("environment.json")
         if note:
             zf.writestr("note.txt", note)

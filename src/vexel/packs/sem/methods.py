@@ -32,6 +32,8 @@ class Method(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     region: list[float] | None = None  # image pixels; None: the whole micrograph
     steps: list[dict[str, Any]] = Field(default_factory=list)  # processing.Step as dicts
+    prep: list[dict[str, Any]] = Field(default_factory=list)  # the measurement's own preprocessing (AnalysisSpec.prep) as dicts
+    preset: str = ""
     note: str = ""
     created: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
@@ -98,7 +100,8 @@ def from_record(ms: Any, spec: Any, name: str, note: str = "") -> Method:
     if not name.strip():
         raise ValueError("a method needs a name")
     return Method(name=name.strip(), recipe=spec.recipe, params=dict(spec.params), region=list(spec.region) if spec.region else None,
-                  steps=[s.model_dump() for s in ms.processing.steps], note=note)  # fmt: skip
+                  steps=[s.model_dump() for s in ms.processing.steps], prep=[s.model_dump() for s in spec.prep], preset=spec.preset,
+                  note=note)  # fmt: skip
 
 
 def apply(method: Method, ms: Any) -> Any:
@@ -107,7 +110,7 @@ def apply(method: Method, ms: Any) -> Any:
     from vexel.packs.sem.process import Step
 
     ms.processing.steps = [Step(**s) for s in method.steps]
-    spec = ms.add_analysis(method.recipe, method.region, **method.params)
+    spec = ms.add_analysis(method.recipe, method.region, prep=method.prep, preset=method.preset, **method.params)
     spec.name = method.name
     return spec
 

@@ -81,7 +81,25 @@ def find_databar(image: np.ndarray, *, min_height: int = 8, max_fraction: float 
             continue
         best = DataBar(top=r, height=h - r, background="dark" if level < 0.5 else "light", flatness=flat, edge=edge)
         break  # the topmost such boundary: everything below belongs to the bar
-    return best
+    return best if best is not None else _flat_band(img, lowest, min_height)
+
+
+def _flat_band(img: np.ndarray, lowest: int, min_height: int) -> DataBar | None:
+    """A bar whose top meets a micrograph as dark (or as light) as the bar itself, so the
+    boundary shows no change of grey: the bar starts with a margin of rows that are all on its
+    background colour, right under rows that are not, and holds text below that margin."""
+    h, _ = img.shape
+    _, level = _flat_fraction(img[max(int(h * 0.9), h - 64) :])
+    on = (np.abs(img - level) <= 0.06).mean(axis=1)  # per row: fraction on the bar's colour
+    for r in range(max(lowest, 3), h - min_height + 1):
+        if on[r : r + 4].min() < 0.98 or on[r - 3 : r].mean() > 0.9:
+            continue
+        flat, _ = _flat_fraction(img[r:])
+        marks = float((np.abs(img[r:] - level) > 0.3).mean())  # text and the scale bar
+        if flat < 0.55 or marks < 0.01:
+            continue
+        return DataBar(top=r, height=h - r, background="dark" if level < 0.5 else "light", flatness=flat, edge=float(on[r] - on[r - 3 : r].mean()))
+    return None
 
 
 def databar_from_rows(image: np.ndarray, scan_rows: int, source: str = "metadata") -> DataBar | None:

@@ -1192,12 +1192,13 @@ def cmd_brush(args: argparse.Namespace) -> int:
 
     from vexel.engine import Recipe
     from vexel.ops.classify import use_in_recipe
-    from vexel.ui.app import STYLE
+    from vexel.ui.app import STYLE, app_icon
     from vexel.ui.brush import BrushWindow
 
     base = Recipe.load(args.recipe)
     app = QApplication.instance() or QApplication(_sys.argv[:1])
     app.setStyleSheet(STYLE)
+    app.setWindowIcon(app_icon())
     window = BrushWindow(args.input, channel=args.channel)
     written: list[Path] = []
 

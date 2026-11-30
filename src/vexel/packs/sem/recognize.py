@@ -498,7 +498,7 @@ def suggest_steps(fp: SemFingerprint) -> list[dict[str, Any]]:
     elif fp.snr < 6:
         fp.notes.append(f"信噪比只有 {fp.snr:.1f}，但去噪会改变边缘粗糙度：未建议，粗糙度的噪声部分会被单独扣除")
     if fp.saturated > 0.001:
-        fp.notes.append(f"有 {fp.saturated:.2%} 的像素饱和：已标记，测量不使用它们")
+        fp.notes.append(f"⚠ 过曝 {fp.saturated:.2%}")
     return out
 
 

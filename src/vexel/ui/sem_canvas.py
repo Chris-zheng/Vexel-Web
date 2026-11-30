@@ -42,13 +42,18 @@ import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from vexel.i18n import tr
-from qtpy.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
+from qtpy.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
+                            QMenu, QToolButton)
 
 AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
                "fix_delete": 1, "fix_split": 2}  # fmt: skip
 FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
 PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
+BRUSH_TOOLS = ("brush",)  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter measures
+# the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
+LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("saturation", "过曝"), ("calibration", "标定线（信息栏、比例尺）"),
+          ("marks", "区域与示例")]  # fmt: skip
 TOOL_HINTS = {
     "pan": tr("拖动平移，滚轮缩放；点击测量可选中，拖动小圆点修改"),
     "line": tr("点击起点和终点"),
@@ -57,6 +62,8 @@ TOOL_HINTS = {
     "polyline": tr("逐点点击；双击或按回车结束"),
     "polygon": tr("逐点点击轮廓；双击或按回车闭合"),
     "freehand": tr("按住鼠标沿轮廓画，松开结束"),
+    "brush": tr("按住鼠标涂满要测的区域（Alt 或右键擦除）；滚轮调笔刷大小（Ctrl+滚轮缩放图像），回车测量面积和周长，Backspace 撤销一笔，Esc 放弃"),
+    "crop": tr("在信息栏的上边缘点击（或拖动）：这一行以下是信息栏"),
     "wand": tr("点击区域内部，自动找出连通的相似区域；滚轮放宽或收紧容差（Ctrl+滚轮缩放图像），回车确认，Esc 放弃"),
     "outline": tr("点击颗粒自动勾出轮廓；滚轮放大或缩小轮廓（Ctrl+滚轮缩放图像），Shift+点击或右键点“不是这里”，Ctrl+点击补充一点，Tab 换一个候选，回车确认，Esc 放弃"),
     "fix_outline": tr("点击漏掉的颗粒自动勾出轮廓；滚轮放大或缩小轮廓，Shift+点击或右键点“不是这里”，Tab 换一个候选，回车确认添加"),
@@ -121,6 +128,38 @@ class Handle(QGraphicsEllipseItem):
         self.view.point_moved.emit(self.item_id, self.index, self.pos().x(), self.pos().y())
 
 
+class BarEnd(QGraphicsRectItem):
+    """One end of the scale bar (a tick centre): dragged sideways to adjust where the bar ends."""
+
+    def __init__(self, view: "ImageView", x: float, y: float) -> None:
+        super().__init__(-3, -13, 6, 26)
+        self.view = view
+        self.setPos(x, y)
+        self.setBrush(QBrush(QColor("#f59e0b")))
+        self.setPen(_pen("#111827", 1))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)  # same size at any zoom
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        self.setZValue(11)
+        self.set_editable(False)
+
+    def set_editable(self, on: bool) -> None:
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, on)
+        self.setCursor(Qt.CursorShape.SizeHorCursor if on else Qt.CursorShape.ArrowCursor)
+        self.setToolTip(tr("拖动到比例尺端线的中心") if on else "")
+
+    def itemChange(self, change: Any, value: Any) -> Any:  # noqa: N802 - Qt
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
+            w = self.view._full.width() if self.view._full is not None else 1e9
+            value = QPointF(min(max(value.x(), 0.0), w), self.pos().y())  # sideways only, on the image
+        elif change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            self.view._bar_line_follow()
+        return super().itemChange(change, value)
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().mouseReleaseEvent(event)
+        self.view._bar_released()
+
+
 class ImageView(QGraphicsView):
     shape_done = Signal(str, list)  # tool, [[x, y], ...]
     point_moved = Signal(int, int, float, float)  # item id, point index, x, y
@@ -129,6 +168,9 @@ class ImageView(QGraphicsView):
     prompt_click = Signal(float, float, int, bool)  # x, y, label (1 this, 0 not this), add to the outline being made
     prompt_key = Signal(str)  # "confirm", "discard", "next", "undo"
     prompt_wheel = Signal(int)  # wheel steps: + larger outline, - smaller
+    brush_paint = Signal(float, float, bool, bool)  # x, y, erase, a new stroke
+    bar_moved = Signal(float, float, float)  # the scale bar's ends were dragged: x0, x1, y
+    point_clicked = Signal(float, float)  # a click with "选择" on no manual measurement: x, y (picks a segmented object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -158,6 +200,41 @@ class ImageView(QGraphicsView):
         self._freehand = False
         self.selected: int | None = None
         self.prompt_active = False  # an outline is waiting to be confirmed: the wheel adjusts it
+        self.brush_radius = 8.0  # image pixels
+        self._brush_item: Any = None  # the painted area
+        self._brush_cursor: Any = None
+        self._painting = False
+        self.crop_rows: int | None = None  # the picture shown without its data bar (rows below hidden)
+        self._full: QImage | None = None  # the whole picture (the crop is cut from it)
+        self._crop_line: Any = None
+        self._bar_ends: list[BarEnd] = []  # the scale bar's two ends (draggable while calibrating)
+        self._bar_line: Any = None
+        self.bar_editable = False
+        self.overlays_on = True  # measurements, results, calibration lines: shown, or all hidden to see the picture
+        self.layers = {k: True for k, _ in LAYERS}  # and each kind on its own
+        self._highlight: list[Any] = []  # the result picked in a table or on the image
+        self._highlight_layer = "measure"
+        self.overlay_btn = QToolButton(self)
+        self.overlay_btn.setObjectName("overlayToggle")
+        self.overlay_btn.setCheckable(True)
+        self.overlay_btn.setChecked(True)
+        self.overlay_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.overlay_btn.toggled.connect(self.set_overlays_visible)
+        self.layer_menu = QMenu(self)
+        self.layer_actions: dict[str, Any] = {}
+        for key, label in LAYERS:
+            act = self.layer_menu.addAction(tr(label))
+            act.setCheckable(True)
+            act.setChecked(True)
+            act.toggled.connect(lambda on, k=key: self.set_layer(k, on))
+            self.layer_actions[key] = act
+        self.layer_menu.addSeparator()
+        self.layer_menu.addAction(tr("全部显示"), lambda: self.show_all_layers(True))
+        self.layer_menu.addAction(tr("全部隐藏"), lambda: self.show_all_layers(False))
+        self.overlay_btn.setMenu(self.layer_menu)
+        self.overlay_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.overlay_btn.hide()
+        self._overlay_text()
         self._prompt_items: list[Any] = []
         self.set_tool("pan")
 
@@ -168,18 +245,46 @@ class ImageView(QGraphicsView):
         self.overlay, self._preview, self._handles, self._drawn, self.points = [], [], [], {}, []
         self._before = self._divider = self._mask_item = self._original = None
         self._auto, self._region_item, self._examples = [], None, []
+        self._brush_item = self._brush_cursor = self._crop_line = self._bar_line = None
+        self._bar_ends = []
+        self._highlight = []
+        self._prompt_items = []
         self.split = None
-        self._pix = self.scene().addPixmap(QPixmap.fromImage(to_qimage(img)))
+        self.crop_rows = None
+        self._full = to_qimage(img)
+        self._pix = self.scene().addPixmap(QPixmap.fromImage(self._full))
         self._pix.setZValue(-10)
+        self.overlay_btn.show()
+        self.overlay_btn.raise_()
         self.scene().setSceneRect(QRectF(0, 0, img.shape[1], img.shape[0]))
         self.fit()
+
+    def _cropped(self, img: QImage) -> QImage:
+        return img.copy(0, 0, img.width(), self.crop_rows) if self.crop_rows else img
+
+    def set_view_crop(self, rows: int | None) -> None:
+        """Show only rows [0, ``rows``) (the micrograph without its data bar), or everything."""
+        if self._pix is None or self._full is None:
+            return
+        rows = rows if rows and 0 < rows < self._full.height() else None
+        if rows == self.crop_rows:
+            return
+        self.crop_rows = rows
+        self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._full)))
+        self.scene().setSceneRect(QRectF(0, 0, self._full.width(), rows or self._full.height()))
+        for it in self.overlay:
+            it.setVisible(rows is None)
+        self.set_split(self.split)
+        self.fit()
+        self._apply_overlays()
 
     def set_picture(self, display: np.ndarray, original: np.ndarray | None = None) -> None:
         """Show ``display`` (uint8, prepared) in place of the picture, keeping drawings and zoom;
         ``original`` is what the before/after view shows on the left."""
         if self._pix is None:
             return
-        self._pix.setPixmap(QPixmap.fromImage(to_qimage(display, stretch=False)))
+        self._full = to_qimage(display, stretch=False)
+        self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._full)))
         self._original = to_qimage(original, stretch=False) if original is not None else None
         self.set_split(self.split)
 
@@ -192,7 +297,7 @@ class ImageView(QGraphicsView):
         self._before = self._divider = None
         if split is None or self._original is None:
             return
-        w, h = self._original.width(), self._original.height()
+        w, h = self._original.width(), self.crop_rows or self._original.height()
         x = int(round(min(max(split, 0.0), 1.0) * w))
         if x > 0:
             self._before = self.scene().addPixmap(QPixmap.fromImage(self._original.copy(0, 0, x, h)))
@@ -215,6 +320,7 @@ class ImageView(QGraphicsView):
         img = QImage(rgba.data, mask.shape[1], mask.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888).copy()
         self._mask_item = self.scene().addPixmap(QPixmap.fromImage(img))
         self._mask_item.setZValue(-8)
+        self._apply_overlays()
 
     def fit(self) -> None:
         self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -223,14 +329,159 @@ class ImageView(QGraphicsView):
         for item in self.overlay:
             self.scene().removeItem(item)
         self.overlay = []
-        rect = self.scene().sceneRect()
+        w = self._full.width() if self._full is not None else self.scene().sceneRect().width()
+        h = self._full.height() if self._full is not None else self.scene().sceneRect().height()
         if cal.crop_rows:
-            shade = self.scene().addRect(QRectF(0, cal.crop_rows, rect.width(), rect.height() - cal.crop_rows),
-                                         _pen("#2563eb", 1), QBrush(QColor(37, 99, 235, 45)))  # fmt: skip
-            self.overlay.append(shade)
-        if cal.scale_bar and "x0" in cal.scale_bar:
+            confirmed = bool(getattr(cal, "crop_confirmed", False))
+            colour = QColor(37, 99, 235) if confirmed else QColor(217, 119, 6)
+            shade = self.scene().addRect(QRectF(0, cal.crop_rows, w, h - cal.crop_rows), QPen(Qt.PenStyle.NoPen),
+                                         QBrush(QColor(colour.red(), colour.green(), colour.blue(), 45)))  # fmt: skip
+            pen = QPen(colour, 2, Qt.PenStyle.SolidLine if confirmed else Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            line = self.scene().addLine(0, cal.crop_rows, w, cal.crop_rows, pen)
+            label = QGraphicsSimpleTextItem(tr("信息栏") if confirmed else tr("信息栏（待确认）"))
+            label.setBrush(QBrush(colour))
+            label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            label.setPos(4, cal.crop_rows)
+            self.scene().addItem(label)
+            self.overlay += [shade, line, label]
+        self._bar_ends, self._bar_line = [], None
+        if cal.scale_bar and "x0" in cal.scale_bar:  # the bar as measured: from one end's centre to the other's
             sb = cal.scale_bar
-            self.overlay.append(self.scene().addRect(QRectF(sb["x0"] - 3, sb["y"] - 6, sb["x1"] - sb["x0"] + 6, 12), _pen("#f59e0b")))
+            self._bar_line = self.scene().addLine(sb["x0"], sb["y"], sb["x1"], sb["y"], _pen("#f59e0b", 2))
+            self._bar_ends = [BarEnd(self, sb["x0"], sb["y"]), BarEnd(self, sb["x1"], sb["y"])]
+            for end in self._bar_ends:
+                self.scene().addItem(end)
+                end.set_editable(self.bar_editable)
+            self.overlay += [self._bar_line, *self._bar_ends]
+        for it in self.overlay:
+            if not isinstance(it, BarEnd):
+                it.setZValue(3)
+            it.setVisible(self.crop_rows is None)
+        self._apply_overlays()
+
+    # -- showing or hiding the annotations --------------------------------------------------------
+
+    def set_overlays_visible(self, on: bool) -> None:
+        """Show or hide everything drawn over the picture (H): measurements, automatic results,
+        the calibration lines, examples, the region and the over-exposure tint. Shapes being drawn stay."""
+        self.overlays_on = bool(on)
+        if self.overlay_btn.isChecked() != self.overlays_on:
+            self.overlay_btn.setChecked(self.overlays_on)
+        self._overlay_text()
+        self._apply_overlays()
+
+    def set_layer(self, key: str, on: bool) -> None:
+        """Show or hide one kind of annotation (see ``LAYERS``)."""
+        self.layers[key] = bool(on)
+        act = self.layer_actions[key]
+        if act.isChecked() != self.layers[key]:
+            act.setChecked(self.layers[key])
+        if on and not self.overlays_on:
+            self.set_overlays_visible(True)  # asking for one kind back shows the annotations again
+        self._overlay_text()
+        self._apply_overlays()
+
+    def show_all_layers(self, on: bool) -> None:
+        for key, _ in LAYERS:
+            self.set_layer(key, on)
+        self.set_overlays_visible(on)
+
+    def _overlay_text(self) -> None:
+        some = not all(self.layers.values())
+        text = tr("○ 标注已隐藏") if not self.overlays_on else tr("◐ 标注（部分隐藏）") if some else tr("◉ 标注")
+        self.overlay_btn.setText(text)
+        self.overlay_btn.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）（H）") + "\n" + tr("点右边的小箭头可以分别显示或隐藏各类标注"))
+        self.overlay_btn.adjustSize()
+        self._place_overlay_btn()
+
+    def _place_overlay_btn(self) -> None:
+        vp = self.viewport().geometry()
+        self.overlay_btn.move(vp.right() - self.overlay_btn.width() - 10, vp.top() + 10)
+
+    def layer_shown(self, key: str) -> bool:
+        return self.overlays_on and self.layers.get(key, True)
+
+    def _apply_overlays(self) -> None:
+        groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": list(self._auto),
+                  "saturation": [self._mask_item], "marks": list(self._examples) + [self._region_item]}  # fmt: skip
+        for key, items in groups.items():
+            for it in items:
+                if it is not None:
+                    it.setVisible(self.layer_shown(key))
+        for it in self.overlay:
+            it.setVisible(self.layer_shown("calibration") and self.crop_rows is None)
+        for it in self._highlight:
+            it.setVisible(self.layer_shown(self._highlight_layer))
+
+    def highlight(self, shape: tuple[str, Any] | None, layer: str = "measure", centre: bool = False) -> None:
+        """Mark one result on the image (a wide yellow outline): ``shape`` is (kind, geometry) as
+        drawn, kind "polygon", "polyline", "points" or "ellipse"; None takes the mark away.
+        ``centre``: scroll so it is in view."""
+        for it in self._highlight:
+            self.scene().removeItem(it)
+        self._highlight, self._highlight_layer = [], layer
+        if shape is None:
+            return
+        kind, geom = shape
+        path = QPainterPath()
+        if kind == "points":
+            for x, y in geom:
+                path.addEllipse(QPointF(x, y), 7, 7)
+        elif kind == "ellipse":
+            cx, cy, a, b, deg = geom
+            t = np.linspace(0, 2 * np.pi, 121)
+            th = math.radians(deg)
+            xs = cx + a * np.cos(t) * math.cos(th) + b * np.sin(t) * math.sin(th)
+            ys = cy - a * np.cos(t) * math.sin(th) + b * np.sin(t) * math.cos(th)
+            path.moveTo(xs[0], ys[0])
+            for x, y in zip(xs[1:], ys[1:]):
+                path.lineTo(x, y)
+        elif len(geom) >= 2:
+            path.moveTo(QPointF(*geom[0]))
+            for x, y in geom[1:]:
+                path.lineTo(x, y)
+            if kind == "polygon":
+                path.closeSubpath()
+        glow = QPen(QColor(250, 204, 21, 150), 9)
+        glow.setCosmetic(True)
+        glow.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        fill = QBrush(QColor(250, 204, 21, 60)) if kind in ("polygon", "ellipse") else QBrush(Qt.BrushStyle.NoBrush)
+        back = self.scene().addPath(path, glow, fill)
+        line = self.scene().addPath(path, _pen("#facc15", 2.5))
+        for it in (back, line):
+            it.setZValue(6)
+        self._highlight = [back, line]
+        if centre:
+            self.ensureVisible(path.boundingRect(), 40, 40)
+        self._apply_overlays()
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().resizeEvent(event)
+        self._place_overlay_btn()
+
+    def set_bar_editable(self, on: bool) -> None:
+        """Let the person drag the scale bar's ends (on the calibration step)."""
+        self.bar_editable = on
+        for end in self._bar_ends:
+            end.set_editable(on)
+
+    def bar_ends(self) -> tuple[float, float, float] | None:
+        """The scale bar's ends as shown: (x0, x1, y), or None without a bar."""
+        if len(self._bar_ends) != 2:
+            return None
+        a, b = sorted(e.pos().x() for e in self._bar_ends)
+        return a, b, self._bar_ends[0].pos().y()
+
+    def _bar_line_follow(self) -> None:
+        ends = self.bar_ends()
+        if ends is not None and self._bar_line is not None:
+            self._bar_line.setLine(ends[0], ends[2], ends[1], ends[2])
+
+    def _bar_released(self) -> None:
+        ends = self.bar_ends()
+        if ends is not None:
+            self.bar_moved.emit(*ends)
 
     # -- tools --------------------------------------------------------------------------
 
@@ -239,6 +490,8 @@ class ImageView(QGraphicsView):
             self.finish()
         self.cancel()
         self.tool = tool
+        self._show_crop_line(None)
+        self._show_brush_cursor(None)
         drag = QGraphicsView.DragMode.ScrollHandDrag if tool == "pan" else QGraphicsView.DragMode.NoDrag
         self.setDragMode(drag)
         if tool == "pan":
@@ -343,6 +596,7 @@ class ImageView(QGraphicsView):
             for d in drawn:
                 d.setData(0, item_id)
             self._drawn[item_id] = drawn
+        self._apply_overlays()
 
     def show_analysis(self, shapes: list[tuple[str, Any, str, tuple[float, float], str]]) -> None:
         """Draw automatic measurements (outlines, edges, fits): a layer apart from the manual ones."""
@@ -380,6 +634,7 @@ class ImageView(QGraphicsView):
                 self._auto += [back, text]
         for it in self._auto:
             it.setZValue(-5)
+        self._apply_overlays()
 
     def show_examples(self, positives: list[list[float]], negatives: list[list[float]]) -> None:
         """Markers of the clicked examples: a green ring for "this one", a red cross for "not this"."""
@@ -397,6 +652,7 @@ class ImageView(QGraphicsView):
             self._examples.append(self.scene().addLine(x - 6, y + 6, x + 6, y - 6, pen))
         for it in self._examples:
             it.setZValue(5)
+        self._apply_overlays()
 
     def set_show_auto(self, on: bool) -> None:
         self.show_auto = on
@@ -420,6 +676,7 @@ class ImageView(QGraphicsView):
             pen = _pen("#facc15", 2, dash=True)
             pen.setCosmetic(True)
             self._region_item = self.scene().addRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized(), pen)
+        self._apply_overlays()
 
     def show_handles(self, item_id: int | None, points: list[tuple[float, float]] | None) -> None:
         for h in self._handles:
@@ -431,6 +688,7 @@ class ImageView(QGraphicsView):
             h = Handle(self, item_id, i, x, y)
             self.scene().addItem(h)
             self._handles.append(h)
+        self._apply_overlays()
 
     # -- events ---------------------------------------------------------------------------
 
@@ -451,15 +709,28 @@ class ImageView(QGraphicsView):
             negative = event.button() == Qt.MouseButton.RightButton or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             self.shape_done.emit("example_no" if negative else "example_yes", [[p.x(), p.y()]])
             return
+        if self.tool in BRUSH_TOOLS and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            p = self._scene_pos(event)
+            erase = event.button() == Qt.MouseButton.RightButton or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            self._painting = True
+            self.setFocus()
+            self.brush_paint.emit(p.x(), p.y(), erase, True)
+            return
+        if self.tool == "crop" and event.button() == Qt.MouseButton.LeftButton:
+            self._painting = True
+            self._show_crop_line(self._scene_pos(event).y())
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         p = self._scene_pos(event)
         if self.tool == "pan":
-            hit = [it for it in self.items(event.position().toPoint()) if isinstance(it, Handle)]
+            hit = [it for it in self.items(event.position().toPoint()) if isinstance(it, Handle) or (isinstance(it, BarEnd) and self.bar_editable)]
             if hit:
                 return super().mousePressEvent(event)
             ids = [it.data(0) for it in self.items(event.position().toPoint()) if it.data(0) is not None]
             self.item_clicked.emit(int(ids[0]) if ids else -1)
+            if not ids:
+                self.point_clicked.emit(p.x(), p.y())
             return super().mousePressEvent(event)
         if self.tool in DRAW_TOOLS:
             self.points = [p]
@@ -470,6 +741,15 @@ class ImageView(QGraphicsView):
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         p = self._scene_pos(event)
         self.hovered.emit(p.x(), p.y())
+        if self.tool in BRUSH_TOOLS:
+            self._show_brush_cursor(p)
+            if self._painting:
+                erase = bool(event.buttons() & Qt.MouseButton.RightButton) or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                self.brush_paint.emit(p.x(), p.y(), erase, False)
+            return
+        if self.tool == "crop":
+            self._show_crop_line(p.y())
+            return
         if self._freehand:
             last = self.points[-1]
             if math.hypot(p.x() - last.x(), p.y() - last.y()) >= 2.0:
@@ -481,6 +761,13 @@ class ImageView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self._painting:
+            self._painting = False
+            if self.tool == "crop":
+                y = self._scene_pos(event).y()
+                self._show_crop_line(None)
+                self.shape_done.emit("crop", [[self._scene_pos(event).x(), y]])
+            return
         if self._freehand:
             pts = [[q.x(), q.y()] for q in self.points]
             tool = self.tool
@@ -499,7 +786,7 @@ class ImageView(QGraphicsView):
 
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         key = event.key()
-        if self.tool in PROMPT_TOOLS and self.prompt_active:
+        if (self.tool in PROMPT_TOOLS and self.prompt_active) or (self.tool in BRUSH_TOOLS and self._brush_item is not None):
             what = {Qt.Key.Key_Return: "confirm", Qt.Key.Key_Enter: "confirm", Qt.Key.Key_Escape: "discard", Qt.Key.Key_Tab: "next",
                     Qt.Key.Key_Backspace: "undo"}.get(key)  # fmt: skip
             if what:
@@ -524,7 +811,7 @@ class ImageView(QGraphicsView):
         """Zoom; while an outline waits to be confirmed, the wheel makes it larger or smaller
         (Ctrl or Cmd + wheel still zooms)."""
         zoom_mod = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
-        if self.tool in PROMPT_TOOLS and self.prompt_active and not (event.modifiers() & zoom_mod):
+        if ((self.tool in PROMPT_TOOLS and self.prompt_active) or self.tool in BRUSH_TOOLS) and not (event.modifiers() & zoom_mod):
             self._wheel_rest = getattr(self, "_wheel_rest", 0) + event.angleDelta().y()
             steps = int(self._wheel_rest / 120)  # one notch = 120; touchpads send smaller steps
             if steps:
@@ -560,6 +847,51 @@ class ImageView(QGraphicsView):
             dot = self.scene().addEllipse(QRectF(x - r, y - r, 2 * r, 2 * r), _pen("#ffffff", 1), QBrush(QColor("#16a34a" if lab else "#dc2626")))
             dot.setZValue(21)
             self._prompt_items.append(dot)
+
+
+    def _show_crop_line(self, y: float | None) -> None:
+        """Where the data bar would start: a line across the image under the cursor."""
+        if self._crop_line is not None:
+            self.scene().removeItem(self._crop_line)
+            self._crop_line = None
+        if y is None or self._full is None:
+            return
+        y = min(max(round(y), 1), self._full.height() - 1)
+        pen = QPen(QColor("#2563eb"), 2)
+        pen.setCosmetic(True)
+        self._crop_line = self.scene().addLine(0, y, self._full.width(), y, pen)
+        self._crop_line.setZValue(30)
+
+    def _show_brush_cursor(self, p: QPointF | None) -> None:
+        if self._brush_cursor is not None:
+            self.scene().removeItem(self._brush_cursor)
+            self._brush_cursor = None
+        if p is None:
+            return
+        r = self.brush_radius
+        pen = QPen(QColor("#22d3ee"), 1.5)
+        pen.setCosmetic(True)
+        self._brush_cursor = self.scene().addEllipse(QRectF(p.x() - r, p.y() - r, 2 * r, 2 * r), pen)
+        self._brush_cursor.setZValue(31)
+
+    def show_brush(self, mask: np.ndarray | None, box: tuple[int, int, int, int] | None = None) -> None:
+        """The painted area (cyan, see-through); ``box`` (x0, y0, x1, y1) bounds the paint."""
+        if self._brush_item is not None:
+            self.scene().removeItem(self._brush_item)
+            self._brush_item = None
+        if mask is None or box is None:
+            return
+        x0, y0, x1, y1 = box
+        part = mask[y0:y1, x0:x1]
+        if not part.size:
+            return
+        rgba = np.zeros((*part.shape, 4), np.uint8)
+        rgba[part] = (34, 211, 238, 110)
+        rgba = np.ascontiguousarray(rgba)
+        img = QImage(rgba.data, part.shape[1], part.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888).copy()
+        self._brush_item = self.scene().addPixmap(QPixmap.fromImage(img))
+        self._brush_item.setPos(x0, y0)
+        self._brush_item.setZValue(19)
 
 
 class ProfilePlot(QGraphicsView):

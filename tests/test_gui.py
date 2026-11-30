@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
 import numpy as np
+
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1286,7 +1288,7 @@ def _visible_controls(w) -> int:
 
 def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     from vexel.synthetic.sem import write_sem
-    from vexel.ui.sem_window import CORE_TOOLS, TAB_3D, TAB_AUTO, TAB_PROCESSING, SemWindow
+    from vexel.ui.sem_window import CORE_TOOLS, TAB_3D, TAB_AUTO, TAB_CALIBRATION, TAB_DATABAR, TAB_PROCESSING, SemWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("VEXEL_PREVIEW", raising=False)
@@ -1305,7 +1307,12 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     assert w.open_path(p, wait=True)
     app.processEvents()
     assert not w.start_panel.isVisible() and w.tabs.isVisible()
-    assert _visible_controls(w) <= 12  # was 26 before 0.8 (gate 1: at least half fewer)
+    # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
+    # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
+    assert _visible_controls(w) <= 17
+    # the calibration came from the metadata: the first step to do is checking the data bar
+    assert w.tabs.currentIndex() == TAB_DATABAR and w.bar_confirm_btn.isVisible() and not w.bar_none_btn.isVisible()
+    w.tabs.setCurrentIndex(TAB_CALIBRATION)
     # calibration settled: one "change" button instead of the two ways to calibrate
     assert w.cal_change_btn.isVisible() and not w.pick_btn.isVisible()
     w.cal_change_btn.click()
@@ -1345,7 +1352,7 @@ def test_sem_saturation_is_a_warning_not_a_red_overlay(app, tmp_path, monkeypatc
     w.show()
     assert w.open_path(p, wait=True)
     app.processEvents()
-    assert not w.sat_show.isChecked() and w.sat_badge.isVisible() and "饱和" in w.sat_badge.text()
+    assert not w.sat_show.isChecked() and w.sat_badge.isVisible() and "⚠ 过曝" in w.sat_badge.text()
     w.sat_badge.linkActivated.emit("show")
     assert w.sat_show.isChecked() and not w.sat_badge.isVisible()
     _dispose(w)
@@ -1496,3 +1503,314 @@ def test_sem_outline_tool_wheel_and_particle_corrections(app, tmp_path, monkeypa
     sha, n = w.export_training(tmp_path / "b.zip", license="own", customer=False)
     assert n == 1 and read(tmp_path / "b.zip", sha, "sem_particles").samples[0].labels["particles"].max() >= n0 - 1
     _dispose(w)
+
+
+def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch):
+    """The SEM workflow: calibrate → confirm or move the data bar line → measure (SAM or brush)
+    → segment (AI or a predefined workflow) → report."""
+    from vexel.packs.sem import calibrate as semcal
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, TAB_DATABAR, TAB_MEASURE, TAB_REPORT, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    app.processEvents()
+    # the data bar was found but not yet confirmed: its step comes first, the bar stays on screen
+    assert w.tabs.currentIndex() == TAB_DATABAR and w.cal.crop_rows == 300 and not w.cal.crop_confirmed
+    assert w.step_buttons[TAB_DATABAR].isChecked() and not w.step_buttons[TAB_DATABAR].property("done")
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    assert w.view.crop_rows is None  # unconfirmed: nothing hidden
+    w.tabs.setCurrentIndex(TAB_DATABAR)
+    w.confirm_databar()
+    assert w.cal.crop_confirmed and semcal.load(w.cal.sha256).crop_confirmed and w.step_buttons[TAB_DATABAR].property("done")
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    assert w.view.crop_rows == 300 and w.view.sceneRect().height() == 300  # confirmed: the bar is hidden while measuring
+    # moving the line: the adjust button turns on the crop tool, a click on the image sets the row
+    w.tabs.setCurrentIndex(TAB_DATABAR)
+    assert w.view.crop_rows is None  # shown again while checking it
+    w.bar_adjust_btn.click()
+    assert w.view.tool == "crop" and w.bar_adjust_btn.isChecked() and w.bar_none_btn.isVisible()
+    w._shape_done("crop", [[10.0, 290.4]])
+    assert w.cal.crop_rows == 290 and w.cal.crop_source == "manual" and w.ms.image["crop_rows"] == 290 and not w.bar_adjust_btn.isChecked()
+    assert not w.set_databar(20)  # not in the lower half: refused
+    w.open_path(p, wait=True)  # the person's line is remembered for this file
+    assert w.cal.crop_rows == 290 and w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_MEASURE
+    # area and perimeter with the brush: paint, the wheel sizes the brush, Backspace undoes a stroke, Enter measures
+    w.area_brush_btn.click()
+    assert w.view.tool == "brush" and w.area_brush_btn.isChecked() and not w.area_sam_btn.isChecked()
+    r0 = w._brush_radius()
+    w.prompt_wheel(2)
+    assert w._brush_radius() == pytest.approx(r0 * 1.44) and w.view.brush_radius == w._brush_radius()
+    w._brush_size = 10.0
+    w.brush_paint(100, 100, False, True)
+    w.brush_paint(100, 100, False, False)
+    w.brush_paint(250, 200, False, True)  # a second stroke
+    w._prompt_key("undo")
+    assert w._brush["mask"][200, 250] == 0 and w._brush["mask"][100, 100]
+    w.brush_paint(112, 100, True, True)  # erase a little of it
+    w._prompt_key("confirm")
+    item = w.ms.items[-1]
+    assert item.kind == "polygon" and item.params["source"] == "brush" and w._brush is None
+    area_px = w.values[item.id]["area"] / (4e-9) ** 2
+    assert 0.5 * np.pi * 100 < area_px < np.pi * 100  # a disc of radius 10, partly erased
+    assert w.step_buttons[TAB_MEASURE].property("done")
+    w.area_sam_btn.click()
+    assert w.view.tool == "outline" and not w.area_brush_btn.isChecked()
+    # segmentation: AI or a predefined workflow
+    w.set_seg_mode("preset")
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    app.processEvents()
+    assert w.seg_preset.isVisible() and not w.seg_ai.isVisible() and w.method_hint.isVisible()
+    w.set_seg_mode("ai")
+    assert w.seg_ai.isVisible() and not w.model_run_btn.isEnabled() and w.run_model_particles() is None  # no particle model imported
+    # report: from the report step, also with automatic measurements only
+    w.ms.items.clear()
+    w.recipe.setCurrentIndex(w.recipe.findData("particles"))
+    w.run_analysis()
+    w._set_buttons()
+    assert w.export_act.isEnabled() and w.report_preview_btn.isEnabled()
+    out = w.preview_report(open_it=False)
+    assert out.exists() and "<html" in out.read_text(encoding="utf-8").lower()
+    w.tabs.setCurrentIndex(TAB_REPORT)
+    assert w.step_buttons[TAB_REPORT].isChecked()
+    _dispose(w)
+
+
+def test_sem_scale_bar_ends_step_buttons_and_method_tiles(app, tmp_path, monkeypatch):
+    """The scale bar runs between its end lines' centres and its ends can be dragged; 下一步
+    confirms what the step waits for; the methods are tiles with icons, their parameters open."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, TAB_CALIBRATION, TAB_DATABAR, TAB_MEASURE, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "plain.tif"
+    write_sem(p, "plain", pixel_size=5e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    app.processEvents()
+    # read from the data bar: to be checked, the bar's ends shown as draggable markers
+    assert w.tabs.currentIndex() == TAB_CALIBRATION and w.cal.needs_confirmation
+    sb = w.cal.scale_bar
+    assert w.view.bar_ends() == (sb["x0"], sb["x1"], sb["y"]) and w.bar_box.isVisible() and w.view.bar_editable
+    assert not w.prev_btn.isEnabled() and w.next_btn.text() == "确认，下一步 ›"
+    end = w.view._bar_ends[1]
+    end.setPos(sb["x1"] - 10, 0)  # sideways only
+    w.view._bar_released()
+    x0, x1, y = w.view.bar_ends()
+    assert (x1, y) == (sb["x1"] - 10, sb["y"]) and f"{x1 - x0:.1f}" in w.bar_px_label.text() and w._bar_edited()
+    w.bar_len.setText("1 µm")
+    w.go_step(1)  # applies the bar as placed, then the next step
+    assert w.cal.source == "manual" and w.cal.pixel_size == pytest.approx(1e-6 / (x1 - x0)) and w.cal.scale_bar["ends"] == "placed"
+    assert w.tabs.currentIndex() == TAB_DATABAR and not w.view.bar_editable and w.next_btn.text() == "确认，下一步 ›"
+    w.go_step(1)
+    assert w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_MEASURE and w.next_btn.text() == "下一步 ›"
+    w.go_step(-1)
+    assert w.tabs.currentIndex() == TAB_DATABAR
+    # a new length for the same bar keeps the confirmed data bar
+    w.tabs.setCurrentIndex(TAB_CALIBRATION)
+    w.cal_change_btn.click()
+    w.bar_len.setText("2 µm")
+    assert w.apply_bar() and w.cal.pixel_size == pytest.approx(2e-6 / (x1 - x0)) and w.cal.crop_confirmed
+    w.bar_len.clear()
+    assert not w.apply_bar()  # no length: asks for one
+    # predefined workflows: methods as tiles with icons, parameters shown at their defaults
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    app.processEvents()
+    assert w.recipe_tiles.isVisible() and not w.recipe.isVisible() and not w.recipe_tile["lines"].icon().isNull()
+    w.recipe_tile["pores"].click()
+    assert w.recipe.currentData() == "pores" and w.recipe_tile["pores"].isChecked() and not w.recipe_tile["particles"].isChecked()
+    assert w.auto_box.isVisible() and "参数" in w.advanced_btn.text() and "min_diameter" in w._auto_widgets
+    w.recipe.setCurrentIndex(w.recipe.findData("holes"))
+    assert w.recipe_tile["holes"].isChecked()
+    w.close()
+
+
+def test_sem_live_preview_overlay_toggle_and_panel_width(app, tmp_path, monkeypatch):
+    """Changing the method or a parameter draws the result at once (not recorded); one switch
+    hides every annotation; a result never makes the side panel wider than it is."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, TAB_MEASURE, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.live_on.setChecked(True)
+    app.processEvents()
+    w.recipe_tile["particles"].click()
+    res = w.live_preview()
+    assert res is not None and w.live_result is res and not w.ms.analyses and w._preview_shapes
+    assert w.preview_info.isVisible() and "预览" in w.preview_info.text()
+    n_auto = len(w.view._auto)
+    assert n_auto >= len(w._preview_shapes)
+    # a parameter change: the timer recomputes the preview (nothing selected to recompute)
+    prm, box = w._auto_widgets["min_diameter"]
+    box.setValue(box.value() + 5)
+    assert w._live_timer.isActive()
+    w._live_timer.stop()
+    w._live_update()
+    assert w.live_result is not None and not w.ms.analyses
+    # 运行 records it and takes the preview off
+    w.run_analysis()
+    assert len(w.ms.analyses) == 1 and w.live_result is None and not w._preview_shapes and not w.preview_info.isVisible()
+    # the side panel keeps its width with a result and its chart
+    page = w.tabs.currentWidget()
+    app.processEvents()
+    assert page.widget().minimumSizeHint().width() <= page.viewport().width()
+    # leaving the page takes a preview away
+    w.auto_list.setCurrentRow(-1)
+    w.recipe_tile["pores"].click()
+    w.live_preview()
+    assert w._preview_shapes
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    assert not w._preview_shapes
+    # one switch (H, the button on the image) hides every annotation, and new ones stay hidden
+    w.add_measurement("line", [[10, 10], [100, 10]])
+    assert w.view.overlay_btn.isVisible() and w.overlay_act.isChecked()
+    w.overlay_act.trigger()
+    assert not w.view.overlays_on and not w.view.overlay_btn.isChecked() and "隐藏" in w.view.overlay_btn.text()
+    assert not any(it.isVisible() for its in w.view._drawn.values() for it in its) and not any(it.isVisible() for it in w.view._auto)
+    w.add_measurement("line", [[10, 40], [100, 40]])
+    assert not any(it.isVisible() for its in w.view._drawn.values() for it in its)
+    w.view.overlay_btn.click()
+    assert w.overlay_act.isChecked() and all(it.isVisible() for its in w.view._drawn.values() for it in its)
+    w.close()
+
+
+def test_sem_layers_object_values_delete_and_highlight(app, tmp_path, monkeypatch):
+    """Each kind of annotation hides on its own; an outline shows its area, perimeter and
+    circularity at once; rows delete one by one or all; a picked result lights up on the image."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, TAB_MEASURE, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    # a square outline, 40 px a side: its values appear as soon as it is added (it is selected)
+    item = w.add_measurement("polygon", [[100, 100], [140, 100], [140, 140], [100, 140]])
+    v = w.values[item.id]
+    assert v["circularity"] == pytest.approx(math.pi / 4) and v["perimeter"] == pytest.approx(160 * 4e-9)
+    text = w.item_detail.text()
+    assert w.item_detail.isVisible() and "面积" in text and "周长" in text and "圆形度" in text and "0.785" in text
+    assert "圆度 0.79" in w.table.item(0, 2).text()
+    assert w.view._highlight and w.view._highlight_layer == "measure"  # the selected one lights up
+    w.add_measurement("line", [[10, 10], [100, 10]])
+    w.add_measurement("circle", [[200, 50], [220, 70], [200, 90]])
+    assert "直径" in w.item_detail.text() and w.values[w.ms.items[-1].id]["circularity"] == 1.0
+    # ✕ on a row deletes that one; 全部删除 deletes the rest; undo brings them back
+    w.table.cellWidget(1, 4).click()
+    assert [i.kind for i in w.ms.items] == ["polygon", "circle"] and w.delete_all_btn.isVisible()
+    w.delete_all_btn.click()
+    assert not w.ms.items and not w.item_detail.isVisible() and not w.view._highlight
+    w.undo()
+    assert len(w.ms.items) == 2
+    # layers: hiding the manual measurements leaves the rest
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recipe.setCurrentIndex(w.recipe.findData("particles"))
+    an = w.run_analysis()
+    assert an is not None and len(an.objects) > 2
+    w.view.layer_actions["measure"].trigger()
+    assert not any(it.isVisible() for its in w.view._drawn.values() for it in its) and any(it.isVisible() for it in w.view._auto)
+    assert "部分隐藏" in w.view.overlay_btn.text() and w.view.overlays_on
+    w.view.set_layer("auto", False)
+    assert not any(it.isVisible() for it in w.view._auto)
+    w.view.show_all_layers(True)
+    assert all(it.isVisible() for it in w.view._auto) and w.view.overlay_btn.text() == "◉ 标注"
+    # a particle's row lights it up; a click on a particle selects its row; ✕ deletes it as a correction
+    w.auto_table.selectRow(1)
+    assert w.view._highlight and w.view._highlight_layer == "auto"
+    shape = w._object_shape(an, 1)
+    assert shape is not None
+    xs, ys = zip(*shape[1])
+    cx, cy = w._object_pixel(an, 1)
+    from vexel.ui.sem_window import _inside
+
+    w.auto_table.clearSelection()
+    w._pick_object_at(*_inside(shape[1], (cx, cy)))
+    assert w.auto_table.selectionModel().selectedRows()[0].row() == 1
+    n = len(an.objects)
+    col = w.auto_table.columnCount() - 1
+    w.auto_table.cellWidget(1, col).click()
+    spec = w.ms.analyses[-1]
+    assert len(spec.edits) == 1 and spec.edits[0]["kind"] == "delete"
+    after = w.analyses[-1]
+    assert len(after.objects) == n - 1 and after.extra["edit_status"] == ["applied"]
+    w.close()
+
+
+def test_sem_presets_show_and_record_their_preprocessing(app, tmp_path, monkeypatch):
+    """A preset tile shows its preprocessing steps with their settings above the method's;
+    the steps can be switched off, changed, removed and added; 运行 records them with the
+    measurement, and selecting that measurement shows its own steps again."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("VEXEL_PREVIEW", "1")  # 细胞与核 is a preview method
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.live_on.setChecked(False)
+    app.processEvents()
+    assert {"particles_edge", "nested_cell", "layers_curved"} <= set(w.recipe_tile)
+    w.recipe_tile["particles_edge"].click()
+    assert w._cur_recipe() == "particles" and w._auto_widgets["separation"][1].currentData() == "edge"
+    assert [r[0] for r in w._prep_rows] == ["denoise"] and w.prep_title.isVisible()
+    assert "已改" not in w.advanced_btn.text()  # the preset's own values count as defaults
+    # change the step's strength: marked as changed; switch it off; add a step; remove it again
+    prm, box = w._prep_rows[0][2]["strength"]
+    box.setValue(1.5)
+    assert "已改" in w.prep_title.text() and "1 项已改" in w.advanced_btn.text()
+    w._prep_rows[0][1].setChecked(False)
+    assert not box.isEnabled() and w._prep_steps()[0].enabled is False
+    w.prep_add.setCurrentIndex(w.prep_add.findData("background"))
+    w._prep_add_chosen(w.prep_add.findData("background"))
+    assert [r[0] for r in w._prep_rows] == ["denoise", "background"]
+    w._remove_prep(1)
+    assert [r[0] for r in w._prep_rows] == ["denoise"]
+    w._prep_rows[0][1].setChecked(True)
+    an = w.run_analysis()
+    spec = w.ms.analyses[-1]
+    assert an is not None and spec.preset == "particles_edge" and spec.params["separation"] == "edge"
+    assert [(s.op, s.params.get("strength"), s.enabled) for s in spec.prep] == [("denoise", 1.5, True)]
+    # another preset, then the recorded measurement again: the panel shows its own steps
+    w.auto_list.setCurrentRow(-1)
+    w.recipe_tile["holes"].click()
+    assert [r[0] for r in w._prep_rows] == ["background"]
+    w.auto_list.setCurrentRow(0)
+    w._show_auto_detail()
+    assert w.recipe.currentData() == "particles_edge" and w._prep_steps()[0].params.get("strength") == 1.5
+    # 恢复默认设置 brings back the preset's steps and settings
+    w.reset_params()
+    assert w._prep_steps()[0].params.get("strength") == 0.75 and "已改" not in w.advanced_btn.text()
+    w.close()

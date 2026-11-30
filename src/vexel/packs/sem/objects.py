@@ -563,7 +563,8 @@ def _mask_outline(region: np.ndarray, step: int = 1) -> np.ndarray | None:
 
 def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", membrane: float = 3.0, smooth: float = 1.0,
            min_diameter: float = 12.0, child_min: float = 0.005, child_max: float = 0.8, max_children: int = 1,
-           mask: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
+           mask: np.ndarray | None = None, child_method: str = "mid", contrast_z: float = 2.1, child_smooth: float = 3.0,
+           margin: float = 12.0, ring_min: float = 0.14, ring_max: float = 0.44, sensitivity: float = 0.58) -> dict[str, Any]:  # fmt: skip
     """Regions inside regions - cells and their nuclei, grains and their cores: each parent
     region, the child regions inside it, their areas and the ratio.
 
@@ -573,7 +574,14 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
     regions (black top-hat), the enclosed areas are seeds, and each region grows to the
     middle of its boundary line (watershed on the line strength); ``bright`` or ``dark`` -
     objects brighter or darker than the background (threshold halfway between the two
-    greys). Parents cut by the region's border are left out and counted.
+    greys); ``ring`` - large cells outlined by a dark membrane ring, snapped to it in polar
+    coordinates (``segment.ring_parents``; radii ``ring_min``-``ring_max`` of the region's
+    smaller side). Parents cut by the region's border are left out and counted.
+
+    ``child_method`` ``robust``: the child is what lies more than ``contrast_z`` robust
+    standard deviations (median and MAD of the parent's inside, smoothed by ``child_smooth``)
+    darker or brighter than the parent's typical grey, closed and with holes filled - for
+    textured insides (chromatin) where two grey classes are not clean.
 
     Children (``child`` ``dark`` or ``bright``): inside each parent, away from its boundary
     line, the pixels darker (brighter) than halfway between the parent's two greys; the
@@ -668,8 +676,17 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
             tgt = refined[R0:R1, C0:C1]
             tgt[new_reg & (tgt == 0)] = k
         lab = refined
+    elif parent == "ring":
+        from skimage.draw import polygon as fill_polygon
+
+        from vexel.packs.sem.segment import ring_parents
+
+        lab = np.zeros((rows, cols), np.int32)
+        for k, pts in enumerate(ring_parents(a, min_radius=ring_min, max_radius=ring_max, sensitivity=sensitivity, min_area=min_area), start=1):
+            rr, cc = fill_polygon(pts[:, 1], pts[:, 0], (rows, cols))
+            lab[rr, cc] = np.where(lab[rr, cc] == 0, k, lab[rr, cc])
     else:
-        raise ValueError("parent must be 'membrane', 'bright' or 'dark'")
+        raise ValueError("parent must be 'membrane', 'ring', 'bright' or 'dark'")
     border = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
     if mask is not None and mask.any():
         border = np.union1d(border, np.unique(lab[ndi.binary_dilation(mask, iterations=2)]))
@@ -677,7 +694,8 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
     sizes = np.bincount(lab.ravel(), minlength=len(objs) + 1)
     at_border = 0
     out = []
-    erode = int(math.ceil(membrane)) + 1 if parent == "membrane" else 2
+    erode = int(math.ceil(membrane)) + 1 if parent == "membrane" else max(2, int(round(margin))) if parent == "ring" else 2
+    sm_child = ndi.gaussian_filter(a, child_smooth) if child_method == "robust" and child_smooth else sm
     for k, sl in enumerate(objs, start=1):
         if sl is None or sizes[k] < min_area:
             continue
@@ -705,15 +723,24 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
             row["reason"] = "区域太小，内部无法判断"
             out.append(row)
             continue
-        try:
-            tc, lo, hi = _mid_threshold(vals)
-        except ValueError:
-            tc, lo, hi = 0.0, 0.0, 0.0
-        if hi - lo < 2 * noise:
-            row["reason"] = "内部灰度均匀：没有可分辨的子区域"
-            out.append(row)
-            continue
-        sel = core & ((loc < tc) if child == "dark" else (loc > tc))
+        if child_method == "robust":
+            # the parent's typical grey and spread (median, MAD); the child stands out of it
+            locc = sm_child[R0:R1, C0:C1]
+            cv = locc[core]
+            med = float(np.median(cv))
+            sd = max(1.4826 * float(np.median(np.abs(cv - med))), 2 * noise / max(child_smooth, 1.0))
+            sel = core & ((locc < med - contrast_z * sd) if child == "dark" else (locc > med + contrast_z * sd))
+            sel = ndi.binary_fill_holes(ndi.binary_closing(sel, iterations=2)) & core
+        else:
+            try:
+                tc, lo, hi = _mid_threshold(vals)
+            except ValueError:
+                tc, lo, hi = 0.0, 0.0, 0.0
+            if hi - lo < 2 * noise:
+                row["reason"] = "内部灰度均匀：没有可分辨的子区域"
+                out.append(row)
+                continue
+            sel = core & ((loc < tc) if child == "dark" else (loc > tc))
         cl, cn = ndi.label(sel)
         if cn == 0:
             row["reason"] = "没有子区域"

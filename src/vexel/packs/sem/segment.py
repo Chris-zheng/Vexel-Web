@@ -1,0 +1,339 @@
+"""Segmentation built for secondary-electron images of packed, overlapping particles, and for
+cells bounded by a dark membrane ring (ported from the web workbench's engine, ``web/src/
+engine/semParticles.ts`` and ``hierarchicalSeg.ts``, then tuned on real micrographs).
+
+**Edge-barrier watershed** (``edge_labels``). In an SE image a particle's outline is a bright
+rim (edge effect) next to a dark crevice or cast shadow, not a step between two flat greys: a
+threshold either joins packed particles or cuts their shaded faces apart. Here every pixel
+gets a *barrier* strength in 0-1 from three cues, each normalised by its 95th percentile:
+
+- the grey-level gradient (fine and coarse scale),
+- a bright ridge (the SE rim) or a dark valley (the crevice between touching particles), at
+  two scales, plus how much brighter or darker the pixel is than its neighbourhood.
+
+Particle cores are where the barrier is low; the largest cores give seeds (peaks of their
+distance map, merged when no barrier lies between them), and a marker watershed on the
+barrier grows each seed to the strongest edge around it. Finally neighbouring pieces whose
+shared border is weak - two halves of one shaded crystal face - are merged (region
+adjacency, weakest borders first).
+
+**Membrane rings** (``ring_parents``): large cells outlined by a dark membrane. Circles whose
+rim is darker than both sides (a valley) over most of their length are searched on a reduced
+image; each is then snapped to the membrane by dynamic programming in polar coordinates (the
+closed path through the darkest valley with a smooth radius), and kept when the valley holds
+along most of the path.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from vexel.packs.sem.process import IMAGE_DTYPE
+
+
+def _shift(a: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """a[y + dy, x + dx] with the edges repeated."""
+    p = max(abs(dy), abs(dx))
+    if p == 0:
+        return a
+    ap = np.pad(a, p, mode="edge")
+    h, w = a.shape
+    return ap[p + dy : p + dy + h, p + dx : p + dx + w]
+
+
+def _p(v: np.ndarray, q: float) -> float:
+    step = max(1, v.size // 1_000_000)
+    return float(np.percentile(v.ravel()[::step], q))
+
+
+def to_grey255(a: np.ndarray, feature: str = "bright") -> np.ndarray:
+    """0-255 (0.5 and 99.5 percentiles), the feature bright."""
+    a = np.asarray(a, np.float32)
+    lo, hi = _p(a, 0.5), _p(a, 99.5)
+    g = np.clip((a - lo) / max(hi - lo, 1e-12), 0, 1) * 255
+    return 255 - g if feature == "dark" else g
+
+
+def barrier_map(g: np.ndarray, *, min_diameter: float = 16.0, edge_strength: float = 0.7, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(barrier 0-1, foreground, smoothed grey) of a 0-255 image whose particles are bright."""
+    from scipy import ndimage as ndi
+
+    sm = ndi.gaussian_filter(ndi.median_filter(g, 3), 1.0).astype(np.float32)  # edge-preserving enough at this radius
+    coarse = ndi.gaussian_filter(sm, 1.0)
+    r = int(max(10, min(42, round(min_diameter * 1.1))))
+    local = ndi.uniform_filter(sm, 2 * r + 1)
+    # foreground: everything but deep crevices (and, where particles pack edge to edge, cast shadows)
+    from skimage.filters import threshold_otsu
+
+    t_otsu = float(threshold_otsu(sm[:: max(1, sm.shape[0] // 1000), :: max(1, sm.shape[1] // 1000)]))
+    p05, p10, p50, p90 = (_p(sm, q) for q in (5, 10, 50, 90))
+    dyn = max(12.0, p90 - p10)
+    packed = (p50 - p10) / dyn > 0.34
+    if packed:
+        crevice = p05 + 0.26 * max(10.0, t_otsu - p05)
+        fg = (sm >= crevice) & ~((sm < local - max(20.0, dyn * 0.22)) & (sm < t_otsu * 0.78))
+    else:
+        fg = sm >= t_otsu
+    if mask is not None:
+        fg &= ~mask
+    # cues
+    gx = (_shift(sm, 0, 1) - _shift(sm, 0, -1)) * 0.5
+    gy = (_shift(sm, 1, 0) - _shift(sm, -1, 0)) * 0.5
+    g_fine = np.hypot(gx, gy)
+    g_coarse = np.hypot(_shift(coarse, 0, 2) - _shift(coarse, 0, -2), _shift(coarse, 2, 0) - _shift(coarse, -2, 0)) * 0.25
+    grad = np.maximum(g_fine, 0.95 * g_coarse)
+    c2 = 2 * sm
+
+    def ridges(d: int, dd: int) -> list[np.ndarray]:
+        return [c2 - _shift(sm, 0, -d) - _shift(sm, 0, d), c2 - _shift(sm, -d, 0) - _shift(sm, d, 0),
+                c2 - _shift(sm, -dd, -dd) - _shift(sm, dd, dd), c2 - _shift(sm, -dd, dd) - _shift(sm, dd, -dd)]  # fmt: skip
+
+    r2, r4 = ridges(2, 2), ridges(4, 3)
+    ridge2 = np.maximum.reduce([np.maximum(x, 0) for x in r2])
+    ridge4 = np.maximum.reduce([np.maximum(x, 0) for x in r4])
+    val2 = np.maximum.reduce([np.maximum(-x, 0) for x in r2])
+    val4 = np.maximum.reduce([np.maximum(-x, 0) for x in r4])
+    rim = np.maximum(ridge2, 0.85 * ridge4) * 0.62 + np.maximum(sm - local, 0) * 0.38
+    valley = np.maximum(val2, 0.85 * val4) * 0.65 + np.maximum(local - sm, 0) * 0.35
+    del r2, r4, ridge2, ridge4, val2, val4
+    for x in (grad, rim, valley):
+        x[~fg] = 0
+    gn = np.minimum(1, grad / max(8.0, _p(grad, 95)))
+    rn = np.minimum(1, rim / max(8.0, _p(rim, 95)))
+    vn = np.minimum(1, valley / max(8.0, _p(valley, 95)))
+    dipole = np.maximum(rn, 0.92 * vn)
+    s = float(edge_strength)
+    b = gn * (0.58 - 0.24 * s) + s * (0.42 * dipole + 0.38 * np.minimum(1, gn * (0.6 + 0.8 * dipole)))
+    b = np.clip(b, 0, 1).astype(np.float32)
+    b[~fg] = 1
+    # close one- and two-pixel gaps in the rims, so the flooding does not leak through them
+    bridge = np.maximum.reduce([np.minimum(_shift(b, 0, -1), _shift(b, 0, 1)), np.minimum(_shift(b, -1, 0), _shift(b, 1, 0)),
+                                np.minimum(_shift(b, -1, -1), _shift(b, 1, 1)), np.minimum(_shift(b, -1, 1), _shift(b, 1, -1))])  # fmt: skip
+    fix = fg & (b < 0.65) & (bridge > 0.42) & (bridge * 0.88 > b)
+    b[fix] = bridge[fix] * 0.88
+    return b, fg, sm
+
+
+def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float = 16.0, edge_strength: float = 0.7, split: float = 0.55,
+                merge: float = 0.5, mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """Instance labels of particles by the edge-barrier watershed (module docstring).
+
+    ``edge_strength`` (0-1): how much the rims and crevices count against the plain gradient.
+    ``split`` (0-1): higher finds more, smaller pieces (lower core threshold, closer seeds).
+    ``merge`` (0-1): higher joins more neighbouring pieces whose shared border is weak."""
+    from scipy import ndimage as ndi
+    from skimage.segmentation import watershed
+
+    g = to_grey255(a, feature)
+    b, fg, sm = barrier_map(g, min_diameter=min_diameter, edge_strength=edge_strength, mask=mask)
+    h, w = g.shape
+    core_t = float(np.clip(0.60 - 0.30 * split, 0.24, 0.76))
+    core = fg & (b < core_t)
+    core = ndi.binary_opening(core, iterations=1)
+    d_core = ndi.distance_transform_edt(core).astype(np.float32)
+    d_core = ndi.convolve(d_core, np.array([[1, 1, 1], [1, 2, 1], [1, 1, 1]], np.float32) / 10, mode="nearest") * core
+    d_fg = ndi.distance_transform_edt(fg).astype(np.float32)
+    # seeds: each core region bounded by rims is one particle, unless it has a clear neck (two
+    # distance maxima more than ``h`` above the saddle between them)
+    from skimage.morphology import h_maxima
+
+    min_area = math.pi * (min_diameter / 2) ** 2
+    cl, nc = ndi.label(core)
+    if nc:
+        sizes = np.bincount(cl.ravel(), minlength=nc + 1)
+        small = sizes < 0.15 * min_area
+        small[0] = True
+        core &= ~small[cl]
+        d_core *= core
+    hh = max(1.0, min_diameter * (0.32 - 0.22 * split))
+    peaks_mask = h_maxima(d_core, hh) & core if core.any() else core
+    markers, nseed = ndi.label(peaks_mask, structure=np.ones((3, 3)))
+    if not nseed:
+        return np.zeros((h, w), np.int32)
+    s = float(edge_strength)
+    bar_w = 0.62 + 0.32 * s
+    cost = b * bar_w + (1 - d_fg / max(float(d_fg.max()), 1.0)) * (1 - bar_w)
+    lab = watershed(cost, markers, mask=fg)
+    return merge_weak(lab, b, sm, cutoff=float(np.clip(0.42 - 0.22 * split + 0.2 * (merge - 0.5), 0.12, 0.6)))
+
+
+def merge_weak(lab: np.ndarray, b: np.ndarray, sm: np.ndarray, *, cutoff: float, grey_step: float = 26.0) -> np.ndarray:
+    """Join neighbouring labels whose shared border is weak (mean barrier below ``cutoff``,
+    under 30 % of it strong) and whose mean greys (0-255) differ by at most ``grey_step``;
+    weakest borders first."""
+    from scipy import ndimage as ndi
+
+    n = int(lab.max())
+    if n < 2:
+        return lab
+    pairs = []
+    for l1, l2, bb in ((lab[:, :-1], lab[:, 1:], np.maximum(b[:, :-1], b[:, 1:])), (lab[:-1], lab[1:], np.maximum(b[:-1], b[1:]))):
+        m = (l1 != l2) & (l1 > 0) & (l2 > 0)
+        lo, hi = np.minimum(l1[m], l2[m]), np.maximum(l1[m], l2[m])
+        pairs.append((lo.astype(np.int64) * (n + 1) + hi, bb[m]))
+    keys = np.concatenate([p[0] for p in pairs])
+    vals = np.concatenate([p[1] for p in pairs])
+    if not keys.size:
+        return lab
+    uk, inv, cnt = np.unique(keys, return_inverse=True, return_counts=True)
+    mean_b = np.bincount(inv, vals) / cnt
+    strong = np.bincount(inv, (vals >= 0.44).astype(float)) / cnt
+    idx = np.arange(n + 1)
+    area = np.bincount(lab.ravel(), minlength=n + 1).astype(float)
+    gsum = np.asarray(ndi.sum(sm, lab, idx), float)
+    parent = np.arange(n + 1)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    merged = False
+    for k in np.argsort(mean_b, kind="stable"):
+        if cnt[k] < 4 or mean_b[k] > cutoff or strong[k] > 0.3:
+            continue
+        a_, b_ = find(int(uk[k] // (n + 1))), find(int(uk[k] % (n + 1)))
+        if a_ == b_:
+            continue
+        if abs(gsum[a_] / max(area[a_], 1) - gsum[b_] / max(area[b_], 1)) > grey_step:
+            continue
+        if area[a_] < area[b_]:
+            a_, b_ = b_, a_
+        parent[b_] = a_
+        area[a_] += area[b_]
+        gsum[a_] += gsum[b_]
+        merged = True
+    if not merged:
+        return lab
+    roots = np.array([find(i) for i in range(n + 1)])
+    return roots[lab].astype(np.int32)
+
+
+def _sample(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    h, w = img.shape
+    return img[np.clip(np.rint(y).astype(np.int64), 0, h - 1), np.clip(np.rint(x).astype(np.int64), 0, w - 1)]
+
+
+def ring_parents(a: np.ndarray, *, min_radius: float = 0.14, max_radius: float = 0.44, sensitivity: float = 0.58, min_area: float = 800.0,
+                 max_cells: int = 12) -> list[np.ndarray]:  # fmt: skip
+    """Closed outlines (N x 2 arrays of x, y) of large cells bounded by a dark membrane ring
+    (module docstring). Radii are fractions of the image's smaller side."""
+    from scipy import ndimage as ndi
+    from skimage.transform import resize
+
+    g = to_grey255(a)
+    H, W = g.shape
+    work = ndi.uniform_filter(g, 2 * max(1, round(min(W, H) / 480)) + 1)
+    scale = max(1.0, W / 192)
+    cw, ch = max(32, round(W / scale)), max(32, round(H / scale))
+    cg = resize(work, (ch, cw), anti_aliasing=True, preserve_range=True).astype(np.float32)
+    cs = ndi.uniform_filter(cg, 5)
+    mind = min(cw, ch)
+    rmin = max(8, round(mind * min_radius))
+    rmax = max(rmin + 3, round(mind * max_radius))
+    K = 40
+    ang = np.arange(K) / K * 2 * np.pi
+    ct, st = np.cos(ang), np.sin(ang)
+    cands = []
+    rstep = max(2, round((rmax - rmin) / 16))
+    xy = max(2, round(mind / 56))
+    for r in range(rmin, rmax + 1, rstep):
+        pad = r + 3
+        ys, xs = np.mgrid[pad : ch - pad : xy, pad : cw - pad : xy]
+        if not ys.size:
+            continue
+        cy, cx = ys.ravel()[:, None].astype(np.float32), xs.ravel()[:, None].astype(np.float32)
+        best = np.zeros((cy.shape[0], K), np.float32)
+        for dr in (-1, 0, 1):
+            rr = r + dr
+            mid = _sample(cg, cx + rr * ct, cy + rr * st)
+            din = _sample(cg, cx + (rr - 2.5) * ct, cy + (rr - 2.5) * st) - mid
+            dout = _sample(cg, cx + (rr + 2.5) * ct, cy + (rr + 2.5) * st) - mid
+            v = np.where((din > 0) & (dout > 0), np.minimum(din, dout) + 0.35 * np.maximum(din, dout), np.maximum(0, din * 0.35))
+            best = np.maximum(best, v)
+        cov = (best >= 13).mean(1)
+        ins = _sample(cs, cx + r * 0.72 * ct[::2], cy + r * 0.72 * st[::2])
+        q25, q50, q75 = np.percentile(ins, (25, 50, 75), axis=1)
+        ok = (cov >= 0.54) & (q50 >= 65) & (q50 <= 235)
+        score = cov**2 * best.mean(1) / (1 + ((q75 - q25) / 28) ** 2)
+        for i in np.flatnonzero(ok):
+            cands.append((float(score[i]), float(cx[i, 0]) * scale, float(cy[i, 0]) * scale, r * scale))
+    cands.sort(reverse=True)
+    picked: list[tuple[float, float, float, float]] = []
+    for c in cands:
+        if any(math.hypot(c[1] - p[1], c[2] - p[2]) < (c[3] + p[3]) * 0.78 for p in picked):
+            continue
+        picked.append(c)
+        if len(picked) >= max_cells:
+            break
+    N, R = 128, 56
+    min_cov = 0.88 - sensitivity * 0.32
+    min_dv = 64 - sensitivity * 38
+    out = []
+    th = np.arange(N) / N * 2 * np.pi
+    ca, sa = np.cos(th)[:, None], np.sin(th)[:, None]
+    def snap(cx0: float, cy0: float, r0: float, lo: float, hi: float) -> tuple[np.ndarray, float, float, float]:
+        r_lo, r_hi = max(10.0, r0 * lo), r0 * hi
+        rr = r_lo + np.arange(R)[None, :] * (r_hi - r_lo) / (R - 1)
+        d = max(5.0, round(r0 * 0.045))
+
+        def at(off: float) -> np.ndarray:
+            return _sample(work, cx0 + (rr + off) * ca, cy0 + (rr + off) * sa)
+
+        mid = at(0)
+        vin = 0.6 * at(-d) + 0.4 * at(-1.8 * d)
+        vout = 0.6 * at(d) + 0.4 * at(1.8 * d)
+        din, dout = vin - mid, vout - mid
+        dv = np.where((din > 0) & (dout > 0), np.minimum(din, dout) + 0.4 * np.maximum(din, dout), np.maximum(0, din * 0.3))
+        energy = -dv - (165 - mid) * 0.18 + ((rr - r0) / r0) ** 2 * 18
+        # cyclic dynamic programming: the closed path of smallest energy, radius changing by at most 2 steps per angle
+        jj = np.arange(R)
+        prev = np.zeros((N, R), np.int64)
+        dp = energy[0].copy()
+        for rnd in range(2):
+            for i in range(1, N):
+                opts = np.full((5, R), np.inf)
+                for k, sft in enumerate(range(-2, 3)):
+                    src = jj + sft
+                    valid = (src >= 0) & (src < R)
+                    opts[k, valid] = dp[src[valid]] + 5.5 * sft * sft
+                kbest = np.argmin(opts, 0)
+                prev[i] = jj + kbest - 2
+                dp = opts[kbest, jj] + energy[i]
+            if rnd == 0:
+                dp = dp - dp.min() + energy[0]
+        idx = np.zeros(N, np.int64)
+        idx[-1] = int(np.argmin(dp))
+        for i in range(N - 1, 0, -1):
+            idx[i - 1] = prev[i, idx[i]]
+        dvs, mids = dv[np.arange(N), idx], mid[np.arange(N), idx]
+        rad = r_lo + idx * (r_hi - r_lo) / (R - 1)
+        rad = np.convolve(np.concatenate([rad[-2:], rad, rad[:2]]), np.ones(5) / 5, "valid")
+        pts = np.stack([np.clip(cx0 + rad * np.cos(th), 1, W - 2), np.clip(cy0 + rad * np.sin(th), 1, H - 2)], 1)
+        return pts, float((dvs >= 22).mean()), float(((mids < 135) & (dvs >= 14)).mean()), float(dvs.mean())
+
+    def area(pts: np.ndarray) -> float:
+        x, y = pts[:, 0], pts[:, 1]
+        return abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
+
+    for _sc, cx0, cy0, r0 in picked:
+        pts, snapped, darkc, mean_dv = snap(cx0, cy0, r0, 0.76, 1.24)
+        if not (snapped >= min_cov and darkc >= min_cov * 0.9 and mean_dv >= min_dv):
+            continue
+        # again from the outline's centre with a wider radius range: cells are not circles (lobes, tails)
+        c = pts.mean(0)
+        r1 = float(np.hypot(*(pts - c).T).mean())
+        p2 = snap(float(c[0]), float(c[1]), r1, 0.55, 1.7)
+        if p2[1] >= min_cov and p2[2] >= min_cov * 0.9 and p2[3] >= min_dv:
+            pts = p2[0]
+        if area(pts) >= min_area:
+            out.append(pts)
+    out.sort(key=lambda p: float(p[:, 0].mean()))
+    return out
+
+
+__all__ = ["barrier_map", "edge_labels", "merge_weak", "ring_parents", "to_grey255"]

@@ -51,7 +51,8 @@ class Calibration:
     confirmed_at: str = ""
     vendor: str | None = None
     crop_rows: int | None = None  # rows [0, crop_rows) are the micrograph; None: no data bar
-    crop_source: str = "none"  # metadata | detected | none
+    crop_source: str = "none"  # metadata | detected | manual | none
+    crop_confirmed: bool = False  # a person checked where the data bar starts (or that there is none)
     scale_bar: dict[str, Any] | None = None
     label: str = ""  # the scale label as read, e.g. "500 µm"
     basis: str = ""  # databar: what the pixel size rests on, "" (the scale bar) or "field width"
@@ -310,9 +311,11 @@ def _check(cal: Calibration, name: str, other: float, ours: float, label: str) -
 
 
 def manual(path: str | Path, *, pixel_size: float | None = None, bar_length: float | None = None,
-           bar_px: float | None = None, crop_rows: int | None = None) -> Calibration:  # fmt: skip
+           bar_px: float | None = None, crop_rows: int | None = None,
+           bar_ends: tuple[float, float, float] | None = None) -> Calibration:  # fmt: skip
     """Source 3: the person gives the pixel size, or the scale bar's length (Vexel measures
-    its pixels unless ``bar_px`` is given, e.g. from two clicks)."""
+    its pixels unless ``bar_px`` is given, e.g. from two clicks). ``bar_ends``: (x0, x1, y) of
+    the bar as the person placed its ends (tick centres); its length is x1 - x0."""
     path = Path(path)
     img = load_image(path)
     cal = Calibration(file=path.name, sha256=file_sha256(path), image_shape=(int(img.shape[0]), int(img.shape[1])))
@@ -325,13 +328,19 @@ def manual(path: str | Path, *, pixel_size: float | None = None, bar_length: flo
     if pixel_size is None:
         if bar_length is None:
             raise ValueError("give the pixel size, or the scale bar's length")
-        if bar_px is None:
+        if bar_ends is not None:
+            x0, x1, y = sorted(bar_ends[:2]) + [bar_ends[2]]
+            bar_px = x1 - x0
+            cal.scale_bar = {"x0": float(x0), "x1": float(x1), "y": int(round(y)), "thickness": 1, "ends": "placed", "length_px": float(bar_px)}
+        elif bar_px is None:
             sb = db.find_scalebar(img, bar)
             if sb is None:
                 raise ValueError("no scale bar found: give its length in pixels too (two clicks on its ends)")
             cal.scale_bar, bar_px = sb.to_dict(), sb.length_px
         else:
             cal.scale_bar = {"length_px": float(bar_px), "ends": "clicked"}
+        if bar_px < 2:
+            raise ValueError("the scale bar's ends are too close together")
         cal.label = format_length(bar_length)
         pixel_size = bar_length / bar_px
     if not 1e-13 < pixel_size < 1e-2:
@@ -377,10 +386,11 @@ def load(sha256: str) -> Calibration | None:
 
 
 def for_file(path: str | Path, *, use_ocr: bool = True) -> Calibration:
-    """The recorded calibration of this exact file when a person confirmed one, else a fresh one."""
+    """The recorded calibration of this exact file when a person confirmed it (or where its data
+    bar starts), else a fresh one."""
     path = Path(path)
     saved = load(file_sha256(path))
-    if saved is not None and saved.ok and saved.confirmed:
+    if saved is not None and ((saved.ok and saved.confirmed) or saved.crop_confirmed):
         return saved
     return calibrate(path, use_ocr=use_ocr)
 
