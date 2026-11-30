@@ -1,0 +1,313 @@
+"""Icons for the SEM presets (the ready-made workflows): the kind of image each one is for, in grey,
+with what it measures drawn over it in colour, so a person sees at a glance which to pick.
+
+Painted with QPainter in a 64 x 64 frame (no image files); ``recipe_icon(name)`` is cached.
+"""
+
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+from typing import Callable
+
+from qtpy.QtCore import QPointF, QRectF, Qt
+from qtpy.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+GREEN, CYAN, ORANGE, MAGENTA = QColor("#22c55e"), QColor("#22d3ee"), QColor("#f59e0b"), QColor("#e879f9")
+
+
+def _grey(v: int) -> QColor:
+    return QColor(v, v, v)
+
+
+def _pen(c: QColor, w: float = 1.6) -> QPen:
+    pen = QPen(c, w)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return pen
+
+
+def _arrow(p: QPainter, a: tuple[float, float], b: tuple[float, float], c: QColor = ORANGE) -> None:
+    """A double-headed measuring arrow from a to b."""
+    p.setPen(_pen(c, 1.8))
+    p.drawLine(QPointF(*a), QPointF(*b))
+    ang = math.atan2(b[1] - a[1], b[0] - a[0])
+    for (x, y), d in ((a, ang), (b, ang + math.pi)):
+        for s in (-0.5, 0.5):
+            p.drawLine(QPointF(x, y), QPointF(x + 4 * math.cos(d + s), y + 4 * math.sin(d + s)))
+
+
+def _lines(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(55))
+    for x in (6, 22, 38, 54):
+        p.fillRect(QRectF(x, 4, 9, 56), _grey(190))
+    p.setPen(_pen(CYAN, 1.4))
+    for x in (22, 31):
+        p.drawLine(QPointF(x, 4), QPointF(x, 60))
+    _arrow(p, (22, 32), (31, 32))
+    _arrow(p, (31, 46), (38, 46), GREEN)
+
+
+def _holes(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(140))
+    for i in range(3):
+        for j in range(3):
+            cx, cy = 12 + 20 * i, 12 + 20 * j
+            p.setPen(_pen(_grey(225), 2.2))
+            p.setBrush(QBrush(_grey(35)))
+            p.drawEllipse(QPointF(cx, cy), 6, 6)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.4))
+    for i in range(3):
+        for j in range(3):
+            if (i, j) != (1, 1):
+                p.drawEllipse(QPointF(12 + 20 * i, 12 + 20 * j), 7.5, 7.5)
+    _arrow(p, (24.5, 32), (39.5, 32))
+
+
+def _particles(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(30))
+    blobs = [(18, 18, 10, 8), (44, 16, 6, 6), (40, 40, 12, 10), (14, 46, 7, 6), (56, 54, 4, 4), (28, 30, 4, 3)]
+    for cx, cy, rx, ry in blobs:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_grey(205)))
+        p.drawEllipse(QPointF(cx, cy), rx, ry)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.4))
+    for cx, cy, rx, ry in blobs:
+        p.drawEllipse(QPointF(cx, cy), rx + 1.5, ry + 1.5)
+    _arrow(p, (28.5, 40), (51.5, 40))
+
+
+def _pores(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(175))
+    pores = [(16, 16, 8, 5, 20), (44, 14, 5, 7, -10), (30, 36, 10, 6, 35), (52, 44, 6, 6, 0), (14, 50, 6, 4, -25)]
+    for cx, cy, rx, ry, deg in pores:
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(deg)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_grey(45)))
+        p.drawEllipse(QPointF(0, 0), rx, ry)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(ORANGE, 1.4))
+        p.drawEllipse(QPointF(0, 0), rx + 1.2, ry + 1.2)
+        p.restore()
+
+
+def _fibres(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(35))
+    paths = []
+    for pts in (((-4, 14), (24, 30), (40, 10), (68, 22)), ((-4, 50), (20, 34), (44, 58), (68, 40)), ((10, -4), (26, 30), (16, 50), (30, 68))):
+        path = QPainterPath(QPointF(*pts[0]))
+        path.cubicTo(QPointF(*pts[1]), QPointF(*pts[2]), QPointF(*pts[3]))
+        paths.append(path)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for path in paths:
+        p.setPen(_pen(_grey(200), 6))
+        p.drawPath(path)
+    for path in paths:
+        p.setPen(_pen(CYAN, 1.2))
+        p.drawPath(path)
+    p.setPen(_pen(ORANGE, 1.8))
+    for path, t in zip(paths, (0.72, 0.3, 0.75)):
+        pt = path.pointAtPercent(t)
+        ang = math.radians(-path.angleAtPercent(t)) + math.pi / 2
+        dx, dy = 4.5 * math.cos(ang), 4.5 * math.sin(ang)
+        p.drawLine(QPointF(pt.x() - dx, pt.y() - dy), QPointF(pt.x() + dx, pt.y() + dy))
+
+
+def _traces(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(40))
+    p.setPen(_pen(_grey(200), 6))
+    p.drawLine(QPointF(4, 16), QPointF(44, 16))
+    p.drawLine(QPointF(44, 16), QPointF(44, 40))
+    p.drawLine(QPointF(4, 30), QPointF(30, 30))
+    p.drawLine(QPointF(4, 50), QPointF(54, 50))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(_grey(215)))
+    for cx, cy in ((44, 42), (30, 30), (54, 50)):
+        p.drawEllipse(QPointF(cx, cy), 6, 6)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.4))
+    p.drawEllipse(QPointF(44, 42), 7.5, 7.5)
+    _arrow(p, (14, 19.5), (14, 26.5))
+    p.setPen(_pen(CYAN, 1.2))
+    p.drawLine(QPointF(4, 50), QPointF(48, 50))
+
+
+def _layers(p: QPainter) -> None:
+    bands = [(0, 16, 60), (16, 30, 200), (30, 44, 120), (44, 64, 85)]
+    for y0, y1, g in bands:
+        p.fillRect(QRectF(0, y0, 64, y1 - y0), _grey(g))
+    p.setPen(_pen(CYAN, 1.3))
+    for y in (16, 30, 44):
+        path = QPainterPath(QPointF(0, y))
+        for x in range(4, 65, 4):
+            path.lineTo(x, y + 0.9 * math.sin(x * 0.45 + y))
+        p.drawPath(path)
+    _arrow(p, (22, 17), (22, 29))
+    _arrow(p, (42, 31), (42, 43), GREEN)
+
+
+def _profile(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(45))
+    shape = QPainterPath(QPointF(12, 52))
+    for x, y in ((22, 16), (42, 16), (52, 52)):
+        shape.lineTo(x, y)
+    shape.closeSubpath()
+    p.fillRect(QRectF(0, 52, 64, 12), _grey(150))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(_grey(190)))
+    p.drawPath(shape)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(CYAN, 1.4))
+    p.drawLine(QPointF(12, 52), QPointF(22, 16))
+    p.drawLine(QPointF(52, 52), QPointF(42, 16))
+    p.setPen(_pen(ORANGE, 1.6))
+    p.drawArc(QRectF(2, 42, 20, 20), 0, int(74 * 16))  # the sidewall angle at the foot
+    _arrow(p, (32, 18), (32, 50), GREEN)
+
+
+def _nested(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(70))
+    cells = [((4, 4), (34, 2), (36, 30), (6, 34)), ((36, 2), (62, 6), (60, 34), (38, 30)), ((6, 36), (36, 32), (58, 36), (56, 62), (8, 60))]
+    nuclei = [(19, 18, 6, 5), (49, 18, 5, 6), (30, 48, 8, 6)]
+    for poly in cells:
+        path = QPainterPath(QPointF(*poly[0]))
+        for pt in poly[1:]:
+            path.lineTo(*pt)
+        path.closeSubpath()
+        p.setPen(_pen(_grey(40), 2))
+        p.setBrush(QBrush(_grey(165)))
+        p.drawPath(path)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(GREEN, 1.3))
+        p.drawPath(path)
+    for cx, cy, rx, ry in nuclei:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_grey(75)))
+        p.drawEllipse(QPointF(cx, cy), rx, ry)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(MAGENTA, 1.4))
+        p.drawEllipse(QPointF(cx, cy), rx + 1, ry + 1)
+
+
+def _tip(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(35))
+    cone = QPainterPath(QPointF(14, 64))
+    cone.lineTo(29, 18)
+    cone.quadTo(32, 12, 35, 18)
+    cone.lineTo(50, 64)
+    cone.closeSubpath()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(_grey(195)))
+    p.drawPath(cone)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(ORANGE, 1.4))
+    p.drawLine(QPointF(10, 64 + 12), QPointF(32, 2))
+    p.drawLine(QPointF(54, 64 + 12), QPointF(32, 2))
+    p.setPen(_pen(GREEN, 1.6))
+    p.drawEllipse(QPointF(32, 18.5), 5, 5)
+
+
+def _particles_edge(p: QPainter) -> None:
+    """Packed, overlapping grains with bright rims, each outlined."""
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(25))
+    grains = [(20, 22, 16, 13, 20), (44, 18, 13, 11, -15), (40, 44, 17, 13, 10), (14, 48, 11, 10, 0), (28, 36, 8, 7, 0)]
+    for cx, cy, rx, ry, deg in grains:
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(deg)
+        p.setPen(_pen(_grey(250), 2.2))
+        p.setBrush(QBrush(_grey(150)))
+        p.drawEllipse(QPointF(0, 0), rx, ry)
+        p.restore()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(ORANGE, 1.3))
+    for cx, cy, rx, ry, deg in grains[:3]:
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(deg)
+        p.drawEllipse(QPointF(0, 0), rx + 1.2, ry + 1.2)
+        p.restore()
+
+
+def _layers_curved(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(70))
+    greys = (60, 185, 110, 160, 80)
+    for i, g in enumerate(greys):
+        y0 = -4 + i * 14
+        path = QPainterPath(QPointF(0, y0))
+        for x in range(0, 65, 4):
+            path.lineTo(x, y0 + 8 * math.sin(x / 64 * math.pi))
+        path.lineTo(64, 70)
+        path.lineTo(0, 70)
+        path.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_grey(g)))
+        p.drawPath(path)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(CYAN, 1.3))
+    for i in range(1, 5):
+        y0 = -4 + i * 14
+        path = QPainterPath(QPointF(0, y0))
+        for x in range(0, 65, 4):
+            path.lineTo(x, y0 + 8 * math.sin(x / 64 * math.pi))
+        p.drawPath(path)
+    _arrow(p, (32, 18.5), (32, 31.5), GREEN)
+
+
+def _nested_cell(p: QPainter) -> None:
+    """One large cell with its dark membrane ring and a nucleus inside."""
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(175))
+    p.setPen(_pen(_grey(45), 3.5))
+    p.setBrush(QBrush(_grey(205)))
+    p.drawEllipse(QPointF(32, 33), 25, 22)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(_grey(70)))
+    p.drawEllipse(QPointF(28, 30), 10, 8)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.4))
+    p.drawEllipse(QPointF(32, 33), 27, 24)
+    p.setPen(_pen(MAGENTA, 1.4))
+    p.drawEllipse(QPointF(28, 30), 11.5, 9.5)
+
+
+def _other(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(90))
+    _arrow(p, (12, 32), (52, 32))
+
+
+_PAINTERS: dict[str, Callable[[QPainter], None]] = {
+    "lines": _lines, "holes": _holes, "particles": _particles, "pores": _pores, "fibres": _fibres, "traces": _traces,
+    "layers": _layers, "profile": _profile, "nested": _nested, "tip": _tip,
+    "particles_edge": _particles_edge, "layers_curved": _layers_curved, "nested_cell": _nested_cell,
+}  # fmt: skip
+
+
+def paint(name: str, size: int = 64) -> QPixmap:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(0, 0, size, size), size * 0.14, size * 0.14)
+    p.setClipPath(clip)
+    p.scale(size / 64, size / 64)
+    _PAINTERS.get(name, _other)(p)
+    p.end()
+    return pm
+
+
+@lru_cache(maxsize=None)
+def recipe_icon(name: str, recipe: str = "") -> QIcon:
+    """The icon of a preset (or recipe) ``name``; a preset without its own uses its recipe's."""
+    key = name if name in _PAINTERS or not recipe else recipe
+    icon = QIcon()
+    for size in (64, 128):
+        icon.addPixmap(paint(key, size))
+    return icon
+
+
+__all__ = ["paint", "recipe_icon"]

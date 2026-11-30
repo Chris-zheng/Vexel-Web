@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "name": "droplet_fluorescence_encapsulation",
+  "description": "droplet_fluorescence plus encapsulation: per-droplet fluorescence and positive calls, and cell counts with Poisson statistics. Cells are counted in channel input.channels.cells (default 0).",
+  "seed": 0,
+  "input": {
+    "channel": 0,
+    "z": 0,
+    "channels": {
+      "fluo": 1,
+      "cells": 0
+    }
+  },
+  "steps": [
+    {
+      "id": "bg",
+      "op": "preprocess.static_background",
+      "inputs": {
+        "image": "source"
+      },
+      "params": {
+        "mode": "absdiff",
+        "max_frames": 64
+      }
+    },
+    {
+      "id": "seg",
+      "op": "segment.circles",
+      "inputs": {
+        "image": "source",
+        "contrast": "bg.image"
+      },
+      "params": {},
+      "qc": [
+        {
+          "metric": "foreground_fraction.max",
+          "max": 0.6,
+          "on_fail": "warn"
+        }
+      ]
+    },
+    {
+      "id": "measure",
+      "op": "measure.regionprops",
+      "inputs": {
+        "labels": "seg.labels",
+        "intensity": "source"
+      }
+    },
+    {
+      "id": "inclusions",
+      "op": "droplet.inclusions",
+      "inputs": {
+        "image": "source.cells",
+        "labels": "seg.labels"
+      },
+      "params": {
+        "polarity": "dark",
+        "cell_diameter_px": 5.0,
+        "edge_margin_px": 3,
+        "background": "radial",
+        "relative_floor": 0.3
+      }
+    },
+    {
+      "id": "intensity",
+      "op": "droplet.intensity",
+      "inputs": {
+        "image": "source.fluo",
+        "labels": "seg.labels"
+      },
+      "params": {
+        "edge_margin_px": 2,
+        "background": "outside"
+      }
+    },
+    {
+      "id": "track",
+      "op": "track.link",
+      "inputs": {
+        "table": "measure.table"
+      },
+      "params": {
+        "max_distance_px": 30.0,
+        "max_gap_frames": 1,
+        "estimate_shift": true
+      }
+    },
+    {
+      "id": "droplets",
+      "op": "droplet.summary",
+      "inputs": {
+        "table": "track.table",
+        "intensity": "intensity.table",
+        "inclusions": "inclusions.table"
+      },
+      "params": {
+        "flow_axis": "x",
+        "count_line": 0.5,
+        "min_track_frames": 3
+      },
+      "qc": [
+        {
+          "metric": "n_droplets",
+          "min": 2,
+          "on_fail": "warn"
+        },
+        {
+          "metric": "circularity_median",
+          "min": 0.8,
+          "on_fail": "warn"
+        }
+      ]
+    },
+    {
+      "id": "encapsulation",
+      "op": "droplet.poisson",
+      "inputs": {
+        "table": "droplets.droplets"
+      },
+      "params": {
+        "column": "n_inclusions"
+      },
+      "qc": [
+        {
+          "metric": "low_agreement_fraction",
+          "max": 0.1,
+          "on_fail": "warn"
+        }
+      ]
+    },
+    {
+      "id": "positivity",
+      "op": "droplet.positivity",
+      "inputs": {
+        "table": "droplets.droplets"
+      },
+      "params": {
+        "column": "fluo_mean",
+        "method": "auto"
+      },
+      "qc": [
+        {
+          "metric": "separation_d",
+          "min": 2.0,
+          "on_fail": "warn"
+        }
+      ]
+    },
+    {
+      "id": "flags",
+      "op": "droplet.flags",
+      "inputs": {
+        "table": "positivity.droplets",
+        "tracks": "track.table"
+      },
+      "params": {},
+      "qc": [
+        {
+          "metric": "flagged_fraction",
+          "max": 0.1,
+          "on_fail": "warn"
+        }
+      ]
+    }
+  ],
+  "review": {
+    "image": "source.fluo",
+    "labels": "seg.labels",
+    "marks": "inclusions.labels",
+    "n_frames": 4,
+    "flags": "flags.table"
+  }
+}

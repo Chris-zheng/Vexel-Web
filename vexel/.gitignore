@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+# data and run outputs never enter the repository (roadmap §12, rule 4)
+data/
+runs/
+.DS_Store
+# web edition: dependencies, builds and local secrets never enter the repository
+web/node_modules/
+web/dist/
+web/.env
+web/.env.*
+!web/.env.example
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# AI gateway secrets (deploy/gateway/gateway.env.example is the template)
+gateway.env
+.env
+.local/
+
+# local AI gateway check reports (tests/benchmarks/gateway_local_check.py)
+gateway_check*.md
