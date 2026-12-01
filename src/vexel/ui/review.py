@@ -658,12 +658,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from qtpy.QtWidgets import QApplication
 
-    from vexel.ui.app import STYLE, app_icon
+    from vexel.ui.app import app_icon
 
     argv = sys.argv[1:] if argv is None else argv
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Vexel")
-    app.setStyleSheet(STYLE)
+    from vexel.ui.theme import apply as apply_theme
+
+    apply_theme(app)
     app.setWindowIcon(app_icon())
     window = ReviewWindow(argv[0])
     window.show()

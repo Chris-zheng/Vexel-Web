@@ -394,6 +394,162 @@ def local_contrast(a: np.ndarray, *, window: float = 24.0, clip: float = 2.5, bl
     return ((1 - blend) * x + blend * y) * span + lo
 
 
+def assess_low_contrast(a: np.ndarray, mask: np.ndarray | None = None) -> dict[str, Any]:
+    """Deterministic contrast & shot-noise telemetry on an 8-bit/16-bit/float micrograph.
+
+    Returns ``dynamic_range`` (normalized to a 0..255 reference scale when the image is 0..1 or
+    16-bit), ``global_std``, ``noise_sigma`` (2-D Laplacian MAD), ``contrast_to_noise``,
+    ``is_low_contrast`` and ``adaptive_gain`` in 0.32..1.0."""
+    arr = np.asarray(a, IMAGE_DTYPE)
+    if arr.size == 0:
+        return {
+            "p05": 0.0, "p50": 127.5, "p95": 255.0, "dynamic_range": 255.0,
+            "global_std": 64.0, "noise_sigma": 2.0, "contrast_to_noise": 127.5,
+            "is_low_contrast": False, "adaptive_gain": 0.35, "scale_factor": 1.0,
+        }
+    sel = arr[~mask] if mask is not None and mask.any() and (~mask).sum() > 16 else arr.ravel()
+    step = max(1, sel.size // 65536)
+    samp = sel[::step].astype(np.float64)
+    amax, amin = float(samp.max()), float(samp.min())
+    # Map dynamic range metrics onto a 0..255 reference scale for 0..1 floats and 16-bit images
+    # the detector's range from the values: 0-1 floats, 8-bit, 12-bit or 16-bit counts (a 12-bit
+    # image is not 16-bit just because it is brighter than 255)
+    if amax <= 1.05 and amin >= -0.05:
+        scale_factor = 255.0
+    elif amax <= 256.0:
+        scale_factor = 1.0
+    elif amax <= 4096.0:
+        scale_factor = 255.0 / 4095.0
+    else:
+        scale_factor = 255.0 / 65535.0
+    s255 = samp * scale_factor
+    p05, p50, p95 = (float(v) for v in np.percentile(s255, (5, 50, 95)))
+    dr = max(0.0, p95 - p05)
+    gstd = float(np.std(s255))
+
+    # Robust 2-D Laplacian MAD shot-noise estimate
+    noise_sigma = 2.0
+    if arr.ndim == 2 and arr.shape[0] >= 3 and arr.shape[1] >= 3:
+        sy = max(1, arr.shape[0] // 160)
+        sx = max(1, arr.shape[1] // 160)
+        sub = arr[::sy, ::sx].astype(np.float64) * scale_factor
+        if sub.shape[0] >= 3 and sub.shape[1] >= 3:
+            lap = np.abs(4.0 * sub[1:-1, 1:-1] - sub[1:-1, :-2] - sub[1:-1, 2:] - sub[:-2, 1:-1] - sub[2:, 1:-1]) * 0.25
+            noise_sigma = max(0.5, float(np.median(lap)) * 1.4826 / 1.118)
+
+    cnr = dr / max(noise_sigma, 1.0)
+    is_low = bool(dr < 92.0 or gstd < 26.0 or cnr < 9.5)
+    dr_def = min(1.0, max(0.0, (155.0 - dr) / 110.0))
+    std_def = min(1.0, max(0.0, (48.0 - gstd) / 34.0))
+    gain = round(0.32 + 0.68 * max(dr_def, std_def * 0.9), 3)
+    return {
+        "p05": p05, "p50": p50, "p95": p95, "dynamic_range": dr,
+        "global_std": gstd, "noise_sigma": noise_sigma, "contrast_to_noise": cnr,
+        "is_low_contrast": is_low, "adaptive_gain": gain, "scale_factor": scale_factor,
+    }
+
+
+def multiscale_fusion(
+    a: np.ndarray,
+    *,
+    base_scale: float = 16.0,
+    detail_weight: float = 0.45,
+    noise_suppression: float = 0.55,
+    fusion_strength: float = 0.78,
+    auto_adapt: bool = True,
+    mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Multi-scale adaptive feature fusion preprocessing: combines fine, mid and coarse local
+    contrast and Difference-of-Box bandpass cues with MAD noise-floor gating and dynamic-range
+    auto-adaptation. Lifts weak boundaries in low-contrast / unevenly-lit micrographs without
+    amplifying flat background noise; preprocessing only (changes grey levels)."""
+    from scipy import ndimage as ndi
+
+    arr = np.asarray(a, IMAGE_DTYPE)
+    if arr.size == 0 or arr.ndim != 2:
+        return arr.copy()
+
+    # work on the region's own grey range (0.5-99.5 percentiles -> 0-255): inside a chain the values
+    # are no longer the detector's (background levelling leaves negatives and values past 255), so
+    # guessing a bit depth from them would put the image on the wrong scale
+    vals = arr[~mask] if mask is not None and mask.any() and (~mask).sum() > 16 else arr
+    p_lo, p_hi = (float(v) for v in np.percentile(vals[:: max(1, vals.shape[0] // 512)] if vals.ndim == 2 else vals[:: max(1, vals.size // 262144)], (0.5, 99.5)))
+    span = max(p_hi - p_lo, 1e-12)
+    norm = (arr - p_lo) / span * 255.0
+    stats = assess_low_contrast(np.clip(norm, 0, 255), mask=mask)
+    # how much to enhance: from the contrast to noise (scale-free), not from the grey range used
+    cnr = float(stats["contrast_to_noise"])
+    stats["adaptive_gain"] = round(0.32 + 0.68 * float(np.clip((40.0 - cnr) / 32.0, 0.0, 1.0)), 3)
+    sf = 1.0
+    # Work on a 0..255 scale for identical numerical behaviour across 8-bit, 16-bit and float images
+    raw255 = norm.astype(np.float32)
+    bscale = int(round(max(6.0, min(48.0, float(base_scale)))))
+    dw = float(np.clip(detail_weight, 0.0, 1.0))
+    ns = float(np.clip(noise_suppression, 0.1, 1.0))
+    fs = float(np.clip(fusion_strength, 0.1, 1.0))
+    eff_blend = float(np.clip(fs * (0.38 + 0.62 * stats["adaptive_gain"]), 0.12, 1.0)) if auto_adapt else fs
+
+    r1 = max(2, int(round(bscale * 0.35)))
+    r2 = max(r1 + 2, bscale)
+    r3 = min(96, max(r2 + 6, int(round(bscale * 2.25))))
+
+    # Mild 3x3 binomial pre-smooth suppresses single-pixel shot-noise spikes while preserving edges
+    k3 = np.array([[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]], dtype=np.float32) / 16.0
+    v0 = ndi.convolve(raw255, k3, mode="nearest")
+    v0_sq = v0 * v0
+
+    def _box(radius: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        sz = 2 * radius + 1
+        mu = ndi.uniform_filter(v0, size=sz, mode="nearest")
+        var = np.maximum(ndi.uniform_filter(v0_sq, size=sz, mode="nearest") - mu * mu, 0.0)
+        return mu, var, np.sqrt(var)
+
+    mu1, var1, sig1 = _box(r1)
+    mu2, var2, sig2 = _box(r2)
+    mu3, var3, sig3 = _box(r3)
+
+    n_sig = float(stats["noise_sigma"])
+    g_std = float(stats["global_std"])
+    f1 = max(3.5, n_sig * (1.2 + 2.6 * ns), g_std * 0.11)
+    f2 = max(4.0, n_sig * (1.0 + 2.2 * ns), g_std * 0.14)
+    f3 = max(4.5, n_sig * (0.9 + 1.8 * ns), g_std * 0.16)
+
+    d1 = np.maximum(sig1, f1)
+    d2 = np.maximum(sig2, f2)
+    d3 = np.maximum(sig3, f3)
+
+    z1 = np.tanh((v0 - mu1) / (1.25 * d1))
+    z2 = np.tanh((v0 - mu2) / (1.25 * d2))
+    z3 = np.tanh((v0 - mu3) / (1.25 * d3))
+
+    act1 = var1 / (var1 + f1 * f1)
+    act2 = var2 / (var2 + f2 * f2)
+    act3 = var3 / (var3 + f3 * f3)
+
+    w1 = (0.16 + 0.54 * dw) * (0.22 + 0.78 * act1)
+    w2 = 0.44 * (0.35 + 0.65 * act2)
+    w3 = (0.58 - 0.30 * dw) * (0.45 + 0.55 * act3)
+    fused_local = (w1 * z1 + w2 * z2 + w3 * z3) / np.maximum(w1 + w2 + w3, 1e-6)
+
+    dob_fine = (v0 - mu1) / d1
+    dob_mid = (mu1 - mu2) / d2
+    detail_cue = np.tanh(0.75 * (dob_fine + 0.55 * dob_mid)) * act1
+
+    global_span = max(24.0, float(stats["p95"] - stats["p05"]))
+    global_anchor = np.tanh(((v0 - float(stats["p50"])) / (0.65 * global_span)) * 0.9)
+    combined = np.clip(0.84 * fused_local + 0.08 * global_anchor + 0.20 * dw * detail_cue, -1.0, 1.0)
+
+    spread = (112.0 + 16.0 * float(stats["adaptive_gain"])) if auto_adapt else 120.0
+    enhanced = 127.5 + combined * spread
+    peak_act = np.maximum(np.maximum(act1, act2), act3)
+    px_blend = eff_blend * (0.55 + 0.45 * peak_act)
+    blended255 = raw255 * (1.0 - px_blend) + enhanced * px_blend  # tails past the percentiles kept, not clipped
+    out = (blended255 / 255.0 * span + p_lo).astype(IMAGE_DTYPE)
+    if mask is not None and mask.any():
+        out = np.where(mask, arr, out)
+    return out
+
+
 # -- display -------------------------------------------------------------------------------------
 
 
@@ -456,6 +612,13 @@ OPS: dict[str, Op] = {
             Param("clip", "限幅（标准差）", "float", 2.5, lo=1.1, hi=6, step=0.1),
             Param("blend", "混合", "float", 0.9, lo=0.05, hi=1, step=0.05, help="1：完全用归一化后的图；越小越接近原图"),
         ], help="按局部均值与标准差归一化：亮度不均、对比度弱的图在分割前拉平；只用于分割前的预处理，改变灰度值"),
+        Op("multiscale_fusion", "多尺度特征融合增强", "prep", multiscale_fusion, [
+            Param("base_scale", "基准尺度（像素）", "float", 16.0, lo=6, hi=48, step=2, help="自动衍生细/中/粗三个空间尺度；约为典型目标半径的 1–1.5 倍"),
+            Param("detail_weight", "细尺度权重", "float", 0.45, lo=0.0, hi=1.0, step=0.05, help="越高越强调细微边缘与纹理，越低越强调中粗尺度主体反差"),
+            Param("noise_suppression", "噪声门控", "float", 0.55, lo=0.1, hi=1.0, step=0.05, help="基于拉普拉斯 MAD 抑制平坦背景噪声放大"),
+            Param("fusion_strength", "融合强度", "float", 0.78, lo=0.1, hi=1.0, step=0.05, help="多尺度融合结果与原图的混合比例"),
+            Param("auto_adapt", "低对比度自适应", "bool", True, help="根据图像动态范围与信噪比自动调节增强力度"),
+        ], help="融合细/中/粗三尺度局部对比度与带通结构特征，并门控平坦噪声；用于低对比度或光照不均样本的分割前预处理"),
         Op("contrast", "对比度", "display", contrast, [
             Param("low", "黑点（百分位）", "float", 0.5, lo=0, hi=50, step=0.5),
             Param("high", "白点（百分位）", "float", 99.5, lo=50, hi=100, step=0.5),
@@ -749,7 +912,7 @@ def average_files(paths: list[str | Path], out: str | Path, *, align: bool = Tru
 
 
 __all__ = [
-    "OPS", "Op", "Param", "Processing", "Processor", "Result", "Saturation", "Step", "align_rows", "apply", "average_files",
-    "average_frames", "background", "contrast", "denoise", "describe", "destripe", "line_level", "noise_sigma", "parse_step",
-    "row_shifts", "saturation_mask", "sharpen", "shift_rows", "step", "write_derived",
+    "OPS", "Op", "Param", "Processing", "Processor", "Result", "Saturation", "Step", "align_rows", "apply", "assess_low_contrast",
+    "average_files", "average_frames", "background", "contrast", "denoise", "describe", "destripe", "line_level", "local_contrast",
+    "multiscale_fusion", "noise_sigma", "parse_step", "row_shifts", "saturation_mask", "sharpen", "shift_rows", "step", "write_derived",
 ]  # fmt: skip

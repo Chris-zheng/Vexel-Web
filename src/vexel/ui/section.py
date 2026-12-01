@@ -1,0 +1,114 @@
+"""A panel section that folds away: a heading with a right/down arrow that shows or hides its content.
+
+``Section(key, title)``: ``body`` is a ``QVBoxLayout`` for the content; clicking the heading
+folds or unfolds it, and the state is kept per ``key`` in the config (``sem_sections``) so the
+panel looks the same next time. ``set_open(True)`` unfolds it from code (for example when the
+workflow leads there). An optional ⓘ explanation sits next to the heading.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtWidgets import QHBoxLayout, QToolButton, QVBoxLayout, QWidget
+
+from vexel.i18n import tr
+
+
+def _states() -> dict[str, bool]:
+    try:
+        from vexel.ui.sem_window import _config
+
+        return dict(_config().get("sem_sections") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save(key: str, on: bool) -> None:
+    try:
+        from vexel.ui.sem_window import _set_config
+
+        st = _states()
+        st[key] = bool(on)
+        _set_config("sem_sections", st)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class Section(QWidget):
+    toggled = Signal(bool)
+
+    def __init__(self, key: str, title: str, *, info: str = "", default_open: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.key = key
+        self._title = tr(title)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 2, 0, 2)
+        outer.setSpacing(2)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.head = QToolButton()
+        self.head.setObjectName("sectionHead")
+        self.head.setCheckable(True)
+        self.head.setAutoRaise(True)
+        self.head.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.head.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.head.toggled.connect(self._on_toggle)
+        row.addWidget(self.head)
+        self.info_btn = None
+        if info:
+            from vexel.ui.info import InfoButton
+
+            self.info_btn = InfoButton(info)
+            row.addWidget(self.info_btn)
+        self.badge = QToolButton()  # a short state next to the heading ("3 处修正"), shown folded or not
+        self.badge.setObjectName("sectionBadge")
+        self.badge.setAutoRaise(True)
+        self.badge.setEnabled(False)
+        self.badge.hide()
+        row.addWidget(self.badge)
+        row.addStretch(1)
+        outer.addLayout(row)
+        self.content = QWidget()
+        self.body = QVBoxLayout(self.content)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(4)
+        outer.addWidget(self.content)
+        on = _states().get(key, default_open)
+        self.head.blockSignals(True)
+        self.head.setChecked(on)
+        self.head.blockSignals(False)
+        self._apply(on)
+
+    def _apply(self, on: bool) -> None:
+        self.head.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.head.setText(self._title)
+        self.head.setToolTip(tr("收起") if on else tr("展开"))
+        self.content.setVisible(on)
+
+    def _on_toggle(self, on: bool) -> None:
+        self._apply(on)
+        _save(self.key, on)
+        self.toggled.emit(on)
+
+    def is_open(self) -> bool:
+        return self.head.isChecked()
+
+    def set_open(self, on: bool) -> None:
+        if self.head.isChecked() != on:
+            self.head.setChecked(on)
+
+    def set_badge(self, text: str) -> None:
+        self.badge.setText(text)
+        self.badge.setVisible(bool(text))
+
+    def addWidget(self, w: Any) -> None:  # noqa: N802 - mirrors QLayout
+        self.body.addWidget(w)
+
+    def addLayout(self, lay: Any) -> None:  # noqa: N802
+        self.body.addLayout(lay)
+
+
+__all__ = ["Section"]

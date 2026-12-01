@@ -45,12 +45,12 @@ from vexel.i18n import tr
 from qtpy.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                             QMenu, QToolButton)
 
-AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
+AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "train_roi": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
                "fix_delete": 1, "fix_split": 2}  # fmt: skip
 FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
 PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
-BRUSH_TOOLS = ("brush",)  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter measures
+BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
 # the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
 LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("saturation", "过曝"), ("calibration", "标定线（信息栏、比例尺）"),
           ("marks", "区域与示例")]  # fmt: skip
@@ -68,6 +68,8 @@ TOOL_HINTS = {
     "outline": tr("点击颗粒自动勾出轮廓；滚轮放大或缩小轮廓（Ctrl+滚轮缩放图像），Shift+点击或右键点“不是这里”，Ctrl+点击补充一点，Tab 换一个候选，回车确认，Esc 放弃"),
     "fix_outline": tr("点击漏掉的颗粒自动勾出轮廓；滚轮放大或缩小轮廓，Shift+点击或右键点“不是这里”，Tab 换一个候选，回车确认添加"),
     "fix_delete": tr("点击要删除的颗粒（灰尘、误检）"),
+    "fix_brush": tr("按住鼠标涂满漏掉的颗粒（Alt 或右键擦掉涂错的）；滚轮调笔刷大小，回车添加，Esc 放弃"),
+    "fix_brush_erase": tr("按住鼠标涂在多出来的部分上（误检、粘连的边）；滚轮调笔刷大小，回车擦除，Esc 放弃"),
     "fix_merge": tr("依次点击应当是同一个颗粒的几部分，回车合并"),
     "fix_split": tr("在粘在一起的颗粒之间画一条线：点击线的两端"),
     "fix_draw": tr("按住鼠标沿颗粒轮廓画一圈，松开添加"),
@@ -77,6 +79,7 @@ TOOL_HINTS = {
     "point": tr("点击每个要计数的目标；回车结束这一组"),
     "calibrate": tr("依次点击比例尺的两端"),
     "region": tr("点击自动测量区域的两个对角"),
+    "train_roi": tr("点击训练区域的两个对角（约 10–30 个颗粒）"),
     "example": tr("左键点应该测到的对象（这个），右键或 Shift+左键点不该测到的（不是这个）；然后点“按例子调整”"),
     "hprofile": tr("点击高度剖面线的起点和终点"),
     "box_lower": tr("框选台阶的下平面：点击两个对角"),
@@ -171,6 +174,13 @@ class ImageView(QGraphicsView):
     brush_paint = Signal(float, float, bool, bool)  # x, y, erase, a new stroke
     bar_moved = Signal(float, float, float)  # the scale bar's ends were dragged: x0, x1, y
     point_clicked = Signal(float, float)  # a click with "选择" on no manual measurement: x, y (picks a segmented object)
+    object_clicked = Signal(float, float, bool)  # x, y, shift_multi (multi-select segmented objects)
+    threshold_wheel = Signal(int, bool)  # wheel steps, fine (Alt+Wheel or wheel-threshold mode)
+    opacity_wheel = Signal(int)  # Shift+Wheel: adjust overlay opacity
+    escape_pressed = Signal()
+    delete_pressed = Signal()
+    peek_original_changed = Signal(bool)
+    split_moved = Signal(float)  # dragged before/after divider position 0..1
 
     def __init__(self) -> None:
         super().__init__()
@@ -214,6 +224,14 @@ class ImageView(QGraphicsView):
         self.layers = {k: True for k, _ in LAYERS}  # and each kind on its own
         self._highlight: list[Any] = []  # the result picked in a table or on the image
         self._highlight_layer = "measure"
+        self._hover_items: list[Any] = []  # lightweight contour preview under mouse
+        self._spotlight_active = False
+        self.overlay_opacity = 0.85
+        self.auto_style = "outline"  # "outline" | "fill" | "pseudocolor"
+        self.wheel_threshold_mode = False
+        self._peek_original = False
+        self._saved_overlays_on: bool | None = None
+        self._dragging_split = False
         self.overlay_btn = QToolButton(self)
         self.overlay_btn.setObjectName("overlayToggle")
         self.overlay_btn.setCheckable(True)
@@ -234,6 +252,18 @@ class ImageView(QGraphicsView):
         self.overlay_btn.setMenu(self.layer_menu)
         self.overlay_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.overlay_btn.hide()
+        self.wheel_mode_btn = QToolButton(self)
+        self.wheel_mode_btn.setObjectName("wheelModeToggle")
+        self.wheel_mode_btn.setCheckable(True)
+        self.wheel_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.wheel_mode_btn.setText(tr("滚轮: 调阈值 (T)"))
+        self.wheel_mode_btn.setToolTip(tr("滚轮当前用于增减阈值（Ctrl+滚轮缩放）；按 T 切回缩放模式"))
+        self.wheel_mode_btn.toggled.connect(self.set_wheel_threshold_mode)
+        self.wheel_mode_btn.hide()
+        from vexel.ui.toast import CanvasHud, ToastBanner
+
+        self.hud = CanvasHud(self)
+        self.toast = ToastBanner(self)
         self._overlay_text()
         self._prompt_items: list[Any] = []
         self.set_tool("pan")
@@ -248,6 +278,8 @@ class ImageView(QGraphicsView):
         self._brush_item = self._brush_cursor = self._crop_line = self._bar_line = None
         self._bar_ends = []
         self._highlight = []
+        self._hover_items = []
+        self._spotlight_active = False
         self._prompt_items = []
         self.split = None
         self.crop_rows = None
@@ -256,6 +288,7 @@ class ImageView(QGraphicsView):
         self._pix.setZValue(-10)
         self.overlay_btn.show()
         self.overlay_btn.raise_()
+        self._place_overlay_btn()
         self.scene().setSceneRect(QRectF(0, 0, img.shape[1], img.shape[0]))
         self.fit()
 
@@ -398,6 +431,76 @@ class ImageView(QGraphicsView):
     def _place_overlay_btn(self) -> None:
         vp = self.viewport().geometry()
         self.overlay_btn.move(vp.right() - self.overlay_btn.width() - 10, vp.top() + 10)
+        if hasattr(self, "wheel_mode_btn"):
+            self.wheel_mode_btn.adjustSize()
+            self.wheel_mode_btn.move(self.overlay_btn.x() - self.wheel_mode_btn.width() - 8, vp.top() + 10)
+        if hasattr(self, "hud"):
+            self.hud.reposition()
+        if hasattr(self, "toast"):
+            self.toast.reposition()
+
+    def set_wheel_threshold_mode(self, on: bool) -> None:
+        """Toggle single-hand wheel mode: wheel adjusts threshold (Ctrl+Wheel zooms)."""
+        self.wheel_threshold_mode = bool(on)
+        if self.wheel_mode_btn.isChecked() != self.wheel_threshold_mode:
+            self.wheel_mode_btn.blockSignals(True)
+            self.wheel_mode_btn.setChecked(self.wheel_threshold_mode)
+            self.wheel_mode_btn.blockSignals(False)
+        self.wheel_mode_btn.setVisible(self.wheel_threshold_mode and self._pix is not None)
+        if self.wheel_threshold_mode:
+            self.wheel_mode_btn.raise_()
+        self._place_overlay_btn()
+
+    def set_overlay_opacity(self, alpha: float) -> None:
+        """Set overall annotation/mask opacity in [0.1, 1.0] and refresh items immediately."""
+        self.overlay_opacity = max(0.1, min(1.0, float(alpha)))
+        self._apply_overlays()
+
+    def set_auto_style(self, style: str) -> None:
+        """Set segmentation rendering style: 'outline' | 'fill' | 'pseudocolor'."""
+        if style not in ("outline", "fill", "pseudocolor"):
+            style = "outline"
+        if style != self.auto_style:
+            self.auto_style = style
+            self.show_analysis(self._auto_shapes)
+
+    def cycle_auto_style(self) -> str:
+        """Cycle segmentation display style: outline -> fill -> pseudocolor -> outline."""
+        order = ("outline", "fill", "pseudocolor")
+        nxt = order[(order.index(self.auto_style) + 1) % len(order)]
+        self.set_auto_style(nxt)
+        return nxt
+
+    def set_peek_original(self, on: bool) -> None:
+        """Temporarily show the raw unprocessed image with all annotations hidden (hold \\)."""
+        on = bool(on)
+        if on == self._peek_original:
+            return
+        self._peek_original = on
+        if on:
+            self._saved_overlays_on = self.overlays_on
+            if self._pix is not None and self._original is not None:
+                self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._original)))
+            if self._before is not None:
+                self._before.setVisible(False)
+            if self._divider is not None:
+                self._divider.setVisible(False)
+            self.overlays_on = False
+            self._apply_overlays()
+            self.hud.flash(tr("纯原图对照中（松开 \\ 恢复）"), duration_ms=0)
+        else:
+            if self._pix is not None and self._full is not None:
+                self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._full)))
+            if self._before is not None:
+                self._before.setVisible(True)
+            if self._divider is not None:
+                self._divider.setVisible(True)
+            if self._saved_overlays_on is not None:
+                self.overlays_on = self._saved_overlays_on
+                self._saved_overlays_on = None
+            self._apply_overlays()
+            self.hud.hide()
+        self.peek_original_changed.emit(on)
 
     def layer_shown(self, key: str) -> bool:
         return self.overlays_on and self.layers.get(key, True)
@@ -405,25 +508,24 @@ class ImageView(QGraphicsView):
     def _apply_overlays(self) -> None:
         groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": list(self._auto),
                   "saturation": [self._mask_item], "marks": list(self._examples) + [self._region_item]}  # fmt: skip
+        auto_alpha = self.overlay_opacity * (0.22 if self._spotlight_active else 1.0)
         for key, items in groups.items():
+            vis = self.layer_shown(key)
+            op = auto_alpha if key == "auto" else self.overlay_opacity
             for it in items:
                 if it is not None:
-                    it.setVisible(self.layer_shown(key))
+                    it.setVisible(vis)
+                    it.setOpacity(op)
         for it in self.overlay:
             it.setVisible(self.layer_shown("calibration") and self.crop_rows is None)
         for it in self._highlight:
             it.setVisible(self.layer_shown(self._highlight_layer))
+            it.setOpacity(1.0)
+        for it in self._hover_items:
+            it.setVisible(self.layer_shown("auto"))
 
-    def highlight(self, shape: tuple[str, Any] | None, layer: str = "measure", centre: bool = False) -> None:
-        """Mark one result on the image (a wide yellow outline): ``shape`` is (kind, geometry) as
-        drawn, kind "polygon", "polyline", "points" or "ellipse"; None takes the mark away.
-        ``centre``: scroll so it is in view."""
-        for it in self._highlight:
-            self.scene().removeItem(it)
-        self._highlight, self._highlight_layer = [], layer
-        if shape is None:
-            return
-        kind, geom = shape
+    @staticmethod
+    def _build_shape_path(kind: str, geom: Any) -> QPainterPath:
         path = QPainterPath()
         if kind == "points":
             for x, y in geom:
@@ -443,17 +545,103 @@ class ImageView(QGraphicsView):
                 path.lineTo(x, y)
             if kind == "polygon":
                 path.closeSubpath()
-        glow = QPen(QColor(250, 204, 21, 150), 9)
+        return path
+
+    def highlight(
+        self,
+        shape: tuple[str, Any] | None,
+        layer: str = "measure",
+        centre: bool = False,
+        *,
+        spotlight: bool = False,
+        extra_shapes: list[tuple[str, Any]] | None = None,
+        badge: str = "",
+    ) -> None:
+        """Mark one or more results on the image with a high-contrast golden glow.
+
+        When ``layer == "auto"`` and ``spotlight=True``, all non-highlighted segmentation items
+        dim to 22% opacity so the clicked object stands out clearly in dense scenes.
+        """
+        for it in self._highlight:
+            self.scene().removeItem(it)
+        self._highlight, self._highlight_layer = [], layer
+        self._spotlight_active = False
+        if shape is None and not extra_shapes:
+            self._apply_overlays()
+            return
+        targets = ([shape] if shape is not None else []) + list(extra_shapes or [])
+        self._spotlight_active = bool(spotlight and layer == "auto")
+        glow = QPen(QColor(250, 204, 21, 175), 9)
         glow.setCosmetic(True)
         glow.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        fill = QBrush(QColor(250, 204, 21, 60)) if kind in ("polygon", "ellipse") else QBrush(Qt.BrushStyle.NoBrush)
-        back = self.scene().addPath(path, glow, fill)
-        line = self.scene().addPath(path, _pen("#facc15", 2.5))
-        for it in (back, line):
-            it.setZValue(6)
-        self._highlight = [back, line]
-        if centre:
-            self.ensureVisible(path.boundingRect(), 40, 40)
+        first_rect: QRectF | None = None
+        for kind, geom in targets:
+            path = self._build_shape_path(kind, geom)
+            if first_rect is None:
+                first_rect = path.boundingRect()
+            fill = QBrush(QColor(250, 204, 21, 72)) if kind in ("polygon", "ellipse") else QBrush(Qt.BrushStyle.NoBrush)
+            back = self.scene().addPath(path, glow, fill)
+            line = self.scene().addPath(path, _pen("#facc15", 2.6))
+            for it in (back, line):
+                it.setZValue(6)
+            self._highlight += [back, line]
+        if badge and first_rect is not None:
+            font = QFont()
+            font.setPointSize(10)
+            font.setBold(True)
+            txt = QGraphicsSimpleTextItem(badge)
+            txt.setFont(font)
+            txt.setBrush(QBrush(QColor("#fef08a")))
+            txt.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            anchor = (first_rect.center().x(), first_rect.top())
+            txt.setPos(self._label_pos(txt, anchor, 4, -18))
+            bg = self.scene().addRect(
+                QRectF(txt.boundingRect()).adjusted(-4, -2, 4, 2),
+                _pen("#facc15", 1.0),
+                QBrush(QColor(15, 23, 42, 220)),
+            )
+            bg.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            bg.setPos(txt.pos())
+            bg.setZValue(6.5)
+            txt.setZValue(7)
+            self.scene().addItem(txt)
+            self._highlight += [bg, txt]
+        if centre and first_rect is not None:
+            self.ensureVisible(first_rect, 40, 40)
+        self._apply_overlays()
+
+    def show_hover_shape(self, shape: tuple[str, Any] | None, badge: str = "") -> None:
+        """Lightweight hover outline preview over a segmented object (does not change selection)."""
+        for it in self._hover_items:
+            self.scene().removeItem(it)
+        self._hover_items = []
+        if shape is None:
+            return
+        kind, geom = shape
+        path = self._build_shape_path(kind, geom)
+        ring = self.scene().addPath(path, _pen("#38bdf8", 2.2), QBrush(QColor(56, 189, 248, 36)))
+        ring.setZValue(5.5)
+        self._hover_items.append(ring)
+        if badge:
+            rect = path.boundingRect()
+            font = QFont()
+            font.setPointSize(9)
+            txt = QGraphicsSimpleTextItem(badge)
+            txt.setFont(font)
+            txt.setBrush(QBrush(QColor("#e0f2fe")))
+            txt.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            txt.setPos(self._label_pos(txt, (rect.center().x(), rect.top()), 4, -14))
+            bg = self.scene().addRect(
+                QRectF(txt.boundingRect()).adjusted(-3, -1, 3, 1),
+                QPen(Qt.PenStyle.NoPen),
+                QBrush(QColor(15, 23, 42, 200)),
+            )
+            bg.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            bg.setPos(txt.pos())
+            bg.setZValue(5.6)
+            txt.setZValue(5.7)
+            self.scene().addItem(txt)
+            self._hover_items += [bg, txt]
         self._apply_overlays()
 
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
@@ -535,7 +723,7 @@ class ImageView(QGraphicsView):
             for p in self.points:
                 self._preview.append(self.scene().addEllipse(QRectF(p.x() - 4, p.y() - 4, 8, 8), _pen("#f59e0b", 2)))
             return
-        if self.tool == "region" or self.tool.startswith("box"):
+        if self.tool in ("region", "train_roi") or self.tool.startswith("box"):
             a, b = pts[0], pts[-1]
             self._preview.append(self.scene().addRect(QRectF(a, b).normalized(), pen))
             return
@@ -598,6 +786,12 @@ class ImageView(QGraphicsView):
             self._drawn[item_id] = drawn
         self._apply_overlays()
 
+    @staticmethod
+    def _instance_color(index: int) -> QColor:
+        """Deterministic golden-angle high-contrast instance color so touching objects separate visually."""
+        hue = int((index * 137.508) % 360)
+        return QColor.fromHsl(hue, 220, 145)
+
     def show_analysis(self, shapes: list[tuple[str, Any, str, tuple[float, float], str]]) -> None:
         """Draw automatic measurements (outlines, edges, fits): a layer apart from the manual ones."""
         for it in self._auto:
@@ -608,9 +802,20 @@ class ImageView(QGraphicsView):
         self._auto_shapes = shapes
         if not self.show_auto:
             return
-        for kind, geom, colour, anchor, label in shapes:
-            pen = _pen(colour, 1.5)
-            pen.setCosmetic(True)
+        for idx, (kind, geom, colour, anchor, label) in enumerate(shapes):
+            if self.auto_style == "pseudocolor" and kind == "polygon":
+                qcol = self._instance_color(idx)
+                pen = QPen(qcol, 1.8)
+                pen.setCosmetic(True)
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), 82))
+            elif self.auto_style == "fill" and kind == "polygon":
+                qcol = QColor(colour)
+                pen = _pen(colour, 1.6)
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), 58))
+            else:
+                qcol = QColor(colour)
+                pen = _pen(colour, 1.5)
+                fill = QBrush(Qt.BrushStyle.NoBrush)
             if kind == "points":
                 for x, y in geom:
                     self._auto.append(self.scene().addEllipse(QRectF(x - 5, y - 5, 10, 10), pen))
@@ -620,11 +825,11 @@ class ImageView(QGraphicsView):
                     path.lineTo(x, y)
                 if kind == "polygon":
                     path.closeSubpath()
-                self._auto.append(self.scene().addPath(path, pen))
+                self._auto.append(self.scene().addPath(path, pen, fill if kind == "polygon" else QBrush(Qt.BrushStyle.NoBrush)))
             if label:
                 text = QGraphicsSimpleTextItem(label)
                 text.setFont(font)
-                text.setBrush(QBrush(QColor(colour)))
+                text.setBrush(QBrush(qcol))
                 text.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
                 text.setPos(self._label_pos(text, anchor, 3, 2))
                 back = self.scene().addRect(QRectF(text.boundingRect()).adjusted(-2, -1, 2, 1), QPen(Qt.PenStyle.NoPen), QBrush(QColor(0, 0, 0, 160)))
@@ -695,7 +900,19 @@ class ImageView(QGraphicsView):
     def _scene_pos(self, event: Any) -> QPointF:
         return self.mapToScene(event.position().toPoint())
 
+    def _near_split_divider(self, scene_x: float) -> bool:
+        if self.split is None or self._original is None:
+            return False
+        w = max(self._original.width(), 1)
+        div_x = self.split * w
+        tol = 10.0 / max(self.transform().m11(), 1e-6)
+        return abs(scene_x - div_x) <= tol
+
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if event.button() == Qt.MouseButton.LeftButton and self._near_split_divider(self._scene_pos(event).x()):
+            self._dragging_split = True
+            self.viewport().setCursor(Qt.CursorShape.SplitHCursor)
+            return
         if self.tool in PROMPT_TOOLS and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             p = self._scene_pos(event)
             mods = event.modifiers()
@@ -730,7 +947,9 @@ class ImageView(QGraphicsView):
             ids = [it.data(0) for it in self.items(event.position().toPoint()) if it.data(0) is not None]
             self.item_clicked.emit(int(ids[0]) if ids else -1)
             if not ids:
+                shift_multi = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                 self.point_clicked.emit(p.x(), p.y())
+                self.object_clicked.emit(p.x(), p.y(), shift_multi)
             return super().mousePressEvent(event)
         if self.tool in DRAW_TOOLS:
             self.points = [p]
@@ -740,6 +959,16 @@ class ImageView(QGraphicsView):
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         p = self._scene_pos(event)
+        if self._dragging_split and self._original is not None:
+            pos = min(max(p.x() / max(self._original.width(), 1), 0.0), 1.0)
+            self.set_split(pos)
+            self.split_moved.emit(pos)
+            return
+        if self.tool == "pan" and self.split is not None and not event.buttons():
+            if self._near_split_divider(p.x()):
+                self.viewport().setCursor(Qt.CursorShape.SplitHCursor)
+            else:
+                self.viewport().unsetCursor()
         self.hovered.emit(p.x(), p.y())
         if self.tool in BRUSH_TOOLS:
             self._show_brush_cursor(p)
@@ -761,6 +990,10 @@ class ImageView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self._dragging_split:
+            self._dragging_split = False
+            self.viewport().unsetCursor()
+            return
         if self._painting:
             self._painting = False
             if self.tool == "crop":
@@ -786,6 +1019,9 @@ class ImageView(QGraphicsView):
 
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         key = event.key()
+        if key == Qt.Key.Key_Backslash and not event.isAutoRepeat():
+            self.set_peek_original(True)
+            return
         if (self.tool in PROMPT_TOOLS and self.prompt_active) or (self.tool in BRUSH_TOOLS and self._brush_item is not None):
             what = {Qt.Key.Key_Return: "confirm", Qt.Key.Key_Enter: "confirm", Qt.Key.Key_Escape: "discard", Qt.Key.Key_Tab: "next",
                     Qt.Key.Key_Backspace: "undo"}.get(key)  # fmt: skip
@@ -796,29 +1032,63 @@ class ImageView(QGraphicsView):
             self.finish()
         elif key == Qt.Key.Key_Escape:
             self.cancel()
+            self.escape_pressed.emit()
         elif key == Qt.Key.Key_Backspace and self.points:
             self.points.pop()
             self._update_preview(None)
+        elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
+            self.set_peek_original(False)
+            return
+        super().keyReleaseEvent(event)
 
     def focusNextPrevChild(self, forward: bool) -> bool:  # noqa: N802 - Qt: Tab picks the next outline candidate
         if self.tool in PROMPT_TOOLS and self.prompt_active:
             return False
         return super().focusNextPrevChild(forward)
 
+    def _consume_wheel_steps(self, delta_y: int) -> int:
+        self._wheel_rest = getattr(self, "_wheel_rest", 0) + delta_y
+        steps = int(self._wheel_rest / 120)  # one notch = 120; touchpads send smaller steps
+        if steps:
+            self._wheel_rest -= steps * 120
+        return steps
+
     def wheelEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        """Zoom; while an outline waits to be confirmed, the wheel makes it larger or smaller
-        (Ctrl or Cmd + wheel still zooms)."""
+        """Zoom; Alt+Wheel (or wheel-threshold mode) adjusts active threshold; Shift+Wheel adjusts
+        overlay opacity; while an outline/brush is active, wheel sizes it (Ctrl/Cmd + wheel zooms)."""
+        mods = event.modifiers()
         zoom_mod = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
-        if ((self.tool in PROMPT_TOOLS and self.prompt_active) or self.tool in BRUSH_TOOLS) and not (event.modifiers() & zoom_mod):
-            self._wheel_rest = getattr(self, "_wheel_rest", 0) + event.angleDelta().y()
-            steps = int(self._wheel_rest / 120)  # one notch = 120; touchpads send smaller steps
+        alt_mod = bool(mods & Qt.KeyboardModifier.AltModifier)
+        shift_mod = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        delta_y = event.angleDelta().y()
+
+        if ((self.tool in PROMPT_TOOLS and self.prompt_active) or self.tool in BRUSH_TOOLS) and not (mods & zoom_mod) and not alt_mod:
+            steps = self._consume_wheel_steps(delta_y)
             if steps:
-                self._wheel_rest -= steps * 120
                 self.prompt_wheel.emit(steps)
             return
-        factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
+        if alt_mod and not (mods & zoom_mod):
+            steps = self._consume_wheel_steps(delta_y)
+            if steps:
+                self.threshold_wheel.emit(steps, shift_mod)
+            return
+        if shift_mod and not (mods & zoom_mod):
+            steps = self._consume_wheel_steps(delta_y)
+            if steps:
+                self.opacity_wheel.emit(steps)
+            return
+        if self.wheel_threshold_mode and not (mods & zoom_mod):
+            steps = self._consume_wheel_steps(delta_y)
+            if steps:
+                self.threshold_wheel.emit(steps, False)
+            return
+        factor = 1.2 if delta_y > 0 else 1 / 1.2
         self.scale(factor, factor)
 
     def visible_rect(self) -> tuple[float, float, float, float]:

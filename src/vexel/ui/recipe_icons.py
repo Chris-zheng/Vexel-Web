@@ -274,6 +274,22 @@ def _nested_cell(p: QPainter) -> None:
     p.drawEllipse(QPointF(28, 30), 11.5, 9.5)
 
 
+def _particles_rim(p: QPainter) -> None:
+    """Hollow particles: bright rims around dark centres, one outlined with its inner diameter."""
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(120))
+    rings = [(18, 20, 10), (42, 16, 8), (36, 40, 12), (14, 48, 7), (54, 52, 6)]
+    for cx, cy, r in rings:
+        p.setPen(_pen(_grey(235), 3.2))
+        p.setBrush(QBrush(_grey(70)))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.3))
+    p.drawEllipse(QPointF(36, 40), 14, 14)
+    p.setPen(_pen(CYAN, 1.2))
+    p.drawEllipse(QPointF(36, 40), 10, 10)
+    _arrow(p, (26.5, 40), (45.5, 40))
+
+
 def _other(p: QPainter) -> None:
     p.fillRect(QRectF(0, 0, 64, 64), _grey(90))
     _arrow(p, (12, 32), (52, 32))
@@ -282,7 +298,7 @@ def _other(p: QPainter) -> None:
 _PAINTERS: dict[str, Callable[[QPainter], None]] = {
     "lines": _lines, "holes": _holes, "particles": _particles, "pores": _pores, "fibres": _fibres, "traces": _traces,
     "layers": _layers, "profile": _profile, "nested": _nested, "tip": _tip,
-    "particles_edge": _particles_edge, "layers_curved": _layers_curved, "nested_cell": _nested_cell,
+    "particles_edge": _particles_edge, "particles_rim": _particles_rim, "layers_curved": _layers_curved, "nested_cell": _nested_cell,
 }  # fmt: skip
 
 

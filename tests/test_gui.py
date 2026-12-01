@@ -24,6 +24,9 @@ from vexel.engine import Recipe  # noqa: E402
 def app():
     QCoreApplication.setOrganizationName("VexelTests")  # keep test settings apart from the user's
     application = QApplication.instance() or QApplication([])
+    from vexel.ui.theme import apply
+
+    apply(application, dark=False)  # the real look: layout checks (panel width, controls) see the theme's padding
     yield application
     _flush_deletes()
 
@@ -1107,27 +1110,21 @@ def test_sem_window_plan_card_banner_and_panel(app, tmp_path, monkeypatch):
     C.save(C.manual(path, pixel_size=2e-9).confirm())
     w = SemWindow()
     w.show()
-    # opening plans at once: the card shows the trial's numbers and checks, the image its outlines
-    w.open_path(path, wait=True, plan=True)
-    card = w.plan_card
-    assert card.isVisibleTo(w) and w.tabs.currentIndex() == TAB_AUTO and not w.ms.analyses
-    assert "接触孔" in card.title.text() and "✓" in card.checks.text() and "nm" in card.numbers.text()
-    assert w.plan_preview is not None and len(w.view._auto) > 10 and card.accept_btn.isVisibleTo(w)
-    # "adjust": method, settings and region go to the panel, nothing to the record
-    card.adjust_btn.click()
-    assert not card.isVisibleTo(w) and w.recipe.currentData() == "holes" and w.auto_box.isVisibleTo(w) and not w.ms.analyses
-    assert len(w.view._auto) == 0
-    # "accept"
+    # opening recommends a method (offline recognition): its tile is tagged 推荐 and preselected; the
+    # language-model planning side is no longer in the window
+    w.open_path(path, wait=True)
+    w.recommend()
+    app.processEvents()
+    assert not w.seg_ai.isVisible() and not w.seg_ai_btn.isVisible() and not w.plan_card.isVisibleTo(w)
+    assert w.recommended == "holes" and w.recipe_tile["holes"].property("recommended") and w.recipe.currentData() == "holes"
+    assert "推荐" in w.recipe_tile["holes"].toolTip() and not w.recipe_tile["particles"].property("recommended")
+    # planning still works from code (the command line and scripts): accepting records the measurement
     w.auto_plan(wait=True)
-    card.accept_btn.click()
-    assert [a.recipe for a in w.ms.analyses] == ["holes"] and not card.isVisibleTo(w)
-    # "do it myself": nothing changes
-    w.auto_plan(wait=True)
-    card.self_btn.click()
-    assert len(w.ms.analyses) == 1 and not card.isVisibleTo(w)
-    # a record with measurements is not planned again on opening
-    w.open_path(path, wait=True, plan=True)
-    assert not card.isVisibleTo(w) and len(w.ms.analyses) == 1
+    w._decide_plan("accept")
+    assert [a.recipe for a in w.ms.analyses] == ["holes"]
+    # a record with measurements keeps its method
+    w.open_path(path, wait=True)
+    assert len(w.ms.analyses) == 1
     # the switch is remembered
     w.autoplan_on.setChecked(False)
     from vexel.ui.sem_window import _config
@@ -1278,10 +1275,11 @@ def test_language_setting(tmp_path, monkeypatch):
 
 
 def _visible_controls(w) -> int:
-    """Interactive controls a person sees: buttons (toolbar ones too), inputs, visible tabs."""
+    """Interactive controls a person sees: buttons (toolbar ones too), inputs, visible tabs. The ⓘ
+    buttons are not counted: they only show an explanation and change nothing."""
     from qtpy.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QSlider, QTabBar, QToolButton
 
-    n = sum(c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar))
+    n = sum(c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar)) and c.objectName() != "infoButton"
             for cls in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QSlider) for c in w.findChildren(cls))  # fmt: skip
     return n + sum(tb.isTabVisible(i) for tb in w.findChildren(QTabBar) if tb.isVisible() for i in range(tb.count()))
 
@@ -1335,6 +1333,8 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     w.recipe.setCurrentIndex(w.recipe.findData("particles"))
     w.run_analysis()
     app.processEvents()
+    assert w.fix_section.isVisible() and not w.example_btn.isVisible()  # the correction tools are folded away at first
+    w.fix_section.set_open(True)
     assert w.analyses and w.auto_list.isVisible() and w.example_btn.isVisible() and w.method_save_btn.isVisible()
     assert not w.batch_btn.isVisible()  # no saved method yet
     _dispose(w)
@@ -1486,6 +1486,7 @@ def test_sem_outline_tool_wheel_and_particle_corrections(app, tmp_path, monkeypa
     w.run_analysis("particles", None, feature="dark" if spec.dark else "bright")
     count = lambda: dict((k, v) for k, _, v, _ in w.analyses[0].summary)["particles"]  # noqa: E731
     n0 = count()
+    w.fix_section.set_open(True)  # folded by default
     assert w.fix_box.isVisibleTo(w)
     w.set_tool("fix_delete")
     assert w.fix_buttons["fix_delete"].isChecked()
@@ -1567,7 +1568,7 @@ def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch
     app.processEvents()
     assert w.seg_preset.isVisible() and not w.seg_ai.isVisible() and w.method_hint.isVisible()
     w.set_seg_mode("ai")
-    assert w.seg_ai.isVisible() and not w.model_run_btn.isEnabled() and w.run_model_particles() is None  # no particle model imported
+    assert not w.seg_ai.isVisible() and not w.model_run_btn.isEnabled() and w.run_model_particles() is None  # no particle model imported
     # report: from the report step, also with automatic measurements only
     w.ms.items.clear()
     w.recipe.setCurrentIndex(w.recipe.findData("particles"))
@@ -1813,4 +1814,273 @@ def test_sem_presets_show_and_record_their_preprocessing(app, tmp_path, monkeypa
     # 恢复默认设置 brings back the preset's steps and settings
     w.reset_params()
     assert w._prep_steps()[0].params.get("strength") == 0.75 and "已改" not in w.advanced_btn.text()
+    w.close()
+
+
+def test_sem_explanations_behind_info_buttons(app, tmp_path, monkeypatch):
+    """Explanations sit behind ⓘ buttons: hovering shows the card, a click pins it, Esc closes it;
+    视图 → 显示说明文字 shows every text in place instead. No long explanation paragraph is
+    visible in the panels by default (status lines stay)."""
+    from qtpy.QtCore import QEvent, Qt
+    from qtpy.QtGui import QKeyEvent
+    from qtpy.QtWidgets import QLabel
+
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui import info
+    from vexel.ui.info import InfoButton
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    info._INLINE.clear()
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recipe_tile["particles_edge"].click()
+    app.processEvents()
+
+    def visible_buttons() -> list[InfoButton]:
+        return [b for b in w.findChildren(InfoButton) if b.isVisible()]
+
+    def long_texts() -> list[str]:
+        page = w.tabs.currentWidget()
+        status = {w.preview_info, w.auto_summary, w.train_info, w.my_model_info}  # what is going on now, not explanations
+        return [lab.text() for lab in page.findChildren(QLabel) if lab.isVisible() and lab.objectName() == "muted" and len(lab.text()) > 60 and lab not in status]
+
+    btns = visible_buttons()
+    assert len(btns) >= 5 and all(b.info_text() for b in btns)
+    assert w.recipe_info.isVisible() and "亮边" in w.recipe_info.info_text()  # the method's description
+    assert not long_texts(), long_texts()
+    # hover shows, leaving hides; a click pins until Esc
+    b = w.recipe_info
+    b.show_card(pinned=False)
+    assert b.card_visible() and not b.is_pinned()
+    b.hide_card()
+    assert not b.card_visible()
+    b.click()
+    app.processEvents()
+    assert b.is_pinned()
+    b.hide_card()  # moving the mouse away does not close a pinned card
+    assert b.card_visible()
+    b._card.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+    assert not b.card_visible() and not b.is_pinned()
+    # parameters with a note have their own ⓘ
+    assert any("亮边屏障" in x.info_text() for x in btns)
+    # inline mode: the texts show in place, the buttons go; and back
+    w.inline_help_act.setChecked(True)
+    app.processEvents()
+    assert not w.recipe_info.isVisible() and w.recipe_info.inline_label.isVisible()
+    assert long_texts()
+    w.inline_help_act.setChecked(False)
+    app.processEvents()
+    assert w.recipe_info.isVisible() and not w.recipe_info.inline_label.isVisible()
+    w.close()
+
+
+def test_sem_live_preview_in_a_thread_finishes_without_aborting(app, tmp_path, monkeypatch):
+    """The live preview computed in its worker thread hands the result back to the window's
+    thread (a slot run in the worker would wait for itself and abort the program), and a newer
+    preview replaces an older one."""
+    import time
+
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recipe_tile["particles"].click()
+    w._live_timer.stop()
+    w._sync = False
+    for _ in range(2):  # the second request arrives while the first is computing
+        w.live_preview()
+    t0 = time.time()
+    while (w._preview_thread is not None or w.live_result is None) and time.time() - t0 < 30:
+        app.processEvents()
+        time.sleep(0.02)
+    assert w._preview_thread is None and w.live_result is not None and w._preview_shapes
+    w.close()
+
+
+def test_sem_panels_fold_away_and_3d_toggles_back(app, tmp_path, monkeypatch):
+    """三维 opens the 3D page and a second click goes back; 更改标定… closes again; the correction
+    tools and the training section fold away and keep their state."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_3D, TAB_AUTO, TAB_MEASURE, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("VEXEL_PREVIEW", "1")
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    app.processEvents()
+    b3d = w.step_buttons[TAB_3D]
+    b3d.click()
+    assert w.tabs.currentIndex() == TAB_3D and b3d.isChecked()
+    b3d.click()
+    assert w.tabs.currentIndex() == TAB_MEASURE and not b3d.isChecked()
+    # calibration editing opens and closes
+    w.cal.confirmed = True
+    w._set_buttons()
+    if w.cal_change_btn.isVisible():
+        w.cal_change_btn.click()
+        assert w._cal_edit and w.cal_change_btn.isVisible() and "收起" in w.cal_change_btn.text()
+        w.cal_change_btn.click()
+        assert not w._cal_edit
+    # a particle measurement: the correction tools sit in a section that folds away
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recipe_tile["particles"].click()
+    w.run_analysis()
+    app.processEvents()
+    assert w.fix_section.isVisible() and w.my_model_card.isVisible() and not w.train_section.isVisible()
+    was = w.fix_section.is_open()
+    w.fix_section.head.click()
+    assert w.fix_section.is_open() != was and w.fix_section.content.isVisible() == (not was)
+    w.fix_section.head.click()
+    assert w.fix_section.is_open() == was
+    w.delete_object(0)
+    app.processEvents()
+    assert "1 处修正" in w.fix_section.badge.text()
+    w.close()
+
+
+def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
+    """用颗粒训练模型: two training regions, pre-filled and marked complete, train a model on this
+    computer; part of each is held back and the new model is compared with the classical method
+    there; the model is imported and 用我的模型分割 uses it when it is at least as good. (Needs the
+    training extra; a tiny run.)"""
+    pytest.importorskip("torch")
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui import train_panel
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setitem(train_panel.QUALITY, "quick", (16, 1, 1))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.recipe_tile["particles"].click()
+    assert w.my_model_card.isVisible() and "还没有模型" in w.my_model_info.text() and not w.my_model_btn.isEnabled()
+    w.train_start_btn.click()
+    assert w.view.tool == "train_roi" and w.train_section.isVisible() and w.train_section.is_open()
+    r1 = w.add_training_roi([10, 10, 210, 140])
+    assert r1.purpose == "train" and w.view.tool == "fix_outline" and w.roi_list.count() == 1 and not w.train_btn.isEnabled()
+    w.roi_done_btn.setChecked(True)
+    assert r1.checked and "再框选" in w.train_info.text()
+    r2 = w.add_training_roi([200, 140, 390, 280])
+    w.check_roi()  # the completeness check runs (whatever it finds on this image)
+    w.roi_done_btn.setChecked(True)
+    assert r2.checked and w.train_btn.isEnabled() and "可以训练" in w.train_info.text()
+    res = w.train_model(license="test images", customer=False, quality="quick", wait=True)
+    assert res is not None and res["test"] is not None and {"model", "classical"} <= set(res["test"])
+    assert res["test"]["model"]["objects"] > 0 and w.train_result.isVisible() and "经典方法" in w.train_result.text()
+    hist = train_panel.history()
+    assert hist[-1]["ref"] == res["ref"] and hist[-1]["enabled"] == res["enabled"]
+    if res["enabled"]:  # a one-epoch model is rarely better; when it is, it becomes 我的模型
+        assert w._particle_model() == res["ref"] and w.my_model_btn.isEnabled()
+    else:
+        assert "未启用" in w.train_result.text() and w._particle_model() != res["ref"]
+    w.close()
+
+def test_theme_light_and_dark_contrast_and_icons(app):
+    """Both themes: Fusion style, palette and stylesheet from the tokens; body text and muted text
+    readable on their backgrounds (WCAG contrast); every toolbar icon draws."""
+    from vexel.ui import theme
+    from vexel.ui.icons import PAINTERS, icon
+
+    def lum(hex_: str) -> float:
+        rgb = [int(hex_[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        lin = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def ratio(a: str, b: str) -> float:
+        la, lb = sorted((lum(a), lum(b)), reverse=True)
+        return (la + 0.05) / (lb + 0.05)
+
+    for dark in (False, True):
+        c = theme.apply(app, dark=dark)
+        assert c["accent"] in app.styleSheet() and app.palette().highlight().color().name() == c["accent"]
+        for bg in (c["bg"], c["surface"]):
+            assert ratio(c["text"], bg) >= 7, (dark, bg)
+            assert ratio(c["muted"], bg) >= 4.5, (dark, bg)
+        assert ratio(c["on_accent"], c["accent"]) >= 3.5
+        for name in PAINTERS:
+            assert not icon(name).isNull()
+    theme.apply(app, dark=False)
+
+
+def test_sem_ai_result_leads_to_correcting_with_sam_and_brush(app, tmp_path, monkeypatch):
+    """采用并修正 records the plan and opens the correction tools with click-to-add ready; the
+    correction brushes add a painted particle and erase a painted part, each a recorded
+    correction (undoable, training data); training is offered next."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True, plan=False)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("ai")
+    assert w.plan_card.accept_btn.text() == "采用并修正" and w.plan_card.adjust_btn.text() == "改参数"
+    plan = w.auto_plan(wait=True)
+    if plan is None or plan.recipe != "particles":  # the synthetic image is planned as particles; if not, record particles directly
+        w.set_seg_mode("preset")
+        w.recipe_tile["particles"].click()
+        an = w.run_analysis()
+        w.start_correcting(an.spec.id)
+    else:
+        w._decide_plan("accept")
+    app.processEvents()
+    spec = w._shown_analysis()
+    assert spec is not None and spec.recipe == "particles"
+    assert w.fix_section.is_open() and w.view.tool == "fix_outline" and w.fix_buttons["fix_outline"].isChecked()
+    assert w.train_section.isVisible() and not w.train_btn.isEnabled()
+    # brush in: a painted disc in empty background becomes an added particle
+    w.set_tool("fix_brush")
+    w._brush_size = 6.0
+    for k, (x, y) in enumerate([(30, 30), (36, 30), (36, 36), (30, 36)]):
+        w.brush_paint(x, y, start=k == 0)
+    w._prompt_key("confirm")
+    assert spec.edits and spec.edits[-1]["kind"] == "add" and spec.edits[-1]["source"] == "brush"
+    # brush out: painting over part of a particle erases it there
+    w.set_tool("fix_brush_erase")
+    w.brush_paint(33, 33, start=True)
+    w._prompt_key("confirm")
+    assert spec.edits[-1]["kind"] == "erase"
+    assert "2 处修正" in w.fix_section.badge.text() and not w.train_btn.isEnabled()  # training needs complete regions
+    w.undo()
+    assert len(w._shown_analysis().edits) == 1
     w.close()

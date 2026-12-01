@@ -86,6 +86,7 @@ class SemPlan:
     skipped: list[str] = field(default_factory=list)
     memory: list[str] = field(default_factory=list)
     fingerprint: SemFingerprint | None = None
+    prep: list[dict[str, Any]] = field(default_factory=list)  # measurement-scoped prep steps: {"op", "params", "reason"}
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -119,7 +120,8 @@ class SemPlan:
             new = step(st["op"], **st.get("params", {}))
             index = next((i for i, s in enumerate(ms.processing.steps) if OPS.get(s.op) and OPS[s.op].role == "display"), len(ms.processing.steps))
             ms.processing.steps.insert(index, new)
-        spec = ms.add_analysis(self.recipe, self.region, **self.params)
+        prep_steps = [step(s["op"], **s.get("params", {})) for s in self.prep] if self.prep else None
+        spec = ms.add_analysis(self.recipe, self.region, prep=prep_steps, **self.params)
         spec.name = "自动规划"
         return spec
 
@@ -288,8 +290,9 @@ def _run(plan: SemPlan, params: dict[str, Any], steps: list[dict[str, Any]], ima
     have = {s.op for s in base_steps if s.enabled}
     chain = list(base_steps) + [step(s["op"], **s.get("params", {})) for s in steps if s["op"] not in have]
     res = Processor(image, crop_rows).run(Processing(steps=chain))
-    spec = AnalysisSpec(id=0, recipe=plan.recipe, region=plan.region, params=params)  # type: ignore[arg-type]
-    return run(spec, res.analysis, scale, res.mask, crop_rows), [s.op for s in chain]
+    prep_steps = [step(s["op"], **s.get("params", {})) for s in plan.prep]
+    spec = AnalysisSpec(id=0, recipe=plan.recipe, region=plan.region, params=params, prep=prep_steps)  # type: ignore[arg-type]
+    return run(spec, res.analysis, scale, res.mask, crop_rows), [s.op for s in chain] + [s.op for s in prep_steps]
 
 
 def trial(plan: SemPlan, image: np.ndarray, scale: Any, crop_rows: int | None = None, base_steps: list[Any] | None = None,
