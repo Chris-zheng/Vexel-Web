@@ -412,12 +412,16 @@ def assess_low_contrast(a: np.ndarray, mask: np.ndarray | None = None) -> dict[s
     samp = sel[::step].astype(np.float64)
     amax, amin = float(samp.max()), float(samp.min())
     # Map dynamic range metrics onto a 0..255 reference scale for 0..1 floats and 16-bit images
+    # the detector's range from the values: 0-1 floats, 8-bit, 12-bit or 16-bit counts (a 12-bit
+    # image is not 16-bit just because it is brighter than 255)
     if amax <= 1.05 and amin >= -0.05:
         scale_factor = 255.0
-    elif amax > 256.0:
-        scale_factor = 255.0 / 65535.0
-    else:
+    elif amax <= 256.0:
         scale_factor = 1.0
+    elif amax <= 4096.0:
+        scale_factor = 255.0 / 4095.0
+    else:
+        scale_factor = 255.0 / 65535.0
     s255 = samp * scale_factor
     p05, p50, p95 = (float(v) for v in np.percentile(s255, (5, 50, 95)))
     dr = max(0.0, p95 - p05)
@@ -465,10 +469,20 @@ def multiscale_fusion(
     if arr.size == 0 or arr.ndim != 2:
         return arr.copy()
 
-    stats = assess_low_contrast(arr, mask=mask)
-    sf = float(stats["scale_factor"])
+    # work on the region's own grey range (0.5-99.5 percentiles -> 0-255): inside a chain the values
+    # are no longer the detector's (background levelling leaves negatives and values past 255), so
+    # guessing a bit depth from them would put the image on the wrong scale
+    vals = arr[~mask] if mask is not None and mask.any() and (~mask).sum() > 16 else arr
+    p_lo, p_hi = (float(v) for v in np.percentile(vals[:: max(1, vals.shape[0] // 512)] if vals.ndim == 2 else vals[:: max(1, vals.size // 262144)], (0.5, 99.5)))
+    span = max(p_hi - p_lo, 1e-12)
+    norm = (arr - p_lo) / span * 255.0
+    stats = assess_low_contrast(np.clip(norm, 0, 255), mask=mask)
+    # how much to enhance: from the contrast to noise (scale-free), not from the grey range used
+    cnr = float(stats["contrast_to_noise"])
+    stats["adaptive_gain"] = round(0.32 + 0.68 * float(np.clip((40.0 - cnr) / 32.0, 0.0, 1.0)), 3)
+    sf = 1.0
     # Work on a 0..255 scale for identical numerical behaviour across 8-bit, 16-bit and float images
-    raw255 = arr.astype(np.float32) * sf
+    raw255 = norm.astype(np.float32)
     bscale = int(round(max(6.0, min(48.0, float(base_scale)))))
     dw = float(np.clip(detail_weight, 0.0, 1.0))
     ns = float(np.clip(noise_suppression, 0.1, 1.0))
@@ -529,8 +543,8 @@ def multiscale_fusion(
     enhanced = 127.5 + combined * spread
     peak_act = np.maximum(np.maximum(act1, act2), act3)
     px_blend = eff_blend * (0.55 + 0.45 * peak_act)
-    blended255 = np.clip(raw255 * (1.0 - px_blend) + enhanced * px_blend, 0.0, 255.0)
-    out = (blended255 / sf).astype(IMAGE_DTYPE)
+    blended255 = raw255 * (1.0 - px_blend) + enhanced * px_blend  # tails past the percentiles kept, not clipped
+    out = (blended255 / 255.0 * span + p_lo).astype(IMAGE_DTYPE)
     if mask is not None and mask.any():
         out = np.where(mask, arr, out)
     return out

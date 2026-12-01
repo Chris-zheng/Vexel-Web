@@ -147,10 +147,11 @@ def resolved_shortcuts(prefs: dict[str, Any]) -> dict[str, str]:
 
 
 def detect_shortcut_conflicts(mapping: dict[str, str]) -> dict[str, list[str]]:
-    """Return {normalized_key: [action_id, ...]} for any non-empty key bound more than once."""
+    """Return {normalized_key: [action_id, ...]} for any non-empty key bound more than once. Keys are
+    compared and returned in lower case: "H" and "h" are the same key."""
     by_key: dict[str, list[str]] = {}
     for action_id, key in mapping.items():
-        norm = QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText).strip() if key else ""
+        norm = QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText).strip().lower() if key else ""
         if not norm:
             continue
         by_key.setdefault(norm, []).append(action_id)

@@ -261,7 +261,8 @@ def _files(raw: dict[str, Any], card: ModelCard) -> list[str]:
     """Every file of an exported model: card, weights (one, or encoder + decoder), acceptance, licence."""
     names = [CARD, card.file or WEIGHTS] + [f["file"] for f in (card.output.get("files") or {}).values()]
     names.append((raw.get("acceptance") or {}).get("file", ACCEPTANCE))
-    return list(dict.fromkeys(names)) + ["LICENSE"]
+    # LICENSE, and the training checkpoint when there is one (so the model can be trained further here)
+    return list(dict.fromkeys(names)) + ["LICENSE", "best.pt"]
 
 
 def _check_prompt(folder: Path, raw: dict[str, Any], card: ModelCard) -> Check:

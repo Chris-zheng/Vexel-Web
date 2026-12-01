@@ -427,18 +427,6 @@ def make_plan(image: np.ndarray, *, cal: Any = None, goal: str = "", scale: Any 
                        reasons=[f"图像太小（{micro.shape[1]}×{micro.shape[0]} 像素）：无法识别，请手动选择测量方法"])  # fmt: skip
     fp = probe(micro, raw=micro, cal=cal)
     plan = draft(fp, goal, memory)
-    if plan.recipe and plan.recipe != "lines":
-        from vexel.packs.sem.process import assess_low_contrast
-
-        lc = assess_low_contrast(micro)
-        if lc["is_low_contrast"] and not any(s.get("op") == "multiscale_fusion" for s in plan.prep):
-            strength = 0.88 if lc["dynamic_range"] < 60.0 else 0.8
-            plan.prep.append({
-                "op": "multiscale_fusion",
-                "params": {"fusion_strength": strength, "auto_adapt": True},
-                "reason": f"检测到低对比度样本（动态范围 {lc['dynamic_range']:.0f}），自动启用多尺度特征融合增强",
-            })
-            plan.reasons.append(f"预处理：多尺度特征融合增强（动态范围 {lc['dynamic_range']:.0f}，自动拉升低对比度边界）")
     if models:
         from vexel.agent import models as M
 

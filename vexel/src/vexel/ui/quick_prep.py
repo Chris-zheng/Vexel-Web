@@ -1,7 +1,7 @@
 """Unified quick preprocessing controls and segmentation summary bar.
 
-- ``QuickPrepStrip``: one-click toggle grid for the four everyday SEM preprocessing steps
-  (destripe, background/flattening, denoise/smooth, multiscale_fusion) plus split comparison.
+- ``QuickPrepStrip``: one-click toggles for the three everyday whole-image corrections
+  (destripe, background/flattening, denoise/smooth) plus split comparison.
 - ``PreprocessSummaryBar``: compact one-line summary shown at the top of Segmentation so users
   always see active calibration and preprocessing without duplicating the full prep form.
 """
@@ -19,8 +19,7 @@ QUICK_PREP_OPS: tuple[tuple[str, str, str], ...] = (
     ("destripe", "去条纹", "抑制扫描线水平条纹与帘幕伪影"),
     ("background", "均一化/去背景", "扣除低频光照与背景漂移"),
     ("denoise", "平滑降噪", "抑制散粒噪声并保留主要结构边界"),
-    ("multiscale_fusion", "多尺度融合增强", "多尺度自适应局部对比度融合，显著改善低对比度目标分割"),
-)
+)  # whole-image steps only: segmentation-only steps (局部对比度归一化, 多尺度融合) belong to a method's own preprocessing
 
 
 class QuickPrepStrip(QFrame):
@@ -60,7 +59,7 @@ class QuickPrepStrip(QFrame):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(tr(tip))
             btn.toggled.connect(lambda on, name=op: self.toggled_op.emit(name, on))
-            grid.addWidget(btn, i // 2, i % 2)
+            grid.addWidget(btn, 0, i)
             self.buttons[op] = btn
         lay.addLayout(grid)
 
@@ -96,7 +95,7 @@ class PreprocessSummaryBar(QFrame):
         self.text.setWordWrap(True)
         self.edit_btn = QPushButton(tr("调整预处理"))
         self.edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_btn.setToolTip(tr("跳转到“② 预处理”修改校准、信息栏或图像增强（2）"))
+        self.edit_btn.setToolTip(tr("跳转到“② 预处理”修改标定、信息栏或图像增强（2）"))
         self.edit_btn.clicked.connect(self.edit_requested.emit)
         lay.addWidget(self.text, 1)
         lay.addWidget(self.edit_btn)

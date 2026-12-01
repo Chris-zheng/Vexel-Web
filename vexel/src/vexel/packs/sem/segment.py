@@ -17,6 +17,10 @@ barrier grows each seed to the strongest edge around it. Finally neighbouring pi
 shared border is weak - two halves of one shaded crystal face - are merged (region
 adjacency, weakest borders first).
 
+**Ring-shaped particles** (``rim_labels``): a bright rim around a dark centre or the reverse
+(hollow spheres, capsids, vesicles): the rim as a ridge, gaps closed, each enclosed centre
+grown out to the rim's outer edge.
+
 **Membrane rings** (``ring_parents``): large cells outlined by a dark membrane. Circles whose
 rim is darker than both sides (a valley) over most of their length are searched on a reduced
 image; each is then snapped to the membrane by dynamic programming in polar coordinates (the
@@ -160,7 +164,7 @@ def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float =
     return merge_weak(lab, b, sm, cutoff=float(np.clip(0.42 - 0.22 * split + 0.2 * (merge - 0.5), 0.12, 0.6)))
 
 
-def merge_weak(lab: np.ndarray, b: np.ndarray, sm: np.ndarray, *, cutoff: float, grey_step: float = 26.0) -> np.ndarray:
+def merge_weak(lab: np.ndarray, b: np.ndarray, sm: np.ndarray, *, cutoff: float, grey_step: float = 26.0, strong_level: float = 0.44) -> np.ndarray:
     """Join neighbouring labels whose shared border is weak (mean barrier below ``cutoff``,
     under 30 % of it strong) and whose mean greys (0-255) differ by at most ``grey_step``;
     weakest borders first."""
@@ -180,7 +184,7 @@ def merge_weak(lab: np.ndarray, b: np.ndarray, sm: np.ndarray, *, cutoff: float,
         return lab
     uk, inv, cnt = np.unique(keys, return_inverse=True, return_counts=True)
     mean_b = np.bincount(inv, vals) / cnt
-    strong = np.bincount(inv, (vals >= 0.44).astype(float)) / cnt
+    strong = np.bincount(inv, (vals >= strong_level).astype(float)) / cnt
     idx = np.arange(n + 1)
     area = np.bincount(lab.ravel(), minlength=n + 1).astype(float)
     gsum = np.asarray(ndi.sum(sm, lab, idx), float)
@@ -336,4 +340,160 @@ def ring_parents(a: np.ndarray, *, min_radius: float = 0.14, max_radius: float =
     return out
 
 
-__all__ = ["barrier_map", "edge_labels", "merge_weak", "ring_parents", "to_grey255"]
+def rim_labels(a: np.ndarray, *, polarity: str = "bright_rim", rim_width: float = 3.0, gap: float = 2.0, min_diameter: float = 8.0,
+               sensitivity: float = 0.5, merge: float = 0.0, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Particles seen as a ring: a bright rim around a darker centre (``bright_rim``: hollow
+    spheres, capsids, vesicles in negative stain) or a dark rim around a brighter centre
+    (``dark_rim``). Returns (labels, centres): each particle is its rim plus what it encloses,
+    ``centres`` the enclosed part (for inner diameters and wall thickness).
+
+    1. The rim as a ridge (bright line) - the Hessian's strongest negative curvature at a
+       scale of half the rim width - thresholded with hysteresis (``sensitivity`` 0-1: higher
+       keeps fainter rim);
+    2. gaps in the rim up to ``gap`` pixels closed, then each enclosed region is a centre
+       (at least a third of ``min_diameter`` across, not touching the region's edge);
+    3. centres split by a wall much weaker than a real rim (texture inside a large particle)
+       are joined (``merge`` 0-1, off by default: it also joins touching rings);
+    4. every centre grows outward over the filled ring to the middle of any wall it shares
+       with a neighbour (watershed on the distance from the centres), at most about one rim
+       width past the centre, and its outline is smoothed.
+
+    A ring with a wider gap than ``gap`` encloses nothing and is not found."""
+    from scipy import ndimage as ndi
+    from skimage.filters import apply_hysteresis_threshold
+    from skimage.morphology import disk
+    from skimage.segmentation import watershed
+
+    g = to_grey255(a, "bright" if polarity == "bright_rim" else "dark")
+    s = max(0.8, rim_width / 2.0)
+    g32 = g.astype(np.float32)
+    hrr = ndi.gaussian_filter(g32, s, order=(2, 0))
+    hcc = ndi.gaussian_filter(g32, s, order=(0, 2))
+    hrc = ndi.gaussian_filter(g32, s, order=(1, 1))
+    tr_, dif = (hrr + hcc) / 2, np.hypot((hrr - hcc) / 2, hrc)
+    ridge = np.maximum(0.0, -(tr_ - dif)) * s * s  # bright line across: the smaller eigenvalue strongly negative
+    del hrr, hcc, hrc, tr_, dif
+    valid = ~mask if mask is not None else np.ones(g.shape, bool)
+    vals = ridge[valid]
+    # thresholds from what the ridge filter gives on pure noise of this image's strength (its pixel
+    # noise, from neighbouring-pixel differences): the same meaning on sparse and crowded images
+    dn = np.diff(g, axis=1)
+    sigma = 1.4826 * float(np.median(np.abs(dn - np.median(dn)))) / math.sqrt(2)
+    nz = np.random.default_rng(0).normal(0.0, max(sigma, 1e-6), (256, 256)).astype(np.float32)
+    nrr = ndi.gaussian_filter(nz, s, order=(2, 0))
+    ncc = ndi.gaussian_filter(nz, s, order=(0, 2))
+    nrc = ndi.gaussian_filter(nz, s, order=(1, 1))
+    nridge = np.maximum(0.0, -((nrr + ncc) / 2 - np.hypot((nrr - ncc) / 2, nrc))) * s * s
+    sens = float(np.clip(sensitivity, 0, 1))
+    hi = float(np.percentile(nridge, 99.97 - 0.6 * sens)) * (1.6 - 0.6 * sens)
+    lo = float(np.percentile(nridge, 99.0))
+    rim = apply_hysteresis_threshold(ridge, lo, hi) & valid
+    if gap >= 1:
+        rim = ndi.binary_closing(rim, structure=disk(int(round(gap))), border_value=0)
+    filled = ndi.binary_fill_holes(rim)
+    centres = filled & ~rim
+    cl, n = ndi.label(centres)
+    h, w = g.shape
+    d = np.diff(g, axis=1)
+    noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2)
+    margin = (1.6 - 1.2 * float(np.clip(sensitivity, 0, 1))) * noise
+    if n:
+        sizes = np.bincount(cl.ravel(), minlength=n + 1)
+        min_c = math.pi * (max(min_diameter / 3.0, 1.5) / 2) ** 2
+        objs = ndi.find_objects(cl)
+        keep = np.zeros(n + 1, bool)
+        for k, sl in enumerate(objs, start=1):
+            if sl is None or sizes[k] < min_c:
+                continue
+            if sl[0].start == 0 or sl[1].start == 0 or sl[0].stop == h or sl[1].stop == w:
+                continue  # open to the region's edge: not enclosed
+            keep[k] = True
+        # a real ring is brighter than both what it encloses and what lies around it, by more than the
+        # noise; loops traced through noise are not (``sensitivity`` lowers the margin)
+        cand = np.where(keep[cl], cl, 0)
+        if cand.any():
+            from skimage.segmentation import expand_labels
+
+            band = expand_labels(cand, distance=rim_width)
+            outer = expand_labels(cand, distance=2 * rim_width + 2)
+            ring_zone = np.where(band != cand, band, 0)
+            out_zone = np.where((outer != band) & ~filled, outer, 0)
+            idx = np.arange(n + 1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                c_mean = np.asarray(ndi.mean(g, cand, idx))
+                r_mean = np.asarray(ndi.mean(g, ring_zone, idx))
+                o_mean = np.asarray(ndi.mean(g, np.where(out_zone > 0, out_zone, 0), idx))
+            ok = np.nan_to_num(r_mean - c_mean, nan=-1) > margin
+            # what a real rim encloses is compact; a loop traced through noise is ragged
+            from skimage.measure import regionprops
+
+            solid = np.zeros(n + 1)
+            for rp in regionprops(cand):
+                solid[rp.label] = rp.solidity
+            ok &= solid >= 0.75
+            has_out = np.asarray(ndi.sum(np.ones_like(g), out_zone, idx)) > 0
+            # not darker than its surroundings (packed rings are surrounded by other bright rims)
+            ok &= ~has_out | (np.nan_to_num(r_mean - o_mean, nan=1) > -0.5 * noise)
+            keep &= ok
+        centres = keep[cl]
+    markers, n = ndi.label(centres)
+    if not n:
+        return np.zeros(g.shape, np.int32), centres
+    # the wall reaches about one rim width past the centre (plus the closed gap): no further, so
+    # spurs of the ridge and neighbouring rims are not taken in; the outline is then smoothed
+    dist = ndi.distance_transform_edt(~centres)
+    if merge > 0 and n > 1:
+        # texture inside a large particle forms faint inner "rims" that cut its centre in pieces:
+        # pieces whose shared wall is much weaker than a real rim are one centre
+        pieces = watershed(dist, markers, mask=filled)
+        # wall strength relative to a typical rim of this image (its median along the rims): 1
+        typical = max(float(np.median(ridge[rim])), 1e-9) if rim.any() else max(hi, 1e-9)
+        strength = (ridge / typical).astype(np.float32)
+        joined = merge_weak(pieces, strength, g, cutoff=0.5 + 0.4 * float(merge), grey_step=60.0, strong_level=1.0)
+        markers = np.where(centres, joined, 0).astype(np.int32)
+    reach = 1.3 * rim_width + 1.0
+    region = (filled | ndi.binary_dilation(centres, iterations=int(math.ceil(reach)))) & (dist <= reach)
+    lab = watershed(dist, markers, mask=region)
+    # each particle's two edges at half contrast: the centre ends halfway between rim and centre; the
+    # outside starts halfway between rim and surroundings where those are clearly darker (packed among
+    # other bright rims, the wall's reach alone); outlines smoothed
+    gs = ndi.gaussian_filter(g, 1.0)
+    sm = np.zeros_like(lab)
+    inner = np.zeros(g.shape, bool)
+    pad = int(math.ceil(rim_width + 3))
+    for k, sl in enumerate(ndi.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        r0, c0 = max(sl[0].start - pad, 0), max(sl[1].start - pad, 0)
+        r1, c1 = min(sl[0].stop + pad, h), min(sl[1].stop + pad, w)
+        mine = lab[r0:r1, c0:c1] == k
+        cen = mine & centres[r0:r1, c0:c1]
+        if not cen.any():
+            continue
+        loc = gs[r0:r1, c0:c1]
+        wall = mine & ~cen
+        out = ndi.binary_dilation(mine, iterations=max(2, int(round(rim_width)))) & ~filled[r0:r1, c0:c1] & (lab[r0:r1, c0:c1] == 0)
+        c_m = float(loc[cen].mean())
+        r_m = float(loc[wall].mean()) if wall.any() else c_m
+        new_cen = mine & (loc < (r_m + c_m) / 2)
+        lc, _ = ndi.label(new_cen)
+        ids = np.unique(lc[cen & (lc > 0)])
+        new_cen = ndi.binary_fill_holes(np.isin(lc, ids[ids > 0])) if len(ids) else cen
+        one = mine
+        if out.sum() >= 8:
+            o_m = float(loc[out].mean())
+            if r_m - o_m > margin:
+                one = mine & ((loc >= (r_m + o_m) / 2) | new_cen)
+        one = ndi.binary_opening(one, structure=disk(max(1, int(round(rim_width / 3)))))
+        one = ndi.binary_fill_holes(one | new_cen)
+        lo_, _ = ndi.label(one)
+        keep_ids = np.unique(lo_[new_cen & (lo_ > 0)])
+        one = np.isin(lo_, keep_ids[keep_ids > 0]) & mine if len(keep_ids) else mine
+        tgt = sm[r0:r1, c0:c1]
+        tgt[one] = k
+        inner[r0:r1, c0:c1] |= new_cen & one
+    centres = inner
+    return sm.astype(np.int32), centres
+
+
+__all__ = ["barrier_map", "edge_labels", "merge_weak", "rim_labels", "ring_parents", "to_grey255"]

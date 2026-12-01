@@ -45,12 +45,12 @@ from vexel.i18n import tr
 from qtpy.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                             QMenu, QToolButton)
 
-AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
+AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "train_roi": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
                "fix_delete": 1, "fix_split": 2}  # fmt: skip
 FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
 PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
-BRUSH_TOOLS = ("brush",)  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter measures
+BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
 # the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
 LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("saturation", "过曝"), ("calibration", "标定线（信息栏、比例尺）"),
           ("marks", "区域与示例")]  # fmt: skip
@@ -68,6 +68,8 @@ TOOL_HINTS = {
     "outline": tr("点击颗粒自动勾出轮廓；滚轮放大或缩小轮廓（Ctrl+滚轮缩放图像），Shift+点击或右键点“不是这里”，Ctrl+点击补充一点，Tab 换一个候选，回车确认，Esc 放弃"),
     "fix_outline": tr("点击漏掉的颗粒自动勾出轮廓；滚轮放大或缩小轮廓，Shift+点击或右键点“不是这里”，Tab 换一个候选，回车确认添加"),
     "fix_delete": tr("点击要删除的颗粒（灰尘、误检）"),
+    "fix_brush": tr("按住鼠标涂满漏掉的颗粒（Alt 或右键擦掉涂错的）；滚轮调笔刷大小，回车添加，Esc 放弃"),
+    "fix_brush_erase": tr("按住鼠标涂在多出来的部分上（误检、粘连的边）；滚轮调笔刷大小，回车擦除，Esc 放弃"),
     "fix_merge": tr("依次点击应当是同一个颗粒的几部分，回车合并"),
     "fix_split": tr("在粘在一起的颗粒之间画一条线：点击线的两端"),
     "fix_draw": tr("按住鼠标沿颗粒轮廓画一圈，松开添加"),
@@ -77,6 +79,7 @@ TOOL_HINTS = {
     "point": tr("点击每个要计数的目标；回车结束这一组"),
     "calibrate": tr("依次点击比例尺的两端"),
     "region": tr("点击自动测量区域的两个对角"),
+    "train_roi": tr("点击训练区域的两个对角（约 10–30 个颗粒）"),
     "example": tr("左键点应该测到的对象（这个），右键或 Shift+左键点不该测到的（不是这个）；然后点“按例子调整”"),
     "hprofile": tr("点击高度剖面线的起点和终点"),
     "box_lower": tr("框选台阶的下平面：点击两个对角"),
@@ -720,7 +723,7 @@ class ImageView(QGraphicsView):
             for p in self.points:
                 self._preview.append(self.scene().addEllipse(QRectF(p.x() - 4, p.y() - 4, 8, 8), _pen("#f59e0b", 2)))
             return
-        if self.tool == "region" or self.tool.startswith("box"):
+        if self.tool in ("region", "train_roi") or self.tool.startswith("box"):
             a, b = pts[0], pts[-1]
             self._preview.append(self.scene().addRect(QRectF(a, b).normalized(), pen))
             return

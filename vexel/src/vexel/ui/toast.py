@@ -35,6 +35,7 @@ class ToastBanner(QFrame):
         self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.action_btn.clicked.connect(self._run_action)
         self.action_btn.hide()
+        self.undo_btn = self.action_btn  # the action is almost always 撤销
         lay.addWidget(self.label)
         lay.addWidget(self.action_btn)
         self._callback: Callable[[], Any] | None = None

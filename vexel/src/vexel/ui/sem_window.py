@@ -57,10 +57,11 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
-from vexel.ui.sem_canvas import TOOL_HINTS, ImageView, ProfilePlot
+from vexel.ui.info import InfoButton, with_info
+from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView, ProfilePlot
 
-FIX_TOOLS = [("fix_outline", "点选添加"), ("fix_draw", "画轮廓添加"), ("fix_delete", "删除"), ("fix_merge", "合并"), ("fix_split", "切开"),
-             ("fix_erase", "擦除")]  # fmt: skip
+FIX_TOOLS = [("fix_outline", "点选添加（SAM）"), ("fix_brush", "画笔添加"), ("fix_draw", "画轮廓添加"), ("fix_delete", "删除"),
+             ("fix_merge", "合并"), ("fix_split", "切开"), ("fix_brush_erase", "画笔擦除"), ("fix_erase", "圈出擦除")]  # fmt: skip
 SAM_STEP, WAND_STEP = 0.5, 0.05  # one wheel notch: SAM logit threshold, magic-wand tolerance
 from vexel.ui.widgets import heading, muted
 
@@ -230,20 +231,20 @@ def plan_preview(plan: Any, ms: Any, image: Any) -> Any:
 class _PreviewJob(QObject):
     """Computes the live preview of the panel's method away from the window."""
 
-    done = Signal(object)
+    done = Signal(object, int)  # result (or the exception), the preview's revision
 
-    def __init__(self, ms: Any, image: Any) -> None:
+    def __init__(self, ms: Any, image: Any, rev: int = 0) -> None:
         super().__init__()
-        self.ms, self.image = ms, image
+        self.ms, self.image, self.rev = ms, image, rev
 
     def run(self) -> None:
         from vexel.packs.sem import measure_io
 
         try:
             res = measure_io.analyses_of(self.ms, self.image)
-            self.done.emit(res[-1] if res else None)
+            self.done.emit(res[-1] if res else None, self.rev)
         except Exception as e:  # noqa: BLE001 - shown in the panel, never lost
-            self.done.emit(e)
+            self.done.emit(e, self.rev)
 
 
 class _PlanJob(QObject):
@@ -448,8 +449,7 @@ class SemWindow(QMainWindow):
         self.start_panel = QFrame()
         spv = QVBoxLayout(self.start_panel)
         spv.setContentsMargins(16, 24, 16, 16)
-        spv.addWidget(heading(tr("开始")))
-        spv.addWidget(muted(tr("打开一张 SEM 图片：标定会自动完成（仪器元数据或信息栏的比例尺），然后自动规划测量。")))
+        spv.addWidget(with_info(heading(tr("开始")), "打开一张 SEM 图片：标定会自动完成（仪器元数据或信息栏的比例尺），然后自动规划测量。")[0])
         self.start_btn = QPushButton(tr("打开 SEM 图片…"))
         self.start_btn.setObjectName("primary")
         self.start_btn.clicked.connect(self._choose)
@@ -496,6 +496,13 @@ class SemWindow(QMainWindow):
         self.autoplan_act.setChecked(self.autoplan_on.isChecked())
         self.autoplan_act.toggled.connect(self.autoplan_on.setChecked)
         self.autoplan_on.toggled.connect(self.autoplan_act.setChecked)
+        from vexel.ui import info
+
+        self.inline_help_act = self.view_menu.addAction(tr("显示说明文字"))
+        self.inline_help_act.setCheckable(True)
+        self.inline_help_act.setChecked(info.inline())
+        self.inline_help_act.setToolTip(tr("把每个 ⓘ 的说明直接显示在界面里（学习时用）；关掉后只在鼠标移到 ⓘ 上时显示"))
+        self.inline_help_act.toggled.connect(lambda on: info.set_inline(on))
         self._update_tabs()
         for box in self.tabs.findChildren(QComboBox):  # long choices must not widen the panel
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -515,16 +522,22 @@ class SemWindow(QMainWindow):
         export - and menus for everything used now and then (0.8: simple first screen)."""
         from qtpy.QtWidgets import QToolButton
 
+        from qtpy.QtCore import QSize
+
+        from vexel.ui.icons import icon
+
         bar = QToolBar(tr("测量工具"))
         bar.setMovable(False)
+        bar.setIconSize(QSize(18, 18))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.addToolBar(bar)
-        self.open_act = bar.addAction(tr("打开…"), self._choose)
+        self.open_act = bar.addAction(icon("open"), tr("打开…"), self._choose)
         self.open_act.setShortcut(QKeySequence.StandardKey.Open)
         bar.addSeparator()
         self.tool_actions: dict[str, QAction] = {}
         group = QActionGroup(self)
         for tool, label, key in TOOLS:
-            act = QAction(label, self)
+            act = QAction(icon(tool), label, self)
             act.setCheckable(True)
             act.setShortcut(QKeySequence(key))
             act.setToolTip(tr(f"{label}（{key}）：{TOOL_HINTS[tool]}"))
@@ -540,6 +553,8 @@ class SemWindow(QMainWindow):
                 self.addAction(self.tool_actions[tool])  # shortcuts work while the menu is closed
         self.more_btn = QToolButton()
         self.more_btn.setText(tr("更多工具"))
+        self.more_btn.setIcon(icon("more"))
+        self.more_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.more_btn.setMenu(self.more_menu)
         self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more_btn.setToolTip(tr("面积、折线、自由画、魔棒、角度、圆、椭圆、线剖面"))
@@ -547,11 +562,11 @@ class SemWindow(QMainWindow):
         group.triggered.connect(self._tool_chosen)
         self.tool_actions["pan"].setChecked(True)
         bar.addSeparator()
-        self.undo_act = bar.addAction(tr("撤销"), self.undo)
+        self.undo_act = bar.addAction(icon("undo"), tr("撤销"), self.undo)
         self.undo_act.setShortcut(QKeySequence.StandardKey.Undo)
-        self.clear_all_act = bar.addAction(tr("清空结果"), self.clear_all_results)
+        self.clear_all_act = bar.addAction(icon("clear"), tr("清空结果"), self.clear_all_results)
         self.clear_all_act.setToolTip(tr("一键清除本图全部测量、分割结果与标注叠加层（可撤销）（Ctrl+Shift+Delete）"))
-        self.live_toolbar_act = bar.addAction(tr("⚡ 实时"))
+        self.live_toolbar_act = bar.addAction(icon("live"), tr("实时"))
         self.live_toolbar_act.setCheckable(True)
         self.live_toolbar_act.setChecked(bool(_config().get("sem_live_preview", True)))
         self.live_toolbar_act.setToolTip(tr("修改参数时实时更新图片预览结果"))
@@ -685,7 +700,8 @@ class SemWindow(QMainWindow):
     def _build_calibration(self, v: QVBoxLayout) -> None:
         self.file_label = muted("")
         v.addWidget(self.file_label)
-        v.addWidget(heading(tr("标定")))
+        v.addWidget(with_info(heading(tr("标定")), "标定把像素换成实际长度。Vexel 先读仪器写在文件里的像素尺寸，没有时识别信息栏里的比例尺并读出它的长度。"
+                                                   "自动读出的标定要人工核对一次：核对后点“确认标定”；不对时按比例尺重新标定，或直接输入像素尺寸。")[0])  # fmt: skip
         self.pixel = QLabel("–")
         self.pixel.setObjectName("cardValue")
         v.addWidget(self.pixel)
@@ -715,8 +731,12 @@ class SemWindow(QMainWindow):
         brow.addWidget(self.bar_px_label)
         brow.addWidget(self.bar_len, 1)
         brow.addWidget(self.bar_apply_btn)
+        bar_info = InfoButton()
+        brow.addWidget(bar_info)
         bl.addLayout(brow)
-        bl.addWidget(muted(tr("比例尺从一端端线的中心量到另一端端线的中心。位置不对时，拖动图上的橙色标记对准端线中心，再核对长度")))
+        bar_info.inline_label = muted("")
+        bl.addWidget(bar_info.inline_label)
+        bar_info.set_text("比例尺从一端端线的中心量到另一端端线的中心。位置不对时，拖动图上的橙色标记对准端线中心，再核对长度")
         v.addWidget(self.bar_box)
         self.view.bar_moved.connect(lambda *_e: self._show_bar_length())
         self.confirm_btn = QPushButton(tr("确认标定"))
@@ -734,8 +754,8 @@ class SemWindow(QMainWindow):
         v.addLayout(row)
         self.cal_change_btn = QPushButton(tr("更改标定…"))
         self.cal_change_btn.setFlat(True)
-        self.cal_change_btn.setStyleSheet("text-align: left; padding: 2px 0;")
-        self.cal_change_btn.clicked.connect(lambda: (setattr(self, "_cal_edit", True), self._set_buttons()))
+        self.cal_change_btn.setObjectName("disclosure")
+        self.cal_change_btn.clicked.connect(lambda: (setattr(self, "_cal_edit", not self._cal_edit), self._set_buttons()))
         v.addWidget(self.cal_change_btn)
         self._cal_edit = False
         self.tilt_on = QCheckBox(tr("样品台倾斜校正"))
@@ -760,7 +780,7 @@ class SemWindow(QMainWindow):
 
     def _build_steps(self) -> QWidget:
         """Five-step non-blocking workflow bar (导入 → 预处理 → 测量 → 分割 → 报告) with
-        contextual Preprocess sub-tabs (校准 / 信息栏 / 图像增强) and optional 3D button."""
+        contextual Preprocess sub-tabs (标定 / 信息栏 / 图像增强) and optional 3D button."""
         self.workflow_bar = WorkflowBar(self)
         self.workflow_bar.step_clicked.connect(lambda s: self.jump_workflow(WorkflowStep(s)))
         self.workflow_bar.substep_clicked.connect(self._open_prep_subtab)
@@ -778,7 +798,7 @@ class SemWindow(QMainWindow):
         b3d.setObjectName("substep")
         b3d.setCheckable(True)
         b3d.setProperty("done", False)
-        b3d.clicked.connect(lambda: self.tabs.setCurrentIndex(TAB_3D))
+        b3d.clicked.connect(self._toggle_3d)
         b3d.hide()
         self.workflow_bar.layout().addWidget(b3d)
         self.step_buttons[TAB_3D] = b3d
@@ -965,9 +985,8 @@ class SemWindow(QMainWindow):
     _reported = False
 
     def _build_databar(self, v: QVBoxLayout) -> None:
-        v.addWidget(heading(tr("信息栏")))
-        v.addWidget(muted(tr("仪器在图片底部加的信息栏（比例尺、放大倍数等）不参与测量。Vexel 自动找出它的上边缘；请核对图上的分界线，"
-                             "确认后测量、分割和报告只用分界线以上的部分，图上也不再显示信息栏。")))  # fmt: skip
+        v.addWidget(with_info(heading(tr("信息栏")), "仪器在图片底部加的信息栏（比例尺、放大倍数等）不参与测量。Vexel 自动找出它的上边缘；请核对图上的分界线，"
+                                                     "确认后测量、分割和报告只用分界线以上的部分，图上也不再显示信息栏。")[0])  # fmt: skip
         self.bar_state = QLabel("")
         self.bar_state.setWordWrap(True)
         v.addWidget(self.bar_state)
@@ -1062,9 +1081,8 @@ class SemWindow(QMainWindow):
         self.say(tr(f"找到信息栏：从第 {bar.top} 行开始，请核对") if bar else tr("没有找到信息栏"))
 
     def _build_report(self, v: QVBoxLayout) -> None:
-        v.addWidget(heading(tr("报告")))
-        v.addWidget(muted(tr("报告包括标定、图像处理、标注图、手动测量和分割结果及其分布：一个 HTML 文件，任何浏览器都能打开，"
-                             "也可以从浏览器打印成 PDF。完整的表格在 Excel 里。")))  # fmt: skip
+        v.addWidget(with_info(heading(tr("报告")), "报告包括标定、图像处理、标注图、手动测量和分割结果及其分布：一个 HTML 文件，任何浏览器都能打开，"
+                                                   "也可以从浏览器打印成 PDF。完整的表格在 Excel 里。")[0])  # fmt: skip
         self.report_info = QLabel("")
         self.report_info.setWordWrap(True)
         v.addWidget(self.report_info)
@@ -1090,7 +1108,7 @@ class SemWindow(QMainWindow):
             return
         lines = []
         if cal is None or not cal.ok:
-            lines.append(tr("⚠ 未标定（已跳过校准）：长度以像素为单位"))
+            lines.append(tr("⚠ 未标定（已跳过标定）：长度以像素为单位"))
         elif cal.needs_confirmation:
             lines.append(tr("⚠ 标定待确认"))
         if cal is not None and not cal.crop_confirmed:
@@ -1141,7 +1159,7 @@ class SemWindow(QMainWindow):
             self._update_steps()
 
     def _build_measurements(self, v: QVBoxLayout) -> None:
-        v.addWidget(heading(tr("测量")))
+        v.addWidget(with_info(heading(tr("测量")), "用上方工具栏在图上手动测量：长度、面积、角度、圆、计数、线剖面……结果列在下面的表里，点一行在图上高亮它。点选轮廓（S）点一下就勾出一个颗粒的轮廓；面积类测量自动给出面积、周长和圆形度。")[0])  # fmt: skip
         # area and perimeter: two ways, side by side
         v.addWidget(QLabel(tr("<b>面积与周长</b>")))
         arow = QHBoxLayout()
@@ -1235,8 +1253,9 @@ class SemWindow(QMainWindow):
     def _build_processing(self, v: QVBoxLayout) -> None:
         from vexel.packs.sem.process import OPS
 
-        v.addWidget(heading(tr("预处理 · 图像增强")))
-        v.addWidget(muted(tr("校准、裁切信息栏、去条纹、平滑降噪、均一化与多尺度融合统一归口在此；不需要时可直接跳过。")))
+        v.addWidget(with_info(heading(tr("预处理 · 图像增强")), "标定、裁切信息栏，以及对整张图的去条纹、平滑降噪、均一化都在这一步；不需要时可直接跳过。\n"
+                                                           "这里的处理作用于整张图，手动测量和所有分割都用处理后的图；只想用于某一种分割时，在“分割”的参数里加它自己的预处理。\n"
+                                                           "荷电最有效的办法在采集端（降低电压、缩短驻留时间、交错扫描、镀膜）；软件处理只是补救。")[0])  # fmt: skip
         self.quick_prep = QuickPrepStrip(self)
         self.quick_prep.toggled_op.connect(self._toggle_quick_prep)
         self.quick_prep.compare_toggled.connect(self.toggle_compare_split)
@@ -1244,6 +1263,8 @@ class SemWindow(QMainWindow):
         row = QHBoxLayout()
         self.op_choice = QComboBox()
         for name, op in OPS.items():
+            if op.role == "prep":
+                continue  # only in a measurement's own preprocessing (分割 → 参数 → 预处理)
             self.op_choice.addItem(tr(op.label) + (tr("（仅显示）") if op.role == "display" else ""), name)
             self.op_choice.setItemData(self.op_choice.count() - 1, tr(op.help), Qt.ItemDataRole.ToolTipRole)
         self.add_step_btn = QPushButton(tr("添加"))
@@ -1273,7 +1294,7 @@ class SemWindow(QMainWindow):
         self.step_help = muted("")
         v.addWidget(self.step_help)
 
-        v.addWidget(heading(tr("饱和区")))
+        v.addWidget(with_info(heading(tr("饱和区")), "严重荷电或探测器削顶的像素（过曝）只标记、不修复：那里的信息已经丢失。魔棒、线剖面和分割都不使用这些像素。")[0])  # fmt: skip
         self.sat_on = QCheckBox(tr("标记饱和区（魔棒和线剖面不使用）"))
         self.sat_on.setToolTip(tr("严重荷电或探测器饱和处的信息已经丢失，只能标记，不能“修复”"))
         self.sat_on.toggled.connect(lambda on: self.set_saturation(enabled=on))
@@ -1290,7 +1311,7 @@ class SemWindow(QMainWindow):
         self.proc_notes.hide()
         v.addWidget(self.proc_notes)
 
-        v.addWidget(heading(tr("前后对比")))
+        v.addWidget(with_info(heading(tr("前后对比")), "左右对比原图和处理后的图，在图上拖动中线；Shift+B 开关，按住反斜杠暂时只看原图。")[0])  # fmt: skip
         crow = QHBoxLayout()
         self.compare_on = QCheckBox(tr("左侧显示原图"))
         self.compare_on.toggled.connect(lambda _on: self._apply_split())
@@ -1302,7 +1323,7 @@ class SemWindow(QMainWindow):
         crow.addWidget(self.compare_pos, 1)
         v.addLayout(crow)
 
-        v.addWidget(heading(tr("多帧与导出")))
+        v.addWidget(with_info(heading(tr("多帧与导出")), "多帧平均：同一位置连拍的几张图对齐后平均，降低噪声。导出处理后的图：带标定写成新的 TIFF，原文件不变。")[0])  # fmt: skip
         orow = QHBoxLayout()
         self.average_btn = QPushButton(tr("多帧平均…"))
         self.average_btn.setToolTip(tr("选择同一位置的其他帧：对齐（亚像素）后平均，结果另存为新图并沿用本图的标定"))
@@ -1313,17 +1334,17 @@ class SemWindow(QMainWindow):
         orow.addWidget(self.average_btn)
         orow.addWidget(self.export_proc_btn)
         v.addLayout(orow)
-        v.addWidget(muted(tr("荷电最有效的办法在采集端（降低电压、缩短驻留时间、交错扫描、镀膜）；软件处理只是补救。")))
 
     def _build_auto(self, v: QVBoxLayout) -> None:
         from vexel.packs.sem.analysis import RECIPES
 
         from qtpy.QtWidgets import QButtonGroup
 
-        v.addWidget(heading(tr("分割")))
+        v.addWidget(with_info(heading(tr("分割")), "用我的模型分割，或从图标里选一种方法（标“推荐”的是按这张图的特征推荐的），看它的预处理和参数，改好后运行。实时预览只是试算，点“运行”才加入记录。结果可以修正，修正过的颗粒和圈完的训练区域可以用来训练我的模型。")[0])  # fmt: skip
         self.prep_summary = PreprocessSummaryBar(self)
         self.prep_summary.edit_requested.connect(lambda: self.jump_workflow(WorkflowStep.PREPROCESS))
         v.addWidget(self.prep_summary)
+        self._build_my_model_card(v)
         mrow0 = QHBoxLayout()
         self.seg_ai_btn = QPushButton(tr("AI"))
         self.seg_ai_btn.setToolTip(tr("AI 识别图像、规划方法，或用导入的模型找颗粒"))
@@ -1365,10 +1386,9 @@ class SemWindow(QMainWindow):
         self.plan_card.adjust.connect(lambda: self._decide_plan("adjust"))
         self.plan_card.dismissed.connect(lambda: self._decide_plan("dismiss"))
         v.addWidget(self.plan_card)
-        self.model_run_btn = QPushButton(tr("用模型找颗粒"))
-        self.model_run_btn.setToolTip(tr("用导入的颗粒模型分割（文件 → 模型）；尺寸与统计仍按确定性方法计算"))
-        self.model_run_btn.clicked.connect(lambda: self.run_model_particles())
-        v.addWidget(self.model_run_btn)
+        self._ai_model_btn = QPushButton(tr("用模型找颗粒"))  # the former AI side (hidden): 我的模型 has the button now
+        self._ai_model_btn.clicked.connect(lambda: self.run_model_particles())
+        v.addWidget(self._ai_model_btn)
         self.model_info = muted("")
         self.model_info.setWordWrap(True)
         v.addWidget(self.model_info)
@@ -1395,9 +1415,11 @@ class SemWindow(QMainWindow):
         self.batch_btn.setToolTip(tr("用所选方案测量一批图片：每张用自己的标定；只把需要看的（出错、未确认标定、有提示、与其余相差很大）排在前面"))
         self.batch_btn.clicked.connect(self._batch_dialog)
         v.addWidget(self.batch_btn)
-        self.method_hint = muted(tr("还没有保存的方案：选一种方法运行后，点“存为方案”"))
+        self.method_hint, _b = with_info(muted(tr("还没有保存的方案")), "方案是一次满意的自动测量：方法、设置、预处理和区域。选一种方法运行后，点“存为方案…”；"
+                                                                               "以后在别的图上一键应用，或用它批量测量。")  # fmt: skip
         v.addWidget(self.method_hint)
-        v.addWidget(muted(tr("方法：")))
+        methods_row, self.recipe_info = with_info(muted(tr("方法：")), "")
+        v.addWidget(methods_row)
         self.recipe = QComboBox()  # the method chosen; shown as the tiles below
         from vexel.ui.launcher import preview_enabled
 
@@ -1420,8 +1442,6 @@ class SemWindow(QMainWindow):
         for i in range(self.recipe.count()):
             self._add_recipe_tile(self.recipe.itemData(i))
         v.addWidget(self.recipe_tiles)
-        self.recipe_help = muted("")
-        v.addWidget(self.recipe_help)
         rrow = QHBoxLayout()
         self.region_btn = QPushButton(tr("框选区域"))
         self.region_btn.setToolTip(tr("在图上点击区域的两个对角"))
@@ -1436,7 +1456,7 @@ class SemWindow(QMainWindow):
         self.advanced_btn = QPushButton("")
         self.advanced_btn.setCheckable(True)
         self.advanced_btn.setFlat(True)
-        self.advanced_btn.setStyleSheet("text-align: left; padding: 2px 0;")
+        self.advanced_btn.setObjectName("disclosure")
         self.advanced_btn.setToolTip(tr("这个方法的全部参数，显示的是默认值，可以直接改。选中一项自动测量时，改动会立即重算它"))
         self.advanced_btn.setChecked(bool(_config().get("sem_params_open", True)))
         self.advanced_btn.toggled.connect(lambda on: (_set_config("sem_params_open", bool(on)), self._mark_params()))
@@ -1444,10 +1464,10 @@ class SemWindow(QMainWindow):
         self.auto_box = QWidget()
         box_v = QVBoxLayout(self.auto_box)
         box_v.setContentsMargins(0, 0, 0, 0)
-        self.prep_title = QLabel(tr("预处理（分割前依次执行，只作用于这项测量的区域）"))
-        self.prep_title.setWordWrap(True)
+        self.prep_title = QLabel(tr("预处理"))
         self.prep_title.setStyleSheet("font-weight: 600;")
-        box_v.addWidget(self.prep_title)
+        box_v.addWidget(with_info(self.prep_title, "分割前依次执行，只作用于这项测量的区域，不改变显示的图和手动测量。"
+                                                   "每一步可以勾掉、改设置、点 ✕ 去掉；“＋ 添加预处理步骤…”在末尾加一步。")[0])  # fmt: skip
         self.prep_list = QVBoxLayout()
         self.prep_list.setContentsMargins(0, 0, 0, 0)
         self.prep_list.setSpacing(4)
@@ -1498,10 +1518,13 @@ class SemWindow(QMainWindow):
         v.addLayout(arow)
         outer.addWidget(self.seg_preset)
         v = outer
-        mode = _config().get("sem_seg_mode", "ai")
-        (self.seg_preset_btn if mode == "preset" else self.seg_ai_btn).setChecked(True)
-        self.seg_ai.setVisible(mode != "preset")
-        self.seg_preset.setVisible(mode == "preset")
+        # one page: the methods (with a 推荐 tag) and 我的模型; the language-model planning side is gone
+        # from the interface (auto_plan stays for scripts and the command line)
+        self.seg_preset_btn.setChecked(True)
+        self.seg_ai_btn.hide()
+        self.seg_preset_btn.hide()
+        self.seg_ai.setVisible(False)
+        self.seg_preset.setVisible(True)
         self.auto_list = QListWidget()
         self.auto_list.setMaximumHeight(110)
         self.auto_list.currentRowChanged.connect(lambda _r: self._show_auto_detail())
@@ -1522,9 +1545,13 @@ class SemWindow(QMainWindow):
         drow.addWidget(self.auto_delete)
         drow.addWidget(self.auto_clear_all)
         drow.addWidget(self.method_save_btn)
-        drow.addWidget(self.auto_show)
         v.addLayout(drow)
-        # correct by example
+        v.addWidget(self.auto_show)  # its own line: four in a row widen the side panel
+        # correct by example, and correct the particles themselves: one section that folds away
+        from vexel.ui.section import Section
+
+        self.fix_section = Section("fix", "修正与纠错", info="点选纠错：在图上点几个应该测到（左键）和不该测到（右键）的对象，Vexel 换设置重测，给出几个候选。\n"
+                                   "修正颗粒：直接加、画、删、合并、切开、擦除颗粒；修正记在这项测量里，可撤销，修正过的颗粒可以用来训练模型。")  # fmt: skip
         xrow = QHBoxLayout()
         self.example_btn = QPushButton(tr("点选纠错"))
         self.example_btn.setCheckable(True)
@@ -1538,9 +1565,9 @@ class SemWindow(QMainWindow):
         xrow.addWidget(self.example_btn)
         xrow.addWidget(self.tune_btn)
         xrow.addWidget(self.clear_examples_btn)
-        v.addLayout(xrow)
+        self.fix_section.addLayout(xrow)
         self.example_info = muted("")
-        v.addWidget(self.example_info)
+        self.fix_section.addWidget(self.example_info)
         # correct the particles themselves: the corrected particles are also training data
 
         self.fix_box = QWidget()
@@ -1564,8 +1591,11 @@ class SemWindow(QMainWindow):
         self.fix_checked.toggled.connect(self._fix_checked)
         fl.addWidget(self.fix_info)
         fl.addWidget(self.fix_checked)
-        v.addWidget(self.fix_box)
+        self.fix_section.addWidget(self.fix_box)
         self.fix_box.hide()
+        v.addWidget(self.fix_section)
+        self.fix_section.hide()
+        self._build_train_section(v)
         self._examples: dict[str, list[list[float]]] = {"yes": [], "no": []}
         self._fill_methods()
         self.auto_summary = QLabel("")
@@ -1600,8 +1630,7 @@ class SemWindow(QMainWindow):
         self._show_recipe()
 
     def _build_3d(self, v: QVBoxLayout) -> None:
-        v.addWidget(heading(tr("倾转三维（2.5D 高度图）")))
-        v.addWidget(muted(tr("同一位置在不同样品台倾角下拍的图：本图为参考图（高度图画在它上面），再添加其他倾角的图。")))
+        v.addWidget(with_info(heading(tr("倾转三维（2.5D 高度图）")), "同一位置在不同样品台倾角下拍的图：本图为参考图（高度图画在它上面），再添加其他倾角的图。")[0])
         self.tilt_table = QTableWidget(0, 2)
         self.tilt_table.setHorizontalHeaderLabels([tr("图像"), tr("倾角 (°)")])
         self.tilt_table.verticalHeader().setVisible(False)
@@ -1872,8 +1901,41 @@ class SemWindow(QMainWindow):
         if m is not None:
             self.apply_method(m.name, record=False)
             self.say(tr(f"已按方案“{m.name}”测量"))
-        elif want and empty:
-            self.auto_plan()
+        elif empty:
+            self._picked = False
+            QTimer.singleShot(0, self, self.recommend)  # after the first paint; tied to the window, so a closed window cancels it
+
+    recommended: str | None = None  # the method recommended for this image (offline recognition), if any
+    _picked = False  # a method tile was clicked since the image was opened: the recommendation does not override it
+
+    def recommend(self) -> str | None:
+        """Recognise the image offline (no language model, no trial run) and tag the recommended
+        method's tile 推荐; preselect it while the image has no automatic measurement."""
+        from vexel.packs.sem.analysis import PRESETS
+        from vexel.packs.sem.plan import make_plan
+
+        self.recommended = None
+        if self.image is not None and self.cal is not None:
+            try:
+                plan = make_plan(self.image, cal=self.cal, crop_rows=self.cal.crop_rows, trial_run=False, models=False)
+            except Exception:  # noqa: BLE001 - a recommendation is optional
+                plan = None
+            fp = getattr(plan, "fingerprint", None)
+            sure = fp is not None and fp.kind != "unknown" and fp.confidence >= 0.7  # (no trial run here: its status says nothing)
+            if plan is not None and plan.recipe in PRESETS and sure:
+                self.recommended = plan.recipe
+                why = "；".join(plan.reasons[:2])
+        for key, b in self.recipe_tile.items():
+            on = key == self.recommended
+            if bool(b.property("recommended")) != on:
+                b.setProperty("recommended", on)
+                b.style().unpolish(b)
+                b.style().polish(b)
+            base = b.toolTip().split("<br><i>")[0]
+            b.setToolTip(base + (f"<br><i>{tr('推荐')}: {tr(why)}</i>" if on else ""))
+        if self.recommended and self.ms is not None and not self.ms.analyses and not self._picked and self.recipe.findData(self.recommended) >= 0:
+            self.recipe.setCurrentIndex(self.recipe.findData(self.recommended))
+        return self.recommended
 
     _plan_on_open: bool | None = None
     _fresh = False  # an image was just opened: show the first step it needs
@@ -1928,7 +1990,8 @@ class SemWindow(QMainWindow):
         if self.cal is not None and self.cal.ok and self._bar_edited():
             self.confirm_btn.setVisible(True)
         self.tilt_row.setVisible(editing or self.tilt_on.isChecked())
-        self.cal_change_btn.setVisible(not editing)
+        self.cal_change_btn.setVisible(not editing or (settled and self._cal_edit))
+        self.cal_change_btn.setText(tr("收起更改") if self._cal_edit else tr("更改标定…"))
         for act in self.tool_actions.values():
             act.setEnabled(has)
         self.more_btn.setEnabled(has)
@@ -2144,6 +2207,8 @@ class SemWindow(QMainWindow):
             self.tabs.setCurrentIndex(TAB_MEASURE)
         if hasattr(self, "step_buttons"):
             for tab, _label in EXTRA_STEPS:
+                if tab == TAB_PROCESSING:
+                    continue  # 图像增强 is a sub-item of ② 预处理, whose button always shows
                 self.step_buttons[tab].setVisible(self.tabs.isTabVisible(tab))
 
     # -- measuring ------------------------------------------------------------------------
@@ -2153,7 +2218,7 @@ class SemWindow(QMainWindow):
             self.tabs.setCurrentIndex(TAB_CALIBRATION)
         elif tool == "crop":
             self.tabs.setCurrentIndex(TAB_DATABAR)
-        elif tool in ("region", "example") or tool.startswith("fix_"):
+        elif tool in ("region", "example", "train_roi") or tool.startswith("fix_"):
             self.tabs.setCurrentIndex(TAB_AUTO)
         elif tool in ("hprofile", "box_lower", "box_upper"):
             self._update_3d_tab()
@@ -2162,7 +2227,7 @@ class SemWindow(QMainWindow):
             self.tabs.setCurrentIndex(TAB_MEASURE)  # the results appear there
         if self._prompt is not None and tool != self.view.tool:
             self._prompt_discard()
-        if self._brush is not None and tool != "brush":
+        if self._brush is not None and tool != self._brush.get("tool"):
             self._brush_confirm()
         for b, t in ((self.area_sam_btn, "outline"), (self.area_brush_btn, "brush"), (self.bar_adjust_btn, "crop")):
             if b.isChecked() != (t == tool):
@@ -2183,7 +2248,7 @@ class SemWindow(QMainWindow):
             for act in self.tool_actions.values():
                 act.setChecked(False)
         self._update_tool_settings(tool)
-        if tool == "brush":
+        if tool in BRUSH_TOOLS:
             self.view.brush_radius = self._brush_radius()
         if tool in ("outline", "brush"):
             self.area_info.setText(self._area_text(tool))
@@ -2302,7 +2367,7 @@ class SemWindow(QMainWindow):
 
     def prompt_wheel(self, steps: int) -> None:
         """Wheel up: a larger outline (a lower SAM threshold, a wider wand tolerance), or a larger brush."""
-        if self.view.tool == "brush":
+        if self.view.tool in BRUSH_TOOLS:
             self._brush_size = float(np.clip(self._brush_radius() * BRUSH_STEP**steps, 1.0, 500.0))
             self.view.brush_radius = self._brush_size
             self.statusBar().showMessage(tr(f"笔刷半径 {self._brush_size:.0f} 像素"))
@@ -2317,7 +2382,7 @@ class SemWindow(QMainWindow):
         self._prompt_show()
 
     def _prompt_key(self, what: str) -> None:
-        if self.view.tool == "brush":
+        if self.view.tool in BRUSH_TOOLS:
             {"confirm": self._brush_confirm, "discard": self._brush_discard, "undo": self._brush_undo}.get(what, lambda: None)()
             return
         pr = self._prompt
@@ -2386,7 +2451,7 @@ class SemWindow(QMainWindow):
             return
         h, w = self.image.shape[:2]
         if self._brush is None:
-            self._brush = {"mask": np.zeros((h, w), bool), "strokes": [], "box": None}
+            self._brush = {"mask": np.zeros((h, w), bool), "strokes": [], "box": None, "tool": self.view.tool}
         b = self._brush
         r = self._brush_radius()
         if start or not b["strokes"]:
@@ -2433,13 +2498,31 @@ class SemWindow(QMainWindow):
         self.view.show_brush(None)
 
     def _brush_confirm(self) -> list[Any]:
-        """Each painted piece becomes an area measurement (area, perimeter, equivalent diameter)."""
+        """Each painted piece becomes an area measurement (area, perimeter, equivalent diameter); with
+        the correction brushes, a particle added to (画笔添加) or erased from (画笔擦除) the selected
+        particle measurement."""
         from scipy import ndimage as ndi
 
         b = self._brush
         self._brush_discard()
         if b is None or not b["mask"].any():
             return []
+        if b.get("tool") in ("fix_brush", "fix_brush_erase"):
+            mask = ndi.binary_fill_holes(b["mask"]) if b["tool"] == "fix_brush" else b["mask"]
+            lab, n = ndi.label(mask)
+            done = []
+            for k in range(1, n + 1):
+                piece = lab == k
+                if piece.sum() < 9:
+                    continue
+                outline = self._prompt_outline(piece)
+                if len(outline) >= 3:
+                    edit = ({"kind": "add", "polygon": [tuple(q) for q in outline], "source": "brush"} if b["tool"] == "fix_brush"
+                            else {"kind": "erase", "polygon": [tuple(q) for q in outline]})  # fmt: skip
+                    done.append(self.add_particle_edit(edit))
+            if not done:
+                self.say(tr("涂的区域太小"))
+            return done
         mask = ndi.binary_fill_holes(b["mask"])
         lab, n = ndi.label(mask)
         sizes = ndi.sum(mask, lab, range(1, n + 1))
@@ -2459,8 +2542,10 @@ class SemWindow(QMainWindow):
     # -- segmentation: AI or a predefined workflow ---------------------------------------------
 
     def set_seg_mode(self, mode: str) -> None:
-        self.seg_ai.setVisible(mode == "ai")
-        self.seg_preset.setVisible(mode == "preset")
+        """Kept for scripts: the segmentation page is now always the methods side ("ai" is ignored)."""
+        mode = "preset"
+        self.seg_ai.setVisible(False)
+        self.seg_preset.setVisible(True)
         if mode == "preset":
             self._want_preview()
         else:
@@ -2478,8 +2563,10 @@ class SemWindow(QMainWindow):
         from vexel.runtime.model_store import supported, with_head
 
         if self._pmodel is False:
+            from vexel.ui.train_panel import my_model
+
             models = with_head("particles") if supported() is None else []
-            self._pmodel = models[-1].ref if models else None
+            self._pmodel = my_model() or (models[-1].ref if models else None)  # trained here and switched in, else the newest imported
         return self._pmodel
 
     def run_model_particles(self) -> Any:
@@ -2492,7 +2579,26 @@ class SemWindow(QMainWindow):
         if i >= 0:
             self.recipe.setCurrentIndex(i)
         params = {**self._recipe_params(), "model": ref}
-        return self.run_analysis("particles", **params)
+        an = self.run_analysis("particles", **params)
+        if an is not None:
+            self.start_correcting(an.spec.id)
+        return an
+
+    def start_correcting(self, spec_id: int) -> None:
+        """After an AI result (an accepted plan, or particles found by a model): the correction tools
+        open on it with click-to-add (SAM) ready, and training follows once particles are corrected."""
+        row = next((i for i, a in enumerate(self.ms.analyses) if a.id == spec_id), -1) if self.ms is not None else -1
+        if row < 0:
+            return
+        if self.auto_list.currentRow() != row:
+            self.auto_list.setCurrentRow(row)
+        self._train_hint = True
+        self._update_fix_box()
+        if self.ms.analyses[row].recipe != "particles" or self.fix_box.isHidden():  # (inside the section: hidden while folded)
+            return
+        self.fix_section.set_open(True)
+        self.set_tool("fix_outline")
+        self.say(tr("核对颗粒：点选添加（SAM）漏掉的，画笔添加或擦除，删除误检，合并、切开粘连的；修正后在“训练模型”里训练"))
 
     # -- correcting an automatic particle measurement ------------------------------------------
 
@@ -2521,6 +2627,385 @@ class SemWindow(QMainWindow):
         self._changed()
         return spec
 
+    # -- training a model from corrected particles --------------------------------------------
+
+    _train_hint = False
+    _train_thread: QThread | None = None
+    _train_job: Any = None
+    last_training: Any = None  # the last finished training ({"ref", "scores", ...}), for tests and the panel
+
+    def _build_my_model_card(self, v: QVBoxLayout) -> None:
+        """我的模型: the particle model trained here, how it compares with the classical method on
+        held-back regions, and the two ways on: segment with it, or train (again)."""
+        self.my_model_card = QFrame()
+        self.my_model_card.setObjectName("card")
+        cl = QVBoxLayout(self.my_model_card)
+        cl.setContentsMargins(10, 8, 10, 10)
+        cl.setSpacing(6)
+        title, _b = with_info(QLabel(tr("我的模型")), "用你圈出的颗粒训练的颗粒模型，在这台电脑上训练，图像不离开本机。\n"
+                                                     "训练：框选 2–3 个不同的区域，把每个区域里的颗粒全部圈出来（先由当前方法预填，再用点选添加、画笔等修正），再点“开始训练”。"
+                                                     "每次训练会留出一部分区域不参与训练，用来比较新模型和经典方法；新模型更好才会启用。")  # fmt: skip
+        title.findChild(QLabel).setStyleSheet("font-weight: 650;")
+        cl.addWidget(title)
+        self.my_model_info = muted("")
+        self.my_model_info.setWordWrap(True)
+        cl.addWidget(self.my_model_info)
+        row = QHBoxLayout()
+        self.my_model_btn = QPushButton(tr("用我的模型分割"))
+        self.my_model_btn.clicked.connect(lambda: self.run_model_particles())
+        self.train_start_btn = QPushButton(tr("用颗粒训练模型…"))
+        self.train_start_btn.clicked.connect(lambda: self.start_roi_annotation())
+        row.addWidget(self.my_model_btn)
+        row.addWidget(self.train_start_btn)
+        cl.addLayout(row)
+        self.model_run_btn = self.my_model_btn  # the old name (the AI side's 用模型找颗粒)
+        v.addWidget(self.my_model_card)
+
+    def _update_my_model_card(self) -> None:
+        if not hasattr(self, "my_model_card"):
+            return
+        from vexel.ui.train_panel import history
+
+        ref = self._particle_model()
+        mine = next((e for e in reversed(history()) if e["ref"] == ref), None) if ref else None
+        if ref is None:
+            self.my_model_info.setText(tr("还没有模型：框选 2–3 个区域、圈出区域内全部颗粒后训练"))
+        elif mine and mine.get("test"):
+            t = mine["test"]
+            self.my_model_info.setText(tr(f"{ref.split('@')[-1]}：留出区域上 F1 {t['model']['f1']:.2f}（经典方法 {t['classical']['f1']:.2f}），"
+                                          f"直径误差 {t['model']['diameter_error']:.1%}"))  # fmt: skip
+        else:
+            self.my_model_info.setText(tr(f"{ref}（导入的模型）"))
+        ready = self.ms is not None and self.image is not None
+        self.my_model_btn.setEnabled(ready and ref is not None)
+        self.my_model_btn.setObjectName("primary" if ref is not None else "")
+        self.train_start_btn.setObjectName("" if ref is not None else "primary")
+        for b in (self.my_model_btn, self.train_start_btn):
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.train_start_btn.setEnabled(ready)
+        self.train_start_btn.setText(tr("再训练…") if ref is not None and self._has_training_data() else tr("用颗粒训练模型…"))
+
+    def _build_train_section(self, v: QVBoxLayout) -> None:
+        from qtpy.QtWidgets import QProgressBar
+
+        from vexel.ui.section import Section
+
+        self.train_section = Section("train", "训练模型", info="① 框选训练区域：在图上点两个对角，区域里的颗粒由当前方法（或我的模型）预填；"
+                                     "② 圈出区域内全部颗粒：点选添加（SAM）、画笔添加漏掉的，删除、合并、切开、擦除多余的；"
+                                     "③ 点“检查漏圈”，确认后点“这个区域已圈完”；④ 再框选 1–2 个不同的区域（密的、疏的、对比不同的）；⑤ 开始训练。\n"
+                                     "区域里没圈的都会被当成背景学进去，所以每个区域都要圈全。"
+                                     "有三个以上的区域时留出其中一个、否则留出每个区域的右侧四分之一，不参与训练，用来比较新模型和经典方法。")  # fmt: skip
+        self.train_info = muted("")
+        self.train_info.setWordWrap(True)
+        self.train_section.addWidget(self.train_info)
+        self.roi_list = QListWidget()
+        self.roi_list.setMaximumHeight(96)
+        self.roi_list.currentRowChanged.connect(self._roi_selected)
+        self.train_section.addWidget(self.roi_list)
+        rrow = QHBoxLayout()
+        self.roi_add_btn = QPushButton(tr("框选训练区域"))
+        self.roi_add_btn.clicked.connect(lambda: self.start_roi_annotation())
+        self.roi_check_btn = QPushButton(tr("检查漏圈"))
+        self.roi_check_btn.setToolTip(tr("用另外几种分割方法找这个区域里还没圈的对象，在图上用绿圈标出"))
+        self.roi_check_btn.clicked.connect(lambda: self.check_roi())
+        self.roi_done_btn = QPushButton(tr("已圈完"))
+        self.roi_done_btn.setCheckable(True)
+        self.roi_done_btn.setToolTip(tr("这个区域里的颗粒全部圈出来了：可以用来训练"))
+        self.roi_done_btn.toggled.connect(self._roi_done_toggled)
+        rrow.addWidget(self.roi_add_btn)
+        rrow.addWidget(self.roi_check_btn)
+        rrow.addWidget(self.roi_done_btn)
+        self.train_section.addLayout(rrow)
+        row = QHBoxLayout()
+        self.train_quality = QComboBox()
+        self.train_quality.addItem(tr("快速（几分钟）"), "quick")
+        self.train_quality.addItem(tr("标准（更准，时间约三倍）"), "standard")
+        self.train_quality.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.train_quality.setMinimumContentsLength(6)
+        self.train_btn = QPushButton(tr("开始训练"))
+        self.train_btn.setObjectName("primary")
+        self.train_btn.clicked.connect(lambda: self.train_model())
+        row.addWidget(self.train_quality, 1)
+        row.addWidget(self.train_btn)
+        self.train_section.addLayout(row)
+        prow = QHBoxLayout()
+        self.train_progress = QProgressBar()
+        self.train_progress.setTextVisible(True)
+        self.train_cancel_btn = QPushButton(tr("取消"))
+        self.train_cancel_btn.clicked.connect(self.cancel_training)
+        prow.addWidget(self.train_progress, 1)
+        prow.addWidget(self.train_cancel_btn)
+        self.train_progress_row = QWidget()
+        self.train_progress_row.setLayout(prow)
+        self.train_progress_row.hide()
+        self.train_section.addWidget(self.train_progress_row)
+        self.train_result = muted("")
+        self.train_result.setWordWrap(True)
+        self.train_result.hide()
+        self.train_section.addWidget(self.train_result)
+        self.train_use_btn = QPushButton(tr("用新模型重测本图"))
+        self.train_use_btn.clicked.connect(lambda: self.run_model_particles())
+        self.train_use_btn.hide()
+        self.train_section.addWidget(self.train_use_btn)
+        v.addWidget(self.train_section)
+        self.train_section.hide()
+
+    # training regions -----------------------------------------------------------------------
+
+    def _rois(self) -> list[Any]:
+        from vexel.packs.sem.annotate import train_rois
+
+        return train_rois(self.ms) if self.ms is not None else []
+
+    def _has_training_data(self) -> bool:
+        from vexel.packs.sem.annotate import annotated
+
+        if self.ms is None:
+            return False
+        done = [r for r in self._rois() if r.checked]
+        corrected = [a for a in annotated(self.ms) if a.purpose != "train"]
+        return len(done) >= 2 or (len(done) >= 1 and bool(corrected)) or (self._particle_model() is not None and bool(corrected))
+
+    def start_roi_annotation(self) -> None:
+        """用颗粒训练模型: open the training section and draw a training region."""
+        if self.ms is None:
+            return
+        self.tabs.setCurrentIndex(TAB_AUTO)
+        self._train_hint = True
+        self.train_section.show()
+        self.train_section.set_open(True)
+        self.set_tool("train_roi")
+        self.say(tr("框选一个训练区域（约 10–30 个颗粒）：在图上点两个对角"))
+
+    def add_training_roi(self, box: list[float]) -> Any:
+        """A training region: a particle measurement of the box, pre-filled by the current particle
+        method (or my model), to be corrected until every particle inside is outlined."""
+        from vexel.packs.sem.analysis import RECIPES
+
+        params = dict(self._recipe_params()) if self._cur_recipe() == "particles" else {}
+        prep = self._prep_steps() if self._cur_recipe() == "particles" else []
+        ref = self._particle_model()
+        if ref:
+            params["model"] = ref
+        RECIPES["particles"].resolve(params)
+        self._push_undo()
+        spec = self.ms.add_analysis("particles", box, prep=prep, preset=self.recipe.currentData() if self._cur_recipe() == "particles" else "", **params)
+        spec.purpose = "train"
+        spec.name = tr(f"训练区域 {len(self._rois())}")
+        self._auto_select = spec.id
+        self._changed()
+        self.start_correcting(spec.id)
+        self.say(tr("圈出区域内的全部颗粒：点选添加（SAM）或画笔添加漏掉的，删除多余的；圈完后点“检查漏圈”和“已圈完”"))
+        return spec
+
+    def _roi_selected(self, row: int) -> None:
+        rois = self._rois()
+        if 0 <= row < len(rois):
+            idx = next(i for i, a in enumerate(self.ms.analyses) if a.id == rois[row].id)
+            if self.auto_list.currentRow() != idx:
+                self.auto_list.setCurrentRow(idx)
+        self._update_train_section()
+
+    def _selected_roi(self) -> Any:
+        spec = self._shown_analysis()
+        return spec if spec is not None and spec.purpose == "train" else None
+
+    def check_roi(self) -> list[tuple[float, float]]:
+        """可能漏圈: objects in the selected training region that other methods find but nobody
+        outlined, marked on the image."""
+        from vexel.packs.sem import measure_io
+        from vexel.packs.sem.annotate import missing_candidates
+
+        spec = self._selected_roi()
+        if spec is None or self.image is None:
+            return []
+        res = measure_io.processed(self.ms, self.image)
+        p = spec.params
+        found = missing_candidates(spec, res.analysis, res.mask, self.ms.image.get("crop_rows"), min_diameter=float(p.get("min_diameter", 6.0)))
+        self._examples = {"yes": [list(f) for f in found], "no": []}
+        self.view.show_examples(self._examples["yes"], [])
+        self.say(tr(f"可能漏圈 {len(found)} 处（图上的绿圈）：是颗粒就用点选添加或画笔添加，不是就忽略") if found else tr("没有发现漏圈的颗粒"))
+        self._roi_missing = {spec.id: len(found)}
+        self._update_train_section()
+        return found
+
+    _roi_missing: dict[int, int] = {}
+
+    def _roi_done_toggled(self, on: bool) -> None:
+        spec = self._selected_roi()
+        if spec is None or spec.checked == on:
+            return
+        self._push_undo()
+        spec.checked = on
+        if on:
+            self.clear_examples()
+        self._auto_select = spec.id
+        self._changed()
+
+    def _update_train_section(self) -> None:
+        """The training section: its regions, what is still to do, and whether training can start."""
+        if not hasattr(self, "train_section"):
+            return
+        self._update_my_model_card()
+        rois = self._rois()
+        self.train_section.setVisible(bool(self.ms is not None and (rois or self._train_hint or self._has_training_data())))
+        running = self._train_thread is not None
+        self.roi_list.blockSignals(True)
+        self.roi_list.clear()
+        sel = self._selected_roi()
+        for k, r in enumerate(rois, start=1):
+            an = next((a for a in self.analyses if a.spec.id == r.id), None)
+            n = int(an.value("particles") or 0) + int(an.value("at_border") or 0) if an is not None and not an.error else 0
+            miss = self._roi_missing.get(r.id)
+            state = tr("已圈完 ✓") if r.checked else tr("未完成")
+            self.roi_list.addItem(tr(f"区域 {k} · {n} 个颗粒 · {state}") + (tr(f" · 可能漏圈 {miss}") if miss else ""))
+            if sel is not None and r.id == sel.id:
+                self.roi_list.setCurrentRow(k - 1)
+        self.roi_list.blockSignals(False)
+        self.roi_list.setVisible(bool(rois))
+        done = sum(r.checked for r in rois)
+        self.roi_check_btn.setEnabled(sel is not None and not running)
+        self.roi_done_btn.setEnabled(sel is not None and not running)
+        self.roi_done_btn.blockSignals(True)
+        self.roi_done_btn.setChecked(bool(sel is not None and sel.checked))
+        self.roi_done_btn.blockSignals(False)
+        self.roi_add_btn.setEnabled(self.ms is not None and not running)
+        ready = self._has_training_data()
+        if not rois:
+            self.train_info.setText(tr("① 框选训练区域（约 10–30 个颗粒），由当前方法预填"))
+        elif sel is not None and not sel.checked:
+            self.train_info.setText(tr("② 圈出这个区域里的全部颗粒，点“检查漏圈”，再点“已圈完”"))
+        elif not ready:
+            self.train_info.setText(tr(f"已圈完 {done} 个区域：再框选 {max(1, 2 - done)}–{max(2, 3 - done)} 个不同的区域（密的、疏的、对比不同的）"))
+        else:
+            self.train_info.setText(tr(f"可以训练：{done} 个已圈完的区域") + (tr("（建议再加一个，留作检验）") if done == 2 else ""))
+        self.train_section.set_badge(tr("可以训练") if ready else (tr(f"{done}/2 区域") if rois else ""))
+        self.train_btn.setEnabled(ready and not running)
+        self.train_quality.setEnabled(not running)
+
+    def _training_samples(self) -> list[Any]:
+        from vexel.packs.sem.annotate import split_samples
+
+        if self.ms is None or self.image is None:
+            return []
+        return split_samples(self.ms, self.image, Path(self.path).name if self.path else "")[0]
+
+    def train_model(self, *, license: str | None = None, customer: bool | None = None, quality: str | None = None, wait: bool = False) -> Any:
+        """Train a particle model on the complete training regions (and corrected particles), in a
+        worker thread unless ``wait``; part of the regions is held back to compare the new model with
+        the classical method. Asks for the images' licence and owner unless given."""
+        from vexel.packs.sem.analysis import RECIPES, particle_base_labels
+        from vexel.packs.sem.annotate import split_samples
+        from vexel.packs.sem.objects import particles
+        from vexel.ui.train_panel import TrainJob, base_checkpoint, torch_missing
+
+        why = torch_missing()
+        if why:
+            QMessageBox.information(self, tr("训练模型"), tr(why))
+            return None
+        if self.ms is None or self.image is None or not self._has_training_data():
+            self.say(tr("还不能训练：至少要两个已圈完的训练区域"))
+            return None
+        train, test, notes = split_samples(self.ms, self.image, Path(self.path).name if self.path else "")
+        if not train:
+            self.say(tr("还不能训练：至少要两个已圈完的训练区域"))
+            return None
+        if license is None:
+            lic, ok = QInputDialog.getText(self, tr("训练模型"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
+            if not ok or not lic.strip():
+                return None
+            license = lic.strip()
+        if customer is None:
+            customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；以后上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
+        # the classical method on the held-back parts: the training regions' own method, without a model
+        roi = next((r for r in self._rois() if r.checked), None)
+        cp = RECIPES["particles"].resolve({k: v for k, v in (roi.params if roi is not None else {}).items() if k != "model"})
+        classical = []
+        for smp in test:
+            lab, _c = particle_base_labels(smp.image, None, cp)
+            if lab is None:
+                lab = particles(smp.image, feature=cp["feature"], threshold=cp["threshold"], split=cp["split"], min_diameter=cp["min_diameter"],
+                                smooth=cp["smooth"])["labels"]  # fmt: skip
+            classical.append(lab)
+        job = TrainJob(train, license=license, customer=bool(customer), quality=quality or self.train_quality.currentData() or "quick",
+                       base=base_checkpoint(self._particle_model()), test=test, classical=classical)  # fmt: skip
+        self.train_result.hide()
+        self.train_use_btn.hide()
+        self.train_progress.setRange(0, 0)
+        self.train_progress.setFormat(tr("准备数据…"))
+        self.train_progress_row.show()
+        self.train_section.set_open(True)
+        job.progress.connect(self._train_log)
+        job.epoch.connect(self._train_epoch)
+        job.done.connect(self._train_done)
+        job.failed.connect(self._train_failed)
+        self._train_job = job
+        if wait:
+            job.run()
+            return self.last_training
+        self._train_thread = QThread()
+        job.moveToThread(self._train_thread)
+        self._train_thread.started.connect(job.run)
+        self._train_thread.start()
+        self._update_train_section()
+        return None
+
+    def cancel_training(self) -> None:
+        if self._train_job is not None:
+            self._train_job.cancelled = True
+            self.train_progress.setFormat(tr("正在取消…"))
+
+    def _train_log(self, line: str) -> None:
+        self.statusBar().showMessage(line, 8000)
+
+    def _train_epoch(self, k: int, n: int) -> None:
+        self.train_progress.setRange(0, n)
+        self.train_progress.setValue(k)
+        self.train_progress.setFormat(tr(f"训练中：第 {k} / {n} 轮"))
+
+    def _train_finish_thread(self) -> None:
+        if self._train_thread is not None:
+            self._train_thread.quit()
+            self._train_thread.wait()
+        self._train_thread, self._train_job = None, None
+        self.train_progress_row.hide()
+
+    def _train_done(self, res: dict[str, Any]) -> None:
+        self._train_finish_thread()
+        self.last_training = res
+        self._models_changed()  # offers the new model in the settings (and forgets the cached choice)
+        self._pmodel = False  # 我的模型 is looked up again: the new one when it was switched in
+        t = res.get("test")
+        if t:
+            verdict = tr("已启用为我的模型") if res["enabled"] else tr("没有经典方法好：未启用（文件 → 模型 里仍可选用）")
+            self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：留出区域上 F1 {t['model']['f1']:.2f}，"
+                                         f"经典方法 {t['classical']['f1']:.2f}；") + verdict)  # fmt: skip
+        else:
+            self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：没有留出的区域，无法比较；已启用"))
+        self.train_result.show()
+        self.train_use_btn.setVisible(bool(res["enabled"]))
+        self._update_train_section()
+        self.say(tr("训练完成"))
+
+    def _train_failed(self, why: str) -> None:
+        self._train_finish_thread()
+        self.train_result.setText(tr("训练没有完成：") + tr(why))
+        self.train_result.show()
+        self._update_train_section()
+
+    _before_3d: int | None = None
+
+    def _toggle_3d(self) -> None:
+        """三维 opens the 3D page; a second click goes back to the step it was opened from."""
+        if self.tabs.currentIndex() == TAB_3D:
+            back = self._before_3d if self._before_3d is not None and self._before_3d != TAB_3D else TAB_MEASURE
+            self.tabs.setCurrentIndex(back)
+        else:
+            self._before_3d = self.tabs.currentIndex()
+            self.tabs.setCurrentIndex(TAB_3D)
+        self.step_buttons[TAB_3D].setChecked(self.tabs.currentIndex() == TAB_3D)
+
     def _fix_toggled(self, tool: str, on: bool) -> None:
         if on:
             self.set_tool(tool)
@@ -2537,10 +3022,15 @@ class SemWindow(QMainWindow):
         self._changed()
 
     def _update_fix_box(self) -> None:
+        from vexel.packs.sem.examples import OBJECT_RECIPES
+
         spec = self._shown_analysis()
         an = next((a for a in self.analyses if spec is not None and a.spec.id == spec.id), None)
         show = spec is not None and spec.recipe == "particles" and an is not None and not an.error
         self.fix_box.setVisible(show)
+        self.fix_section.setVisible(spec is not None and an is not None and not an.error and spec.recipe in OBJECT_RECIPES)
+        self.fix_section.set_badge(tr(f"{len(spec.edits)} 处修正") if spec is not None and spec.edits else (tr("已核对") if spec is not None and spec.checked else ""))
+        self._update_train_section()
         if not show:
             if self.view.tool.startswith("fix_"):
                 self.set_tool("pan")
@@ -2637,6 +3127,13 @@ class SemWindow(QMainWindow):
             self.set_tool("pan")
             (x0, y0), (x1, y1) = points
             self.set_region([min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)])
+            return
+        if tool == "train_roi":
+            (x0, y0), (x1, y1) = points
+            if abs(x1 - x0) < 16 or abs(y1 - y0) < 16:
+                self.say(tr("区域太小：至少 16 × 16 像素"))
+                return
+            self.add_training_roi([min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)])
             return
         if tool == "calibrate":
             self.set_tool("pan")
@@ -3097,7 +3594,7 @@ class SemWindow(QMainWindow):
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         b.setToolTip(f"<b>{label}</b><br>" + self._preset_help(pr).replace("\n", "<br>"))
         b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        b.clicked.connect(lambda _c=False, n=name: self.recipe.setCurrentIndex(self.recipe.findData(n)))
+        b.clicked.connect(lambda _c=False, n=name: (setattr(self, "_picked", True), self.recipe.setCurrentIndex(self.recipe.findData(n))))
         n = len(self.recipe_tile)
         self._tile_grid.addWidget(b, n // 4, n % 4)
         self._tile_group.addButton(b)
@@ -3133,7 +3630,7 @@ class SemWindow(QMainWindow):
         pr = self._preset()
         rec = RECIPES[pr.recipe]
         self._want_preview()
-        self.recipe_help.setText(self._preset_help(pr))
+        self.recipe_info.set_text(self._preset_help(pr))
         while self.auto_form.rowCount():
             self.auto_form.removeRow(0)
         self._auto_widgets = {}
@@ -3144,13 +3641,25 @@ class SemWindow(QMainWindow):
             lab = QLabel(tr(prm.label))
             lab.setWordWrap(True)
             self._auto_labels[prm.name] = lab
-            self.auto_form.addRow(lab, w)
+            self.auto_form.addRow(with_info(lab, prm.help)[0] if prm.help else lab, w)
             for sig in ("currentIndexChanged", "toggled", "valueChanged"):
                 if hasattr(w, sig):
                     getattr(w, sig).connect(lambda *_a: self._param_edited())
                     break
         self._build_prep(pr.steps())
         self._mark_params()
+
+    def _show_relevant_params(self) -> None:
+        """Only the settings that matter for the chosen mode (the ring settings only for the ring
+        mode, and so on)."""
+        from vexel.packs.sem.analysis import relevant
+
+        if not getattr(self, "_auto_widgets", None):
+            return
+        rec = self._cur_recipe()
+        values = {n: _param_value(prm, w) for n, (prm, w) in self._auto_widgets.items()}
+        for n, (_prm, w) in self._auto_widgets.items():
+            self.auto_form.setRowVisible(w, relevant(rec, n, values))
 
     # -- the preset's preprocessing, before it segments ------------------------------------------
 
@@ -3178,16 +3687,21 @@ class SemWindow(QMainWindow):
             head = QHBoxLayout()
             cb = QCheckBox(f"{i + 1}. {tr(op.label)}")
             cb.setChecked(st.enabled)
-            cb.setToolTip(tr(op.help) + (("\n" + tr(op.caution)) if op.caution else ""))
+            step_info = InfoButton()
             rm = QToolButton()
             rm.setObjectName("rowDelete")
             rm.setText("✕")
             rm.setToolTip(tr("去掉这一步"))
             rm.setAutoRaise(True)
             rm.clicked.connect(lambda _c=False, j=i: QTimer.singleShot(0, lambda: self._remove_prep(j)))
-            head.addWidget(cb, 1)
+            head.addWidget(cb)
+            head.addWidget(step_info)
+            head.addStretch(1)
             head.addWidget(rm)
             bl.addLayout(head)
+            step_info.inline_label = muted("")
+            bl.addWidget(step_info.inline_label)
+            step_info.set_text(tr(op.help) + (("\n" + tr(op.caution)) if op.caution else ""))
             form = QFormLayout()
             form.setContentsMargins(18, 0, 0, 0)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -3197,10 +3711,7 @@ class SemWindow(QMainWindow):
                 w = _param_widget(prm, vals[prm.name])
                 lab = QLabel(tr(prm.label))
                 lab.setWordWrap(True)
-                if prm.help:
-                    lab.setToolTip(tr(prm.help))
-                    w.setToolTip(tr(prm.help))
-                form.addRow(lab, w)
+                form.addRow(with_info(lab, prm.help)[0] if prm.help else lab, w)
                 widgets[prm.name] = (prm, w)
                 for sig in ("currentIndexChanged", "toggled", "valueChanged"):
                     if hasattr(w, sig):
@@ -3268,22 +3779,26 @@ class SemWindow(QMainWindow):
     def _mark_params(self) -> None:
         """Changed settings in bold with their default in the tooltip; the drawer's button
         says how many are changed."""
+        self._show_relevant_params()
         pr = self._preset() if self._auto_widgets else None
         changed = {name for name, (prm, w) in self._auto_widgets.items() if _param_value(prm, w) != pr.params.get(name, prm.default)}
         prep_changed = pr is not None and self._prep_key(self._prep_steps()) != self._prep_key(pr.steps())
-        self.prep_title.setText(tr("预处理（分割前依次执行，只作用于这项测量的区域）") + (tr("（已改）") if prep_changed else ""))
-        self.prep_title.setStyleSheet("font-weight: 600;" + (" color: #2563eb;" if prep_changed else ""))
+        self.prep_title.setText(tr("预处理") + (tr("（已改）") if prep_changed else ""))
+        from vexel.ui.theme import colors
+
+        self.prep_title.setStyleSheet("font-weight: 600;" + (f" color: {colors()['accent']};" if prep_changed else ""))
         for name, (prm, _w) in self._auto_widgets.items():
             lab = self._auto_labels[name]
             on = name in changed
             lab.setText(("● " if on else "") + tr(prm.label))
-            lab.setStyleSheet("font-weight: 600; color: #2563eb;" if on else "")
-            lab.setToolTip(tr(f"默认：{self._default_text(prm, pr.params.get(name, prm.default))}") + (("\n" + tr(prm.help)) if prm.help else ""))
+            lab.setStyleSheet(f"font-weight: 600; color: {colors()['accent']};" if on else "")
+            lab.setToolTip(tr(f"默认：{self._default_text(prm, pr.params.get(name, prm.default))}"))
         n = len(changed) + int(prep_changed)
         opened = self.advanced_btn.isChecked()
         self.auto_box.setVisible(opened)
         self.advanced_btn.setText(("▾ " if opened else "▸ ") + tr("参数") + (tr(f"（{n} 项已改）") if n else tr("（默认值，可修改）")))
         self.reset_params_btn.setEnabled(bool(n))
+        self._update_prep_summary()  # the 分割 page's summary names this method's own preprocessing
 
     def _param_edited(self) -> None:
         self._mark_params()
@@ -3338,10 +3853,12 @@ class SemWindow(QMainWindow):
         self.preview_info.setText(tr("预览计算中…"))
         self.preview_info.show()
         self._preview_thread = QThread()
-        self._preview_job = _PreviewJob(m, self.image)
+        self._preview_job = _PreviewJob(m, self.image, rev)
         self._preview_job.moveToThread(self._preview_thread)
         self._preview_thread.started.connect(self._preview_job.run)
-        self._preview_job.done.connect(lambda r, expected=rev: self._preview_ready(r, rev=expected))
+        # a bound method of the window, never a lambda: Qt then runs it in the window's thread (a
+        # lambda would run in the worker's, where waiting for the worker aborts the program)
+        self._preview_job.done.connect(self._preview_ready)
         self._preview_thread.start()
         return None
 
@@ -3606,6 +4123,7 @@ class SemWindow(QMainWindow):
             self.tabs.setCurrentIndex(TAB_AUTO)
             self._auto_select = spec.id
             self._changed()
+            self.start_correcting(spec.id)
             return plan
         if choice == "adjust" and plan.recipe:
             from vexel.packs.sem.process import Step
@@ -3616,8 +4134,15 @@ class SemWindow(QMainWindow):
             self.set_region(plan.region)
             self.advanced_btn.setChecked(True)
             self.set_seg_mode("preset")  # the plan's method and settings, ready to change
+            self._train_hint = True
         elif usable:
             remember(memory_store(), plan, False)
+        if choice == "dismiss":
+            self.set_seg_mode("preset")  # the person picks the method themselves
+            self._train_hint = True
+        if self._train_hint:
+            self.say(tr("选好方法运行后，修正颗粒（点选添加、画笔），再在“训练模型”里训练"))
+            self._update_train_section()
         self.view.show_analysis([sh for an in self.analyses if not an.error for sh in an.shapes])
         return plan
 
@@ -3957,6 +4482,8 @@ class SemWindow(QMainWindow):
         self.auto_list.clear()
         for an in self.analyses:
             text = f"A{an.spec.id} {tr(RECIPES[an.spec.recipe].label) if an.spec.recipe in RECIPES else an.spec.recipe}"
+            if an.spec.purpose == "train":
+                text = f"A{an.spec.id} {tr(an.spec.name) or tr('训练区域')}" + (" ✓" if an.spec.checked else "")
             main = next(((lab, v, kind) for k, lab, v, kind in an.summary if kind in ("length", "angle") and v is not None), None)
             if an.error:
                 text += tr(f"：{an.error}")
@@ -4983,7 +5510,10 @@ class SemWindow(QMainWindow):
             parts.append(tr("已裁信息栏") if self.cal.crop_confirmed else tr("信息栏待确认"))
         if self.ms is not None:
             active = [tr(OPS[s.op].label) if s.op in OPS else s.op for s in self.ms.processing.active()]
-            parts.append(" + ".join(active) if active else tr("原图（无增强）"))
+            parts.append(tr("全图：") + (" + ".join(active) if active else tr("原图（无增强）")))
+        if getattr(self, "_prep_rows", None) is not None and hasattr(self, "recipe"):
+            own = [tr(OPS[s.op].label) for s in self._prep_steps() if s.enabled and s.op in OPS]
+            parts.append(tr("本方法：") + (" + ".join(own) if own else tr("无")))
         self.prep_summary.set_summary(tr("预处理：") + " · ".join(parts))
 
     def _sync_live_toggle(self, on: bool) -> None:

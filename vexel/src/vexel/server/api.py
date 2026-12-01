@@ -36,43 +36,13 @@ class RunRequest(BaseModel):
     in_memory: bool | None = True
 
 
-def _resolve_ui_dir(ui_dir: Path | str | None = None) -> Path | None:
-    """Locate the built unified React SPA directory (dist/ with index.html), if available."""
-    candidates: list[Path] = []
-    if ui_dir:
-        candidates.append(Path(ui_dir))
-    env_dir = os.environ.get("VEXEL_UI_DIR", "").strip()
-    if env_dir:
-        candidates.append(Path(env_dir))
-    here = Path(__file__).resolve()
-    # Check both packaged static folder and repo-root ../dist
-    candidates.extend(
-        [
-            here.parent / "ui_dist",
-            here.parents[3] / "dist",
-            here.parents[4] / "dist",
-        ]
-    )
-    for c in candidates:
-        resolved = c.expanduser().resolve()
-        if resolved.is_dir() and (resolved / "index.html").is_file():
-            return resolved
-    return None
-
-
-def create_app(ui_dir: Path | str | None = None) -> Any:
-    """Create the FastAPI application (optional dependency: ``fastapi`` + ``uvicorn``).
-
-    When a built unified React UI directory (``dist/``) is found or passed via ``ui_dir``,
-    it is served safely on ``/`` so the local desktop shell and web client share one exact UI.
-    """
+def create_app() -> Any:
+    """Create the FastAPI application (optional dependency: ``fastapi`` + ``uvicorn``)."""
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import FileResponse
 
     from vexel import __version__
 
-    ui_root = _resolve_ui_dir(ui_dir)
     app = FastAPI(title="Vexel Engine API", version=__version__)
     # only pages from this computer: any other web site could otherwise make it read local files
     app.add_middleware(CORSMiddleware, allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
@@ -83,31 +53,8 @@ def create_app(ui_dir: Path | str | None = None) -> Any:
         return {
             "status": "ok",
             "engine": "vexel-python",
-            "version": __version__,
-            "ui_served": ui_root is not None,
-            "capabilities": ["sem_ops", "sem_process", "sem_measure", "multiscale_fusion", "desktop_shell"],
             "readers": list_readers(),
             "modules": [{"id": m.id, "name": m.name, "name_en": m.name_en, "status": m.status} for m in list_modules()],
-        }
-
-    @app.get("/api/v1/workflow/schema")
-    def workflow_schema() -> dict[str, Any]:
-        return {
-            "version": "3.0",
-            "steps": [
-                {"id": "import", "order": 1, "label_zh": "① 导入", "label_en": "1. Import", "skippable": False},
-                {
-                    "id": "preprocess",
-                    "order": 2,
-                    "label_zh": "② 预处理",
-                    "label_en": "2. Preprocess",
-                    "skippable": True,
-                    "substeps": ["calibration", "databar", "enhance"],
-                },
-                {"id": "measure", "order": 3, "label_zh": "③ 测量", "label_en": "3. Measure", "skippable": True},
-                {"id": "segment", "order": 4, "label_zh": "④ 分割", "label_en": "4. Segment", "skippable": True},
-                {"id": "report", "order": 5, "label_zh": "⑤ 报告", "label_en": "5. Report", "skippable": True},
-            ],
         }
 
     @app.get("/api/v1/operators")
@@ -157,29 +104,10 @@ def create_app(ui_dir: Path | str | None = None) -> Any:
     from vexel.server.sem_api import register as register_sem
 
     register_sem(app)
-
-    if ui_root is not None:
-        index_html = ui_root / "index.html"
-
-        @app.get("/", include_in_schema=False)
-        def serve_index() -> Any:
-            return FileResponse(index_html)
-
-        @app.get("/{full_path:path}", include_in_schema=False)
-        def serve_spa(full_path: str) -> Any:
-            if full_path.startswith("api/"):
-                raise HTTPException(status_code=404, detail="API endpoint not found")
-            candidate = (ui_root / full_path).resolve()
-            if not candidate.is_relative_to(ui_root):
-                raise HTTPException(status_code=403, detail="invalid asset path")
-            if candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(index_html)
-
     return app
 
 
-def serve(host: str = "127.0.0.1", port: int = 8765, ui_dir: Path | str | None = None) -> None:
+def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     import uvicorn  # type: ignore[import-not-found]
 
-    uvicorn.run(create_app(ui_dir=ui_dir), host=host, port=port)
+    uvicorn.run(create_app(), host=host, port=port)

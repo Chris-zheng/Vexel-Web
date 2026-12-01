@@ -325,15 +325,9 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
-    if getattr(args, "legacy_qt", False):
-        from vexel.ui.app import main as gui_main
+    from vexel.ui.app import main as gui_main
 
-        return gui_main(
-            ([args.input] if args.input else [])
-            + (["--module", args.module] if args.module else [])
-            + (["--preview"] if args.preview else [])
-        )
-    return cmd_desktop(args)
+    return gui_main(([args.input] if args.input else []) + (["--module", args.module] if args.module else []) + (["--preview"] if args.preview else []))
 
 
 def cmd_policy(args: argparse.Namespace) -> int:
@@ -887,23 +881,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
               "(set VEXEL_SERVE_ROOT to limit them to one folder)", file=sys.stderr)  # fmt: skip
     from vexel.server.api import serve
 
-    serve(args.host, args.port, ui_dir=args.ui_dir)
+    serve(args.host, args.port)
     return 0
-
-
-def cmd_desktop(args: argparse.Namespace) -> int:
-    from vexel.ui.web_shell import main as web_shell_main
-
-    argv: list[str] = []
-    if args.port:
-        argv.extend(["--port", str(args.port)])
-    if args.ui_dir:
-        argv.extend(["--ui-dir", str(args.ui_dir)])
-    if args.dev_url:
-        argv.extend(["--dev-url", str(args.dev_url)])
-    if args.no_browser:
-        argv.append("--no-browser")
-    return web_shell_main(argv)
 
 
 def cmd_gateway(args: argparse.Namespace) -> int:
@@ -1213,12 +1192,14 @@ def cmd_brush(args: argparse.Namespace) -> int:
 
     from vexel.engine import Recipe
     from vexel.ops.classify import use_in_recipe
-    from vexel.ui.app import STYLE, app_icon
+    from vexel.ui.app import app_icon
     from vexel.ui.brush import BrushWindow
 
     base = Recipe.load(args.recipe)
     app = QApplication.instance() or QApplication(_sys.argv[:1])
-    app.setStyleSheet(STYLE)
+    from vexel.ui.theme import apply as apply_theme
+
+    apply_theme(app)
     app.setWindowIcon(app_icon())
     window = BrushWindow(args.input, channel=args.channel)
     written: list[Path] = []
@@ -1373,15 +1354,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="output file (default: <run>/report.html)")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("gui", help="open the unified desktop interface (use --legacy-qt for the old PySide6 window)")
-    p.add_argument("input", nargs="?", help="data to open on start (legacy Qt mode)")
-    p.add_argument("--module", help="open this module directly (legacy Qt mode)")
-    p.add_argument("--preview", action="store_true", help="open preview modules (legacy Qt mode)")
-    p.add_argument("--legacy-qt", action="store_true", help="launch the legacy native PySide6 window instead of the unified desktop UI")
-    p.add_argument("--port", type=int, default=0, help="local engine port on 127.0.0.1 (default: auto)")
-    p.add_argument("--ui-dir", default=None, help="path to built React dist/ directory")
-    p.add_argument("--dev-url", default=None, help="attach to a local Vite dev server (e.g. http://127.0.0.1:3000)")
-    p.add_argument("--no-browser", action="store_true", help="keep serving without launching a browser if QtWebEngine is absent")
+    p = sub.add_parser("gui", help="open the desktop interface")
+    p.add_argument("input", nargs="?", help="data to open on start")
+    p.add_argument("--module", help="open this module directly (see `vexel modules`)")
+    p.add_argument("--preview", action="store_true", help="also open modules still in preview (SEM); same as VEXEL_PREVIEW=1")
     p.set_defaults(func=cmd_gui)
 
     p = sub.add_parser("probe", help="fingerprint a dataset: statistics, motion, objects, channel roles")
@@ -1410,15 +1386,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="HTTP API of the engine for the web workbench (needs the 'web' extra; local only by default)")
     p.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1: this computer only)")
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--ui-dir", default=None, help="optional path to built React dist/ directory to serve the unified Web UI")
     p.set_defaults(func=cmd_serve)
-
-    p = sub.add_parser("desktop", help="launch the unified Web UI in a local desktop window backed by the Python engine")
-    p.add_argument("--port", type=int, default=0, help="local engine port on 127.0.0.1 (default: auto)")
-    p.add_argument("--ui-dir", default=None, help="path to built React dist/ directory")
-    p.add_argument("--dev-url", default=None, help="attach to a local Vite dev server (e.g. http://127.0.0.1:3000)")
-    p.add_argument("--no-browser", action="store_true", help="keep serving without launching a browser if QtWebEngine is absent")
-    p.set_defaults(func=cmd_desktop)
 
     p = sub.add_parser("gateway", help="the AI gateway (server side): serve it; organisations, invites, usage (needs the 'gateway' extra)")
     gsub = p.add_subparsers(dest="gateway_command", required=True)

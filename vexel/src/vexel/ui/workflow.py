@@ -56,7 +56,7 @@ WORKFLOW_LABELS: dict[WorkflowStep, str] = {
 
 WORKFLOW_TIPS: dict[WorkflowStep, str] = {
     WorkflowStep.IMPORT: "打开或切换 SEM 图像（1）",
-    WorkflowStep.PREPROCESS: "校准、信息栏裁切、去条纹、平滑降噪、均一化与多尺度融合，可跳过（2）",
+    WorkflowStep.PREPROCESS: "标定、信息栏裁切、去条纹、平滑降噪、均一化，可跳过（2）",
     WorkflowStep.MEASURE: "手动长度、面积、角度、剖面测量，可跳过（3）",
     WorkflowStep.SEGMENT: "自动分割与统计（智能规划、模型或规则预设），可跳过（4）",
     WorkflowStep.REPORT: "按实际完成的步骤动态生成并导出报告，可跳过（5）",
@@ -66,7 +66,7 @@ WORKFLOW_TIPS: dict[WorkflowStep, str] = {
 TAB_CALIBRATION, TAB_DATABAR, TAB_PROCESSING, TAB_MEASURE, TAB_AUTO, TAB_REPORT, TAB_3D = range(7)
 
 PREP_SUBTABS: tuple[tuple[int, str, str], ...] = (
-    (TAB_CALIBRATION, "校准", "像素尺寸与比例尺标定（可跳过以像素为单位）"),
+    (TAB_CALIBRATION, "标定", "像素尺寸与比例尺标定（可跳过以像素为单位）"),
     (TAB_DATABAR, "信息栏", "裁切底部仪器信息栏（可跳过保留全图）"),
     (TAB_PROCESSING, "图像增强", "去条纹、去背景/均一化、平滑降噪、多尺度特征融合增强"),
 )
@@ -136,7 +136,7 @@ class WorkflowBar(QFrame):
     """Five-step clickable non-blocking stepper bar + contextual Preprocess breadcrumb.
 
     Top row:    ① 导入 ✓   [② 预处理] [③ 测量] [④ 分割] [⑤ 报告]
-    Sub-row:    校准 ✓  ·  信息栏  ·  图像增强  (visible only while on ② 预处理)
+    Sub-row:    标定 ✓  ·  信息栏  ·  图像增强  (visible only while on ② 预处理)
     """
 
     step_clicked = Signal(int)  # WorkflowStep value
@@ -197,7 +197,7 @@ class WorkflowBar(QFrame):
         self.prep_links.setTextFormat(Qt.TextFormat.RichText)
         self.prep_links.setOpenExternalLinks(False)
         self.prep_links.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.prep_links.setToolTip(tr("点击切换预处理子项：校准、信息栏裁切、图像增强"))
+        self.prep_links.setToolTip(tr("点击切换预处理子项：标定、信息栏裁切、图像增强"))
         self.prep_links.linkActivated.connect(lambda href: self.substep_clicked.emit(int(href)))
         sub.addWidget(self.prep_links)
         sub.addStretch(1)

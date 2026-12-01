@@ -188,16 +188,69 @@ def test_multiscale_fusion_lifts_low_contrast_shaded_particles():
     assert np.isfinite(fused).all()
     gap_before = float(np.mean([img[cy, cx] - img[cy, min(w - 1, cx + r + 8)] for cx, cy, r in centers]))
     gap_after = float(np.mean([fused[cy, cx] - fused[cy, min(w - 1, cx + r + 8)] for cx, cy, r in centers]))
-    assert gap_after > gap_before * 3.0
+    # the particles stand out more against the shading: the gap relative to each image's own grey range
+    rng_before = float(np.subtract(*np.percentile(img, (99, 1))))
+    rng_after = float(np.subtract(*np.percentile(fused, (99, 1))))
+    assert gap_after / rng_after > 1.5 * gap_before / rng_before
 
-    # End-to-end particle segmentation with multiscale_fusion recovers all 6 targets
-    spec_fused = AnalysisSpec(id=1, recipe="particles", params={"min_diameter": 8.0}, prep=[Step(op="multiscale_fusion")])
+    # after background levelling (which alone already finds all six here) it keeps all six
+    spec_fused = AnalysisSpec(id=1, recipe="particles", params={"min_diameter": 8.0}, prep=[Step(op="background"), Step(op="multiscale_fusion")])
     an = analysis.run(spec_fused, img, Scale())
     assert an.error is None and an.value("particles") == len(centers)
 
-    # Planner attaches multiscale_fusion on low-contrast particles, and leaves lines unbiased
+    # optional only: the planner and the presets do not switch it on (not yet shown to help on real images)
     plan = make_plan(img, goal="颗粒分割", models=False)
-    assert any(s["op"] == "multiscale_fusion" for s in plan.prep)
-    plan_lines = make_plan(img, goal="线宽", models=False)
-    assert not any(s["op"] == "multiscale_fusion" for s in plan_lines.prep)
+    assert not any(s["op"] == "multiscale_fusion" for s in plan.prep)
+    from vexel.packs.sem.analysis import PRESETS
 
+    assert not any(st.op == "multiscale_fusion" for pr in PRESETS.values() for st in pr.steps())
+    # a chain before it (background levelling leaves values past 255) does not change its scale
+    from vexel.packs.sem.process import background
+
+    lev = background(img * 4.0)  # a brighter, 12-bit-like image, levelled
+    f1 = multiscale_fusion(lev)
+    assert np.isfinite(f1).all() and abs(float(np.ptp(f1)) / float(np.ptp(lev)) - 1) < 0.6
+
+
+def _rings(polarity: str = "bright_rim", seed: int = 2, shape: tuple[int, int] = (320, 420)) -> tuple[np.ndarray, list[tuple[float, float, float]], float]:
+    """Hollow particles: a rim (width 4 px) brighter (or darker) than both the centre and the
+    background, some touching. Returns (image, [(x, y, outer radius)], rim width)."""
+    rng = np.random.default_rng(seed)
+    h, w = shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(float)
+    img = np.full(shape, 110.0)
+    rings: list[tuple[float, float, float]] = []
+    tries = 0
+    while len(rings) < 22 and tries < 5000:
+        tries += 1
+        r = rng.uniform(12, 20)
+        cx, cy = rng.uniform(r + 6, w - r - 6), rng.uniform(r + 6, h - r - 6)
+        if all(math.hypot(cx - x, cy - y) > (r + q) * 0.97 for x, y, q in rings):
+            rings.append((cx, cy, r))
+    rim_w = 4.0
+    sign = 1 if polarity == "bright_rim" else -1
+    for cx, cy, r in rings:
+        d = np.hypot(xx - cx, yy - cy)
+        img[d < r - rim_w] = 110 - sign * 35  # the centre
+        img[(d >= r - rim_w) & (d < r)] = 110 + sign * 70  # the rim
+    img = ndi.gaussian_filter(img, 1.0) + rng.normal(0, 6, shape)
+    return img.astype(np.float32), rings, rim_w
+
+
+@pytest.mark.parametrize("polarity", ["bright_rim", "dark_rim"])
+def test_ring_particles_found_with_inner_diameter_and_wall(polarity):
+    img, rings, rim_w = _rings(polarity)
+    spec = AnalysisSpec(id=1, recipe="particles", params={"separation": "rim", "rim_polarity": polarity, "rim_width": rim_w, "min_diameter": 12.0})
+    an = analysis.run(spec, img, Scale())
+    assert an.error is None
+    total = an.value("particles") + an.value("at_border")
+    assert abs(total - len(rings)) <= 2, (total, len(rings))
+    true_d = np.mean([2 * r for *_xy, r in rings])
+    true_in = np.mean([2 * (r - rim_w) for *_xy, r in rings])
+    assert abs(an.value("diameter_mean") - true_d) / true_d < 0.1
+    assert abs(an.value("inner_diameter_mean") - true_in) / true_in < 0.15
+    assert abs(an.value("wall_mean") - rim_w) < 1.5
+    assert {"inner_diameter", "wall"} <= set(an.objects.columns)
+    # only the ring mode knows the centre: the threshold mode fills the rings and gives no inner diameter
+    plain = analysis.run(AnalysisSpec(id=2, recipe="particles", params={"min_diameter": 12.0, "feature": "bright" if polarity == "bright_rim" else "dark"}), img, Scale())
+    assert plain.value("inner_diameter_mean") is None

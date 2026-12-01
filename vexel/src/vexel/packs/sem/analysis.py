@@ -65,6 +65,7 @@ class AnalysisSpec(BaseModel):
     checked: bool = False  # a person checked every particle: usable as training data even without edits
     prep: list[Step] = Field(default_factory=list)  # this measurement's own preprocessing, run on its region before it segments
     preset: str = ""  # the preset (PRESETS) it was made from, if any
+    purpose: str = ""  # "train": a training region - every particle inside outlined, for training a model (not a result)
 
 
 @dataclass
@@ -223,20 +224,34 @@ def _holes(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
     return an
 
 
-def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, sy: float, p: dict[str, Any], spec: AnalysisSpec) -> Analysis:
-    from vexel.packs.sem.objects import particles
-
-    s = math.sqrt(sx * sy)
-    labels = None
+def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any]) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The particles of a region before any correction, by the measurement's way of finding them:
+    (labels, ring centres). Labels are None for the plain threshold route (``objects.particles``
+    finds them while measuring); centres only for the ring mode. The same for measuring and for
+    making training labels."""
     if p.get("model"):
         from vexel.plugins import load_model
 
         labels = load_model(p["model"]).instances(np.asarray(a, np.float32), 0)
-    if labels is None and p["separation"] == "edge":
+        return (np.where(mask, 0, labels) if mask is not None else labels), None
+    if p["separation"] == "rim":
+        from vexel.packs.sem.segment import rim_labels
+
+        return rim_labels(a, polarity=p["rim_polarity"], rim_width=p["rim_width"], gap=p["rim_gap"], min_diameter=p["min_diameter"],
+                          sensitivity=p["rim_sensitivity"], merge=p["rim_merge"], mask=mask)  # fmt: skip
+    if p["separation"] == "edge":
         from vexel.packs.sem.segment import edge_labels
 
-        labels = edge_labels(a, feature=p["feature"], min_diameter=p["min_diameter"], edge_strength=p["edge_strength"], split=p["split_level"],
-                             merge=p["merge_level"], mask=mask)  # fmt: skip
+        return edge_labels(a, feature=p["feature"], min_diameter=p["min_diameter"], edge_strength=p["edge_strength"], split=p["split_level"],
+                           merge=p["merge_level"], mask=mask), None  # fmt: skip
+    return None, None
+
+
+def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, sy: float, p: dict[str, Any], spec: AnalysisSpec) -> Analysis:
+    from vexel.packs.sem.objects import particles
+
+    s = math.sqrt(sx * sy)
+    labels, centres = particle_base_labels(a, mask, p)
     status: list[str] = []
     if spec.edits:
         from vexel.packs.sem.corrections import apply
@@ -248,6 +263,16 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
     res = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask,
                     solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
+    shell: list[tuple[float | None, float | None]] = []
+    if centres is not None:
+        # a ring's centroid lies in its centre: the label there is the particle; its centre's area gives
+        # the inner diameter, and the wall is half the difference of the two diameters
+        lab = res["labels"]
+        for q in res["particles"]:
+            k = int(lab[min(int(round(q["y"])), lab.shape[0] - 1), min(int(round(q["x"])), lab.shape[1] - 1)])
+            inner = float((centres & (lab == k)).sum()) if k else 0.0
+            d_in = 2 * math.sqrt(inner / math.pi) if inner else None
+            shell.append((d_in, (q["eq_diameter"] - d_in) / 2 if d_in else None))
     if p.get("model"):
         an.warnings.insert(0, f"颗粒由模型 {p['model']} 找出（尺寸与形状按同样方法测量）")
     if spec.edits:
@@ -263,15 +288,37 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
                        ("d10_v", "d10（体积）", L(sm["d10_v"]), "length"), ("d50_v", "d50（体积）", L(sm["d50_v"]), "length"), ("d90_v", "d90（体积）", L(sm["d90_v"]), "length"),
                        ("agglomerated", "相互接触的比例", sm["agglomerated"], "ratio"), ("area_fraction", "面积分数", sm["area_fraction"], "ratio")]  # fmt: skip
         an.summary += [(f"class_{c}", f"分类：{CLASS_NAMES[c]}", sm[f"class_{c}"], "count") for c in CLASSES]
+        ins = [d for d, _w in shell if d is not None]
+        walls = [wl for _d, wl in shell if wl is not None]
+        if ins:
+            an.summary += [("inner_diameter_mean", "内径（平均）", L(float(np.mean(ins))), "length"),
+                           ("wall_mean", "壁厚（平均）", L(float(np.mean(walls))), "length"),
+                           ("wall_sd", "壁厚（标准差）", L(float(np.std(walls, ddof=1))) if len(walls) > 1 else None, "length")]  # fmt: skip
     rows = []
     for i, q in enumerate(res["particles"], start=1):
         rows.append({"particle": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "eq_diameter": q["eq_diameter"] * s, "area": q["area"] * sx * sy,
                      "feret_max": q["feret_max"] * s, "feret_min": q["feret_min"] * s, "circularity": q["circularity"],
                      "aspect_ratio": q["aspect_ratio"], "solidity": q["solidity"], "convexity": q["convexity"], "grey": q["grey"],
                      "touching": q["touching"], "class": q["class"], "reason": q["reason"]})  # fmt: skip
+        if shell:
+            d_in, wall = shell[i - 1]
+            rows[-1].update(inner_diameter=d_in * s if d_in else None, wall=wall * s if wall else None)
         if len(q["outline"]) > 2:
             pts = (np.asarray(q["outline"]) + [X0, Y0])[:: max(1, len(q["outline"]) // 60)].tolist()
             an.shapes.append(("polygon", pts, CLASS_COLOURS[q["class"]], (q["x"] + X0, q["y"] + Y0), ""))
+    if spec.purpose == "train":
+        from skimage.measure import find_contours
+
+        lab = res["labels"]
+        h, w = lab.shape
+        edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+        for k in edge[edge > 0]:
+            cs = find_contours(np.pad(lab == k, 1).astype(float), 0.5)
+            if cs:
+                o = max(cs, key=len)[:, ::-1] - 1 + [X0, Y0]
+                cy, cx = np.argwhere(lab == k).mean(0)
+                an.shapes.append(("polygon", o[:: max(1, len(o) // 60)].tolist(), CLASS_COLOURS["agglomerate"], (cx + X0, cy + Y0), ""))
+        an.extra["cut_particles"] = int((edge > 0).sum())
     an.objects = pd.DataFrame(rows)
     return an
 
@@ -546,13 +593,21 @@ RECIPES: dict[str, Recipe] = {
                   help="阈值：经典方法。模型：用导入的模型找颗粒并分开接触、叠加的颗粒，尺寸和形状仍按同样的方法测量；用模型时“颗粒是”“阈值”“分开”“平滑”不起作用"),
             FEATURE,
             Param("separation", "分割方式", "choice", "threshold", (("threshold", "灰度阈值（分散的颗粒）"),
-                                                                ("edge", "亮边屏障（叠压的颗粒）")),
+                                                                ("edge", "亮边屏障（叠压的颗粒）"),
+                                                                ("rim", "环形（亮边暗心或暗边亮心）")),
                   help="亮边屏障：按颗粒边缘的亮边、缝隙与梯度划界，适合挤在一起、相互压盖、面上明暗不均的颗粒；阈值：颗粒与背景灰度分明时"),
             Param("threshold", "阈值", "choice", "mid", (("mid", "全图（两类灰度的中点）"), ("local", "局部（亮度不均时）")), help="只用于灰度阈值方式"),
             Param("split", "分开相互接触的颗粒", "bool", True, help="只用于灰度阈值方式"),
             Param("edge_strength", "边缘权重", "float", 0.7, lo=0, hi=1, step=0.05, help="只用于亮边屏障：亮边与缝隙相对灰度梯度的权重"),
             Param("split_level", "拆分程度", "float", 0.55, lo=0, hi=1, step=0.05, help="只用于亮边屏障：越大拆得越细（颗粒内部有弱边时）"),
             Param("merge_level", "合并程度", "float", 0.5, lo=0, hi=1, step=0.05, help="只用于亮边屏障：越大越容易把边界很弱的相邻块并成一个颗粒"),
+            Param("rim_polarity", "环是", "choice", "bright_rim", (("bright_rim", "亮边、暗心"), ("dark_rim", "暗边、亮心")),
+                  help="只用于环形方式：颗粒的边比中心亮（空心球、病毒衣壳、负染的囊泡），或比中心暗"),
+            Param("rim_width", "环宽（像素）", "float", 3.0, lo=1, hi=100, step=0.5, help="只用于环形方式：亮（暗）边大约多宽"),
+            Param("rim_gap", "补缺口（像素）", "float", 2.0, lo=0, hi=20, step=1, help="只用于环形方式：环上比这窄的缺口先补上；缺口更宽的环找不到"),
+            Param("rim_sensitivity", "环的灵敏度", "float", 0.5, lo=0, hi=1, step=0.05, help="只用于环形方式：越大越能找出较淡的环，也越容易把纹理当成环"),
+            Param("rim_merge", "合并内部纹理", "float", 0.0, lo=0, hi=1, step=0.05,
+                  help="只用于环形方式：大颗粒内部有纹理、一个颗粒被分成几块时调高；会把相互接触的环并在一起，默认关"),
             Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
             Param("smooth", "平滑（像素）", "float", 0.5, lo=0, hi=10, step=0.5, help="平滑会让小颗粒的轮廓向内收：颗粒小于 15 像素时不要超过 0.5"),
             Param("solidity_min", "不规则：凸度低于", "float", 0.85, lo=0, hi=1, step=0.05, help="面积 / 凸包面积；破碎、有棱角或粘连的颗粒较低"),
@@ -648,13 +703,17 @@ PRESETS: dict[str, Preset] = {
         Preset("lines", RECIPES["lines"].label, "lines", prep=[_st("line_level"), _st("destripe", strength=0.8)],
                help="先逐行校平、傅里叶去条纹（去掉扫描条纹），再提取亚像素线边缘"),
         Preset("holes", RECIPES["holes"].label, "holes", prep=[_st("background")], help="先扣除背景的大范围亮度不均，再测孔"),
-        Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background"), _st("multiscale_fusion")],
-               help="先扣除背景亮度不均并执行多尺度特征融合自适应增强，再按灰度阈值分割，兼顾高对比与低对比度颗粒"),
+        Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background")],
+               help="先扣除背景亮度不均，再按灰度阈值分割，适合分散在基底上、与背景对比分明的颗粒"),
         Preset("particles_edge", "叠压颗粒（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
                prep=[_GAUSS(0.75)],
                short="叠压颗粒", help="二次电子像中挤在一起、相互压盖的颗粒或晶体：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并"),
-        Preset("pores", RECIPES["pores"].label, "pores", prep=[_st("background"), _st("multiscale_fusion")]),
-        Preset("fibres", RECIPES["fibres"].label, "fibres", prep=[_st("background"), _st("multiscale_fusion")]),
+        Preset("particles_rim", "环形颗粒（亮边暗心）", "particles", params={"separation": "rim", "min_diameter": 12.0},
+               prep=[_st("background")], short="环形颗粒",
+               help="边比中心亮（或暗）的颗粒：空心球、病毒衣壳、负染的囊泡与外泌体。先找出亮（暗）边，补上小缺口，每个被围住的中心向外长到边的外缘；"
+                    "相邻颗粒在共用的边中间分开。还给出每个颗粒的内径与壁厚"),
+        Preset("pores", RECIPES["pores"].label, "pores", prep=[_st("background")]),
+        Preset("fibres", RECIPES["fibres"].label, "fibres", prep=[_st("background")]),
         Preset("traces", RECIPES["traces"].label, "traces", prep=[_st("background")]),
         Preset("layers", RECIPES["layers"].label, "layers", prep=[_GAUSS(0.8)]),
         Preset("layers_curved", "弯曲、弱对比的层", "layers", params={"geometry": "curved", "orientation": "auto"},
@@ -668,6 +727,27 @@ PRESETS: dict[str, Preset] = {
         Preset("tip", RECIPES["tip"].label, "tip"),
     ]
 }  # fmt: skip
+
+# settings that matter only for some values of another setting: recipe -> {setting: (controlling setting, values)}
+DEPENDS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
+    "particles": {
+        "threshold": ("separation", ("threshold",)), "split": ("separation", ("threshold",)),
+        "edge_strength": ("separation", ("edge",)), "split_level": ("separation", ("edge",)), "merge_level": ("separation", ("edge",)),
+        "rim_polarity": ("separation", ("rim",)), "rim_width": ("separation", ("rim",)), "rim_gap": ("separation", ("rim",)),
+        "rim_sensitivity": ("separation", ("rim",)), "rim_merge": ("separation", ("rim",)),
+    },
+    "nested": {
+        "membrane": ("parent", ("membrane",)), "margin": ("parent", ("ring",)), "ring_min": ("parent", ("ring",)),
+        "ring_max": ("parent", ("ring",)), "sensitivity": ("parent", ("ring",)),
+        "contrast_z": ("child_method", ("robust",)), "child_smooth": ("child_method", ("robust",)),
+    },
+}  # fmt: skip
+
+
+def relevant(recipe: str, name: str, values: dict[str, Any]) -> bool:
+    """Whether setting ``name`` of ``recipe`` matters with these values of the others."""
+    dep = DEPENDS.get(recipe, {}).get(name)
+    return dep is None or values.get(dep[0]) in dep[1]
 
 MIN_CONTRAST = 1.5  # contrast to noise below which a region is taken for noise (pure noise: 0.5-1.1; real images: 4.5 and up)
 
@@ -737,7 +817,8 @@ def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | No
         an = rec.run(a, m, X0, Y0, scale.sx, scale.sy, p, spec)
     except ValueError as e:
         return Analysis(spec=spec, error=str(e))
-    an.shapes.insert(0, ("polygon", [[X0, Y0], [X1, Y0], [X1, Y1], [X0, Y1]], COLOURS["region"], (X0, Y0), f"A{spec.id} {spec.recipe}"))
+    label = f"A{spec.id} {spec.name}" if spec.purpose == "train" and spec.name else f"A{spec.id} {spec.recipe}"
+    an.shapes.insert(0, ("polygon", [[X0, Y0], [X1, Y0], [X1, Y1], [X0, Y1]], COLOURS["region"], (X0, Y0), label))
     an.extra["region"] = [X0, Y0, X1, Y1]
     return an
 
@@ -758,7 +839,7 @@ def summary_table(analyses: list[Analysis], unit: str, f: float) -> pd.DataFrame
     return pd.DataFrame(rows)
 
 
-LENGTH_COLUMNS = {"position", "cd", "cd_sd_along", "ler_left_3sigma", "ler_left_3sigma_unbiased", "ler_right_3sigma", "ler_right_3sigma_unbiased",
+LENGTH_COLUMNS = {"inner_diameter", "wall", "position", "cd", "cd_sd_along", "ler_left_3sigma", "ler_left_3sigma_unbiased", "ler_right_3sigma", "ler_right_3sigma_unbiased",
                   "lwr_3sigma", "lwr_3sigma_unbiased", "x", "y", "diameter", "eq_diameter", "major", "minor", "fit_residual", "feret_max",
                   "feret_min", "top", "bottom", "thickness", "sd", "min", "max", "length_along", "roughness_3sigma", "roughness_3sigma_unbiased", "depth",
                   "width", "clearance", "x2", "y2", "width_box", "height_box"}  # fmt: skip
@@ -784,4 +865,4 @@ def objects_table(analyses: list[Analysis], unit: str, f: float) -> pd.DataFrame
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "PRESETS", "RECIPES", "Preset", "preprocess", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]
+__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "DEPENDS", "PRESETS", "relevant", "RECIPES", "Preset", "preprocess", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]

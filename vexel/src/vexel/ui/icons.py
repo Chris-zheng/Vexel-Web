@@ -1,0 +1,189 @@
+"""Line icons for the toolbar and tool menus, painted with QPainter (no image files): one stroke
+style, in the theme's text colour, and in the accent colour when the tool is chosen.
+
+``icon(name)`` -> QIcon (normal and checked states, 1x and 2x). Names: the measuring tools
+(``pan``, ``outline``, ``line``, ``point``, ``polyline``, ``polygon``, ``freehand``, ``brush``,
+``wand``, ``angle``, ``circle``, ``ellipse``, ``profile``) and ``open``, ``more``, ``undo``,
+``clear``, ``live``.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+from qtpy.QtCore import QPointF, QRectF, Qt
+from qtpy.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+
+def _pen(c: QColor, w: float = 1.7) -> QPen:
+    p = QPen(c, w)
+    p.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return p
+
+
+def _open(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(3.5, 7))
+    for x, y in ((3.5, 18.5), (19, 18.5), (20.5, 10), (9.5, 10), (8, 7), (3.5, 7)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _pan(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(6, 3.5))
+    for x, y in ((6, 18), (10, 14.5), (12.8, 20.5), (15.3, 19.4), (12.6, 13.4), (17.8, 13.2), (6, 3.5)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _outline(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(12, 4))
+    path.cubicTo(QPointF(19, 4), QPointF(21, 10), QPointF(18, 15))
+    path.cubicTo(QPointF(15, 20), QPointF(7, 21), QPointF(5, 15))
+    path.cubicTo(QPointF(3, 9), QPointF(6, 4), QPointF(12, 4))
+    p.drawPath(path)
+    p.setBrush(c)
+    p.drawEllipse(QPointF(12, 12), 1.8, 1.8)
+
+
+def _line(p: QPainter, c: QColor) -> None:
+    p.drawLine(QPointF(4, 18), QPointF(20, 6))
+    for x, y in ((4, 18), (20, 6)):
+        p.drawLine(QPointF(x - 1.8, y - 2.4), QPointF(x + 1.8, y + 2.4))
+
+
+def _point(p: QPainter, c: QColor) -> None:
+    p.setBrush(c)
+    for x, y in ((7, 8), (16, 6.5), (11.5, 14), (18, 17), (6, 18)):
+        p.drawEllipse(QPointF(x, y), 1.9, 1.9)
+
+
+def _more(p: QPainter, c: QColor) -> None:
+    for x, y in ((5, 5), (13, 5), (5, 13), (13, 13)):
+        p.drawRoundedRect(QRectF(x, y, 6, 6), 1.5, 1.5)
+
+
+def _undo(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(8, 9))
+    path.lineTo(15, 9)
+    path.cubicTo(QPointF(21, 9), QPointF(21, 18), QPointF(15, 18))
+    path.lineTo(9, 18)
+    p.drawPath(path)
+    p.drawLine(QPointF(8, 9), QPointF(11.5, 5.5))
+    p.drawLine(QPointF(8, 9), QPointF(11.5, 12.5))
+
+
+def _clear(p: QPainter, c: QColor) -> None:
+    p.drawLine(QPointF(4.5, 7), QPointF(19.5, 7))
+    p.drawLine(QPointF(9.5, 7), QPointF(10, 4.5))
+    p.drawLine(QPointF(10, 4.5), QPointF(14, 4.5))
+    p.drawLine(QPointF(14, 4.5), QPointF(14.5, 7))
+    path = QPainterPath(QPointF(6.5, 7))
+    for x, y in ((7.5, 20), (16.5, 20), (17.5, 7)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _live(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(13.5, 3))
+    for x, y in ((6, 13.5), (11.5, 13.5), (10, 21), (18, 10), (12.5, 10), (13.5, 3)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _polyline(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(4, 18))
+    for x, y in ((9, 8), (14, 15), (20, 5)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _polygon(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(5, 8))
+    for x, y in ((14, 4.5), (20, 12), (15, 20), (6, 17), (5, 8)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+def _freehand(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(4, 16))
+    path.cubicTo(QPointF(7, 6), QPointF(11, 20), QPointF(14, 10))
+    path.cubicTo(QPointF(16, 4), QPointF(19, 9), QPointF(20, 12))
+    p.drawPath(path)
+
+
+def _brush(p: QPainter, c: QColor) -> None:
+    p.drawLine(QPointF(20, 4), QPointF(11, 13))
+    path = QPainterPath(QPointF(11, 13))
+    path.cubicTo(QPointF(7, 12), QPointF(5, 15), QPointF(5, 19))
+    path.cubicTo(QPointF(9, 19.5), QPointF(12.5, 17.5), QPointF(11, 13))
+    p.drawPath(path)
+
+
+def _wand(p: QPainter, c: QColor) -> None:
+    p.drawLine(QPointF(4, 20), QPointF(14, 10))
+    for a in range(4):
+        ang = a * math.pi / 2 + math.pi / 4
+        p.drawLine(QPointF(17 + 1.6 * math.cos(ang), 7 + 1.6 * math.sin(ang)), QPointF(17 + 3.6 * math.cos(ang), 7 + 3.6 * math.sin(ang)))
+
+
+def _angle(p: QPainter, c: QColor) -> None:
+    p.drawLine(QPointF(4, 19), QPointF(20, 19))
+    p.drawLine(QPointF(4, 19), QPointF(15, 5))
+    p.drawArc(QRectF(-3, 12, 14, 14), 0, int(52 * 16))
+
+
+def _circle(p: QPainter, c: QColor) -> None:
+    p.drawEllipse(QPointF(12, 12), 7.5, 7.5)
+
+
+def _ellipse(p: QPainter, c: QColor) -> None:
+    p.drawEllipse(QPointF(12, 12), 8.5, 5.5)
+
+
+def _profile(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(3.5, 17))
+    for x, y in ((7, 17), (9, 7), (15, 7), (17, 17), (20.5, 17)):
+        path.lineTo(x, y)
+    p.drawPath(path)
+
+
+PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
+    "open": _open, "pan": _pan, "outline": _outline, "line": _line, "point": _point, "more": _more, "undo": _undo,
+    "clear": _clear, "live": _live, "polyline": _polyline, "polygon": _polygon, "freehand": _freehand, "brush": _brush,
+    "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile,
+}  # fmt: skip
+
+
+def _pix(name: str, colour: str, scale: int) -> QPixmap:
+    pm = QPixmap(24 * scale, 24 * scale)
+    pm.setDevicePixelRatio(scale)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    c = QColor(colour)
+    p.setPen(_pen(c))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    PAINTERS[name](p, c)
+    p.end()
+    return pm
+
+
+def icon(name: str) -> QIcon:
+    """The icon ``name`` in the current theme's colours (normal; checked in the accent colour)."""
+    from vexel.ui.theme import colors
+
+    c = colors()
+    ic = QIcon()
+    if name not in PAINTERS:
+        return ic
+    for scale in (1, 2):
+        ic.addPixmap(_pix(name, c["muted"], scale), QIcon.Mode.Normal, QIcon.State.Off)
+        ic.addPixmap(_pix(name, c["accent"], scale), QIcon.Mode.Normal, QIcon.State.On)
+        ic.addPixmap(_pix(name, c["accent"], scale), QIcon.Mode.Active, QIcon.State.On)
+        ic.addPixmap(_pix(name, c["faint"], scale), QIcon.Mode.Disabled, QIcon.State.Off)
+    return ic
+
+
+__all__ = ["PAINTERS", "icon"]

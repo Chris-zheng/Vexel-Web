@@ -19,6 +19,9 @@ from qtpy.QtWidgets import QApplication  # noqa: E402
 def app():
     QCoreApplication.setOrganizationName("VexelTests")
     application = QApplication.instance() or QApplication([])
+    from vexel.ui.theme import apply
+
+    apply(application, dark=False)
     yield application
     _flush_deletes()
 
@@ -37,7 +40,7 @@ def _visible_controls(w) -> int:
     from qtpy.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QSlider, QTabBar, QToolButton
 
     n = sum(
-        c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar))
+        c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar)) and c.objectName() != "infoButton"  # ⓘ: help only
         for cls in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QSlider)
         for c in w.findChildren(cls)
     )
@@ -122,11 +125,11 @@ def test_preferences_presets_persistence_and_conflict_detection(tmp_path, monkey
     assert {"toggle_split", "toggle_overlay"}.issubset(set(conflicts[bad["toggle_overlay"].lower()]))
 
     # Persistence roundtrip
-    saved = save_prefs({**prefs, "live_debounce_ms": 80, "wheel_sensitivity": "high"})
+    saved = save_prefs({**prefs, "live_debounce_ms": 80, "wheel_sensitivity": "fine"})
     assert saved["live_debounce_ms"] == 80
     reloaded = load_prefs()
     assert reloaded["live_debounce_ms"] == 80
-    assert reloaded["wheel_sensitivity"] == "high"
+    assert reloaded["wheel_sensitivity"] == "fine"
 
 
 def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path, monkeypatch):
@@ -174,7 +177,12 @@ def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path
         _dispose(w)
 
 
-def test_sem_quick_prep_strip_and_multiscale_fusion_summary(app, tmp_path, monkeypatch):
+def test_sem_quick_prep_strip_and_preprocessing_summary(app, tmp_path, monkeypatch):
+    """The quick switches turn whole-image corrections on and off (they really change the image);
+    segmentation-only steps are not offered there; the 分割 page's summary names both the
+    whole-image steps and the method's own preprocessing."""
+    import numpy as np
+
     from vexel.ui.sem_window import TAB_AUTO, TAB_PROCESSING
 
     w = _open_sample(tmp_path, monkeypatch, app)
@@ -183,19 +191,23 @@ def test_sem_quick_prep_strip_and_multiscale_fusion_summary(app, tmp_path, monke
         app.processEvents()
         assert w.tabs.currentIndex() == TAB_PROCESSING
         assert w.quick_prep.isVisible()
+        assert set(w.quick_prep.buttons) == {"destripe", "background", "denoise"}
+        assert w.op_choice.findData("multiscale_fusion") < 0 and w.op_choice.findData("local_contrast") < 0
 
-        # Toggle multiscale_fusion via QuickPrepStrip
-        w.quick_prep.buttons["multiscale_fusion"].click()
+        before = np.array(w.result.analysis, copy=True) if getattr(w, "result", None) is not None else None
+        w.quick_prep.buttons["denoise"].click()
         app.processEvents()
-        active_ops = [s.op for s in w.ms.processing.active()]
-        assert "multiscale_fusion" in active_ops
+        assert "denoise" in [s.op for s in w.ms.processing.active()]
+        if before is not None and getattr(w, "result", None) is not None:
+            assert not np.array_equal(before, w.result.analysis)
 
-        # Jump to Segment: PreprocessSummaryBar reflects active multiscale_fusion
         w.tabs.setCurrentIndex(TAB_AUTO)
+        w.set_seg_mode("preset")
+        w.recipe_tile["particles_edge"].click()
         app.processEvents()
-        assert "多尺度" in w.prep_summary.text.text()
+        text = w.prep_summary.text.text()
+        assert "全图" in text and "去噪" in text and "本方法" in text
 
-        # Clicking "调整预处理" returns to Preprocess
         w.prep_summary.edit_btn.click()
         app.processEvents()
         assert w.tabs.currentIndex() in (TAB_PROCESSING, 0, 1)
