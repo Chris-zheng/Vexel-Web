@@ -565,3 +565,18 @@ export function validateDeclarativeTrainJob(
 
   return { ok: true, job, classNames, manifest: manifestObj };
 }
+
+/** A URL a user may point the server at (their local Python engine or Ollama): this computer, or
+ * a public host - never another machine on the private network nor a cloud metadata address. */
+export function isAllowedEngineUrl(urlStr: string): boolean {
+  let host = '';
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  return !isBlockedPrivateOrMetadataHost(urlStr);
+}

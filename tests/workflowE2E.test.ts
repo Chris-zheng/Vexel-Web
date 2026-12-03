@@ -153,20 +153,20 @@ describe('Workflow E2E Smoke & Architectural Guardrails (P0–P2)', () => {
     }
   });
 
-  it('verifies P1 build_dist.sh frontend sync and P2 legacy-qt frozen deprecation', () => {
+  it('verifies P1 build_dist.sh frontend sync; the desktop app (Qt) is the product, the web UI a preview', () => {
     const root = path.resolve(__dirname, '..');
     const buildDist = fs.readFileSync(path.join(root, 'vexel/scripts/build_dist.sh'), 'utf8');
     expect(buildDist).toContain('npm run build');
 
+    // decided 2026-12-03: `vexel gui` opens the PySide6 window; `vexel desktop` serves this web UI
     const cliPy = fs.readFileSync(path.join(root, 'vexel/src/vexel/cli.py'), 'utf8');
-    expect(cliPy).toContain('--legacy-qt');
     expect(cliPy).toContain('def cmd_desktop');
+    const gui = cliPy.slice(cliPy.indexOf('def cmd_gui'), cliPy.indexOf('def cmd_policy'));
+    expect(gui).toContain('from vexel.ui.app import main as gui_main');
+    expect(gui).not.toContain('cmd_desktop(');
 
-    const semWindowPy = fs.readFileSync(
-      path.join(root, 'vexel/src/vexel/ui/sem_window.py'),
-      'utf8'
-    );
-    expect(semWindowPy).toContain('DEPRECATED / FROZEN');
+    const semWindowPy = fs.readFileSync(path.join(root, 'vexel/src/vexel/ui/sem_window.py'), 'utf8');
+    expect(semWindowPy).not.toContain('DEPRECATED / FROZEN');
   });
 
   it('enforces QuPath/Napari deduplication and end-to-end parameter wiring across panels', () => {

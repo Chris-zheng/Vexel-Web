@@ -8,8 +8,10 @@ weights checkpoint is available (fine-tuning; otherwise from scratch with synthe
 and imports the result as a new particle model (``model_store.import_model``: the same checks
 as any import). Progress comes from the run's per-epoch log; cancelling stops at the next epoch.
 
-The images stay on this computer. Training on a rented GPU needs the deployed service (0.8
-plan step D) and, for another organisation's images, that organisation's consent.
+With a fine-tunable model installed (its ``best.pt``) the fast route is ``train.roi_finetune``
+(region crops only). Quality "cloud" sends the same synthetic-plus-regions job, bigger, to the
+rented GPU set up on this computer (``vexel.train.remote`` / ``vexel.train.worker``); another
+organisation's images go there only with that organisation's consent.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from __future__ import annotations
 import os
 import re
 import time
+
+import numpy as np
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +29,14 @@ from qtpy.QtCore import QObject, Signal
 QUALITY = {  # name -> (synthetic training images, epochs when fine-tuning, epochs from scratch)
     "quick": (300, 8, 14),
     "standard": (800, 16, 24),
+    "cloud": (3000, 30, 60),  # on the rented GPU (``vexel.train.remote``): many more synthetic images and epochs
 }
+# fine-tuning from a base checkpoint (``train.roi_finetune``: crops from the regions only, half of
+# them on particle boundaries): name -> (epochs, crops per region, time limit in seconds). On a
+# synthetic benchmark this matched or beat the synthetic-mix route in a fifth of the time
+# (docs/progress_0.8_stepC.md, 2026-12-03); without a checkpoint the synthetic-mix route is used,
+# because regions alone are too little to train from scratch.
+FINETUNE = {"quick": (24, 16, 240.0), "standard": (60, 32, 600.0)}
 
 
 def train_home() -> Path:
@@ -65,11 +76,14 @@ class TrainJob(QObject):
     failed = Signal(str)
 
     def __init__(self, samples: list[Any], *, license: str, customer: bool, quality: str = "quick", base: tuple[str, str] | None = None,
-                 job_id: str | None = None, test: list[Any] | None = None, classical: list[Any] | None = None) -> None:  # fmt: skip
+                 job_id: str | None = None, test: list[Any] | None = None, classical: list[Any] | None = None,
+                 base_ref: str | None = None, consent: bool = False) -> None:  # fmt: skip
         super().__init__()
         self.samples, self.license, self.customer = samples, license, customer
         self.test = test or []  # held-back samples (never trained on): the model and the classical method are scored on them
         self.classical = classical or []  # the classical method's labels on each test sample
+        self.base_ref = base_ref  # the installed model whose best.pt the fast fine-tuning starts from
+        self.consent = consent  # the organisation agreed to train on a rented GPU (customer images only)
         self.quality, self.base = quality, base
         self.job_id = job_id or time.strftime("sem-particles-ui-%Y%m%d-%H%M%S")
         self.cancelled = False
@@ -91,6 +105,62 @@ class TrainJob(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
     def _run(self) -> dict[str, Any]:
+        if self.quality == "cloud":
+            return self._run_mixed(remote=True)
+        if self.base_ref:
+            from vexel.train.roi_finetune import _resolve_base_checkpoint
+
+            if _resolve_base_checkpoint(self.base_ref) is None and self.base:
+                # trained here but installed without its checkpoint: put the (checksummed) best.pt next to the model
+                import shutil
+
+                from vexel.runtime.model_store import models_dir, sha256
+
+                mid, ver = self.base_ref.split("@", 1)
+                dest = models_dir() / mid / ver
+                if dest.is_dir() and sha256(self.base[0]) == self.base[1]:
+                    shutil.copy2(self.base[0], dest / "best.pt")
+            if _resolve_base_checkpoint(self.base_ref) is not None:  # the installed model keeps its checkpoint
+                return self._run_finetune()
+        return self._run_mixed()
+
+    def _run_finetune(self) -> dict[str, Any]:
+        """Fast fine-tuning of the installed base model on the training regions only."""
+        import threading
+
+        from vexel.train.roi_finetune import RoiSample, RoiTrainConfig, finetune_from_rois
+
+        epochs, crops, limit = FINETUNE[self.quality]
+        rois = [RoiSample(f"r{i}", (0, 0, smp.image.shape[1], smp.image.shape[0]), np.asarray(smp.image, np.float32),
+                          np.asarray(smp.labels["particles"], np.int32), smp.note) for i, smp in enumerate(self.samples)]  # fmt: skip
+        cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch="unet_s", epochs=epochs, patch_size=192,
+                             crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True)  # fmt: skip
+        cancel = threading.Event()
+        self._cancel_event = cancel
+
+        def on_epoch(t: Any) -> None:
+            if self.cancelled:
+                cancel.set()
+            self.progress.emit(f"epoch {t.epoch}/{t.total_epochs}: train {t.train_loss:.4f}, validation {t.val_loss:.4f}")
+            self.epoch.emit(int(t.epoch), int(t.total_epochs))
+
+        self.progress.emit(f"{len(rois)} 个训练区域，从 {self.base_ref} 继续训练")
+        t0 = time.monotonic()
+        r = finetune_from_rois(rois, cfg, train_home() / "out" / self.job_id, on_epoch=on_epoch, cancel_event=cancel)
+        if r.stopped == "cancelled" or self.cancelled:
+            raise Cancelled()
+        res = {"ref": r.model_ref, "scores": r.scores, "minutes": (time.monotonic() - t0) / 60, "fine_tuned": True, "samples": len(self.samples),
+               "out": str(r.out_dir), "test": None, "engine": "roi_finetune"}  # fmt: skip
+        if self.test:
+            self.progress.emit("在留出的区域上比较新模型与经典方法…")
+            res["test"] = score_on_test(r.model_ref, self.test, self.classical)
+        res["enabled"] = res["test"] is None or res["test"]["model"]["f1"] >= res["test"]["classical"]["f1"]
+        record(res)
+        return res
+
+    def _run_mixed(self, remote: bool = False) -> dict[str, Any]:
+        """From scratch (or a checkpoint without an installed model): synthetic images and the regions;
+        ``remote``: the same job, bigger, on the rented GPU set up on this computer."""
         from vexel.runtime.model_store import import_model
         from vexel.train.bundle import Bundle, write
         from vexel.train.job import parse
@@ -108,12 +178,22 @@ class TrainJob(QObject):
                      "data": {"synthetic": {"n_train": n_syn, "n_val": 40, "size": 256, "seed": 0},
                               "bundles": [{"path": str(bundle_path), "sha256": sha, "license": self.license, "customer": self.customer}]},
                      "train": {"epochs": ep_ft if self.base else ep_scratch, "batch": 16, "lr": 1e-3 if self.base else 2e-3, "seed": 0},
-                     "limits": {"max_minutes": 60, "max_cost_usd": 0}, "backend": "local"})  # fmt: skip
+                     "limits": {"max_minutes": 120 if remote else 60, "max_cost_usd": 0}, "backend": "local"})  # fmt: skip
         self.progress.emit(f"{len(self.samples)} 个修正过的测量，{'从当前模型继续训练' if self.base else '从头训练'}")
-        r = run(job, home / "out", log=self._log)
-        check = import_model(r.out, replace=True)
-        res = {"ref": check.card.ref, "scores": r.scores, "minutes": r.minutes, "fine_tuned": bool(self.base), "samples": len(self.samples),
-               "out": str(r.out), "test": None}  # fmt: skip
+        if remote:
+            from vexel.train.remote import RemoteError, configured, run_remote
+
+            worker = configured()
+            if worker is None:
+                raise RemoteError("没有设置云端训练服务器（VEXEL_TRAIN_WORKER_URL 或 ~/.vexel/train/worker.json）")
+            r = run_remote(job, worker, home / "out", log=self._log, customer_consent=self.consent)
+            out, scores, minutes = r["out"], r["scores"], r["minutes"]
+        else:
+            r = run(job, home / "out", log=self._log)
+            out, scores, minutes = r.out, r.scores, r.minutes
+        check = import_model(out, replace=True)
+        res = {"ref": check.card.ref, "scores": scores, "minutes": minutes, "fine_tuned": bool(self.base), "samples": len(self.samples),
+               "out": str(out), "test": None, "engine": "cloud" if remote else "mixed"}  # fmt: skip
         if self.test:
             self.progress.emit("在留出的区域上比较新模型与经典方法…")
             res["test"] = score_on_test(check.card.ref, self.test, self.classical)

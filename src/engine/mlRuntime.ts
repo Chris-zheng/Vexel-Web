@@ -49,6 +49,11 @@ export interface TrainedLocalModel {
   metrics: HoldoutMetrics;
 }
 
+/**
+ * Model cards of models Vexel can use once their weight file is imported. None ships with
+ * weights: they are listed as `missing`, with no checksum and no metrics, and cannot be bound
+ * to a workflow until a real file (with its own SHA-256 and evaluation) is imported.
+ */
 export const BUILTIN_MODELS: ModelCard[] = [
   {
     id: 'vexel-mobilesam',
@@ -62,11 +67,11 @@ export const BUILTIN_MODELS: ModelCard[] = [
     license: 'Apache-2.0',
     commercialUse: true,
     trainingData: [{ name: 'SA-1B (Apache-2.0 distilled encoder)', license: 'Apache-2.0' }],
-    sha256: 'a91f4c7e208b3d1e6f4a8c2d5e9f1b3c7a0d4e8f2c6b1a9d5e3f7c2b4a8e1d6f',
+    sha256: '',
     tiledInference: true,
     tileSize: 512,
-    fileStatus: 'verified',
-    metrics: { meanIoU: 0.914, macroF1: 0.948, accuracy: 0.962 },
+    fileStatus: 'missing',
+    metrics: {},
     descriptionZh: '点击正/负提示点即时扣出复杂形貌目标轮廓（浏览器端采用高速测地线主动轮廓引擎，离线毫秒响应）。',
     descriptionEn: 'Interactive positive/negative click-prompt segmentation (fast offline geodesic active-boundary engine in browser).',
   },
@@ -85,11 +90,11 @@ export const BUILTIN_MODELS: ModelCard[] = [
       { name: 'Vexel Synthetic SEM Materials Corpus', license: 'Apache-2.0' },
       { name: 'Open Nanomaterials SEM Subset', license: 'CC-BY-4.0' },
     ],
-    sha256: '4e8c92a1b3f07d55e12a9c4b8f7d3e6a1c5b9d2e7f4a8c1b6d3e9f2a5c8b7d4e',
+    sha256: '',
     tiledInference: true,
     tileSize: 512,
-    fileStatus: 'verified',
-    metrics: { meanIoU: 0.896, macroF1: 0.931, accuracy: 0.954 },
+    fileStatus: 'missing',
+    metrics: {},
     descriptionZh: '未导入外部 .onnx 权重时在浏览器端回退为自适应概率近似；推荐使用「手动完善」训练本地深度学习模型或导入真实 .onnx 权重。',
     descriptionEn: 'Uses adaptive classical probability fallback in browser until a real .onnx weight file is imported; for highest accuracy, train a local Few-Shot DL model via Manual Refine.',
   },
@@ -105,10 +110,10 @@ export const BUILTIN_MODELS: ModelCard[] = [
     license: 'MIT',
     commercialUse: true,
     trainingData: [{ name: 'WSCNet + Vexel Microfluidics Benchmark', license: 'MIT' }],
-    sha256: '7b2d6f8a1e4c9d3b5a7f2e8c1d4b6a9f3e7c2d5b8a1f4e9c6d3b7a2e5f8c1d4a',
+    sha256: '',
     tiledInference: false,
-    fileStatus: 'verified',
-    metrics: { macroF1: 0.964, accuracy: 0.968 },
+    fileStatus: 'missing',
+    metrics: {},
     descriptionZh: '微流控液滴内细胞计数预设；未导入外部 .onnx 时回退为经典近似。',
     descriptionEn: 'Microfluidic droplet inclusion preset; falls back to classical approximation until external .onnx weights are loaded.',
   },
@@ -124,11 +129,11 @@ export const BUILTIN_MODELS: ModelCard[] = [
     license: 'BSD-3-Clause',
     commercialUse: false,
     trainingData: [{ name: 'Cellpose Community Dataset (Non-Commercial)', license: 'CC-BY-NC-4.0' }],
-    sha256: 'c3d9e1f4a7b2c5d8e1f4a7b2c5d8e1f4a7b2c5d8e1f4a7b2c5d8e1f4a7b2c5d8',
+    sha256: '',
     tiledInference: true,
     tileSize: 512,
-    fileStatus: 'verified',
-    metrics: { meanIoU: 0.902, macroF1: 0.941, accuracy: 0.958 },
+    fileStatus: 'missing',
+    metrics: {},
     descriptionZh: '通用细胞分割接口模板（仅限科研）；浏览器端未附带 PyTorch 权重，导入 .onnx 或连接本地 Python 引擎后启用真实神经网络。',
     descriptionEn: 'Generalist cellular segmentation template (Research-Only); runs real neural weights when .onnx is imported or connected to local Python engine.',
   },

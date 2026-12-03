@@ -653,7 +653,7 @@ def test_sem_window_calibrates_confirms_and_takes_manual_input(app, tmp_path, mo
     write_sem(meta, "hitachi", pixel_size=4.96e-9, rows=300, cols=400)
     w = SemWindow()
     assert w.open_path(meta, wait=True)
-    assert "4.96 nm" in w.pixel.text() and "已确认" in w.state.text() and not w.confirm_btn.isVisibleTo(w)
+    assert "4.96 nm" in w.pixel.text() and "已确认" in w.state.text() and not w.banner.button.isVisibleTo(w)
     assert "Hitachi" in w.meta.text() and "信息栏" in w.detail.text()
     assert len(w.view.overlay) >= 1  # the shaded data bar
 
@@ -661,9 +661,9 @@ def test_sem_window_calibrates_confirms_and_takes_manual_input(app, tmp_path, mo
     truth = write_sem(plain, "plain", pixel_size=2e-9, rows=300, cols=600)
     w.open_path(plain, wait=True)
     if w.cal.ok:  # OCR installed: read from the bar, to be confirmed by the person
-        assert w.cal.pixel_size == pytest.approx(truth.pixel_size, rel=0.01) and w.confirm_btn.isVisibleTo(w)
+        assert w.cal.pixel_size == pytest.approx(truth.pixel_size, rel=0.01) and w.banner.button.isVisibleTo(w) and not w.confirm_btn.isVisibleTo(w)
         w._confirm()
-        assert w.cal.confirmed and semcal.load(w.cal.sha256).confirmed and not w.confirm_btn.isVisibleTo(w)
+        assert w.cal.confirmed and semcal.load(w.cal.sha256).confirmed and not w.banner.button.isVisibleTo(w)
     else:
         assert "未标定" in w.pixel.text()
 
@@ -2007,6 +2007,13 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
         assert w._particle_model() == res["ref"] and w.my_model_btn.isEnabled()
     else:
         assert "未启用" in w.train_result.text() and w._particle_model() != res["ref"]
+    assert res.get("engine") != "roi_finetune"  # no checkpoint to start from: synthetic images and the regions
+    # again: the model just trained kept its checkpoint, so this run fine-tunes it on the regions only
+    monkeypatch.setitem(train_panel.FINETUNE, "quick", (1, 2, 5.0))
+    w._pmodel = res["ref"]
+    res2 = w.train_model(license="test images", customer=False, quality="quick", wait=True)
+    assert res2 is not None and res2["engine"] == "roi_finetune" and res2["test"] is not None, res2
+    assert train_panel.history()[-1]["ref"] == res2["ref"] != res["ref"]
     w.close()
 
 def test_theme_light_and_dark_contrast_and_icons(app):

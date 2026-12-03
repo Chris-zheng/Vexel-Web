@@ -275,13 +275,17 @@ def split_roi_samples(rois: list[RoiSample]) -> tuple[list[RoiSample], list[RoiS
             x0, y0, x1, y1 = r.box
             left_lab = r.labels[:, :cut]
             right_lab = r.labels[:, cut:]
-            if cut < w and int(left_lab.max()) > 0 and int(right_lab.max()) > 0:
+            if cut < w and int(left_lab.max()) > 0:
+                # the strip is held back even when it holds no particle: it still tests false detections.
+                # (Never the same pixels in both lists: validating on training data hides overfitting.)
                 train_list.append(RoiSample(f"{r.roi_id}_train", (x0, y0, x0 + cut, y1), r.image[:, :cut], left_lab, r.note))
                 val_list.append(RoiSample(f"{r.roi_id}_val", (x0 + cut, y0, x1, y1), r.image[:, cut:], right_lab, r.note))
             else:
                 train_list.append(r)
-                val_list.append(r)
         notes.append("Held back the right 25% spatial strip of each ROI (where >=96 px wide) for validation.")
+    if not val_list:
+        val_list = list(train_list)
+        notes.append("No region wide enough to hold a strip back: validation reuses the training regions (scores are optimistic).")
     return train_list, val_list, notes
 
 

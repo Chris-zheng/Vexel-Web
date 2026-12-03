@@ -15,6 +15,7 @@ import {
   createSlidingWindowLimiter,
   isBlockedMetadataHost,
   isBlockedPrivateOrMetadataHost,
+  isAllowedEngineUrl,
   sanitizePlanProposal,
   validateDeclarativeTrainJob,
   verifyGpuCallbackSignature,
@@ -288,12 +289,32 @@ async function callOllamaJson(opts: {
 // (Core pure functions live in src/server/securityGuardrails.ts)
 // ---------------------------------------------------------------------------
 
+function envFlag(name: string): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(String(process.env[name] ?? '').trim().toLowerCase());
+}
+
+/** The client for rate limits: the connection's address. X-Forwarded-For is trusted only behind a
+ * proxy the operator declares (VEXEL_TRUST_PROXY=1); otherwise any client could pick its own key. */
 function getClientKey(req: express.Request): string {
   const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
+  if (envFlag('VEXEL_TRUST_PROXY') && typeof fwd === 'string' && fwd.trim()) {
     return fwd.split(',')[0].trim();
   }
-  return req.ip || req.socket.remoteAddress || 'local';
+  return req.socket.remoteAddress || req.ip || 'local';
+}
+
+function isLoopbackRequest(req: express.Request): boolean {
+  const a = req.socket.remoteAddress || '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+function engineUrlAllowed(urlStr: string): boolean {
+  return isAllowedEngineUrl(urlStr);
+}
+
+/** Images go to cloud models only when the operator allows it and the server is not offline. */
+function imagesMayLeave(): boolean {
+  return envFlag('VEXEL_ALLOW_IMAGE_UPLOAD') && !envFlag('VEXEL_OFFLINE');
 }
 
 const aiPlanLimiter = createSlidingWindowLimiter(30, 60_000);
@@ -456,6 +477,16 @@ async function startServer() {
     })
   );
 
+  // Requests from other computers must sign in before they can spend the server's model keys,
+  // GPU budget or read data; requests from this computer (the default single-user case) need not.
+  const guarded = ['/api/v1/ai/', '/api/v1/train/jobs', '/api/v1/zarr/', '/api/v1/python-bridge/'];
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && guarded.some((p) => req.path.startsWith(p)) && !isLoopbackRequest(req) && !resolveAuthUser(req)) {
+      return res.status(401).json({ ok: false, error: 'Sign in first: requests from other computers need an account.' });
+    }
+    return next();
+  });
+
   // -------------------------------------------------------------------------
   // G-09 Multi-User Authentication, First-Run Admin Claim & Governance Routes
   // -------------------------------------------------------------------------
@@ -483,6 +514,10 @@ async function startServer() {
   });
 
   app.post('/api/v1/auth/register', (req, res) => {
+    const caller = resolveAuthUser(req);
+    if (!envFlag('VEXEL_OPEN_SIGNUP') && caller?.role !== 'admin') {
+      return res.status(403).json({ ok: false, error: 'Accounts are created by an administrator (or set VEXEL_OPEN_SIGNUP=1).' });
+    }
     const rate = authLimiter(getClientKey(req));
     if (!rate.allowed) {
       return res.status(429).json({ ok: false, error: `Too many auth attempts. Retry in ${rate.retryAfterSec}s.` });
@@ -704,9 +739,17 @@ Rules:
       2
     );
 
-    const parsedImage = sendImage ? parseDataUrl(imageBase64) : null;
+    const parsedImage = sendImage && imagesMayLeave() ? parseDataUrl(imageBase64) : null;
     const safeRecipes = Array.isArray(availableRecipes) ? availableRecipes : [];
     const safeModels = Array.isArray(availableModels) ? availableModels : [];
+    if (envFlag('VEXEL_OFFLINE')) {
+      return res.json({
+        planner: 'rules',
+        model: 'offline-deterministic-rules',
+        fallbackReason: 'VEXEL_OFFLINE is set: no request leaves this computer; using deterministic offline rules engine.',
+        proposal: null,
+      });
+    }
 
     try {
       if (chosenProvider.id === 'gemini') {
@@ -844,7 +887,7 @@ Rules:
           model: chosenModel,
           systemInstruction,
           promptText,
-          imageUrl: sendImage && typeof imageBase64 === 'string' ? imageBase64 : null,
+          imageUrl: parsedImage && typeof imageBase64 === 'string' ? imageBase64 : null,
         });
         return res.json({
           planner: 'openai',
@@ -858,7 +901,7 @@ Rules:
           model: chosenModel,
           systemInstruction,
           promptText,
-          baseUrlOverride: ollamaBaseUrl,
+          baseUrlOverride: typeof ollamaBaseUrl === 'string' && engineUrlAllowed(ollamaBaseUrl) ? ollamaBaseUrl : undefined,
         });
         return res.json({
           planner: 'ollama',
@@ -895,7 +938,12 @@ Rules:
       model,
     } = req.body ?? {};
 
-    const parsedImage = parseDataUrl(imageBase64);
+    const rate = aiPlanLimiter(getClientKey(req));
+    if (!rate.allowed) {
+      return res.status(429).json({ source: 'local', inspection: null, error: `Rate limit reached. Retry in ${rate.retryAfterSec}s.` });
+    }
+    // the picture itself goes to a cloud model only when the operator allows it (VEXEL_ALLOW_IMAGE_UPLOAD=1)
+    const parsedImage = imagesMayLeave() ? parseDataUrl(imageBase64) : null;
     if (!parsedImage) {
       return res.json({ source: 'local', inspection: null });
     }
@@ -1452,7 +1500,7 @@ Analyze the uploaded image honestly and return strict JSON:
   // Optional bridge to a user's local Python `vexel serve` engine
   app.post('/api/v1/python-bridge/check', async (req, res) => {
     const { baseUrl } = req.body ?? {};
-    if (typeof baseUrl !== 'string' || !/^https?:\/\//i.test(baseUrl) || isBlockedMetadataHost(baseUrl)) {
+    if (typeof baseUrl !== 'string' || !/^https?:\/\//i.test(baseUrl) || !engineUrlAllowed(baseUrl)) {
       return res.status(400).json({ ok: false, error: 'Invalid or blocked baseUrl; expected http(s)://host:port' });
     }
     try {
@@ -1490,8 +1538,10 @@ Analyze the uploaded image honestly and return strict JSON:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Vexel 2.0 Workbench running at http://0.0.0.0:${PORT}`);
+  // this computer only by default; VEXEL_WEB_HOST=0.0.0.0 opens it to the network (then other computers must sign in)
+  const HOST = process.env.VEXEL_WEB_HOST?.trim() || '127.0.0.1';
+  app.listen(PORT, HOST, () => {
+    console.log(`Vexel Workbench running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   });
 }
 

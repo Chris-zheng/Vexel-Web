@@ -464,3 +464,24 @@ describe('G-10 & G-11 Security: Signed GPU Callback HMAC, Deploy Pack, Private-I
     }
   });
 });
+
+describe('Step 0 hardening: engine URLs and model cards', () => {
+  it('allows this computer and public hosts, never the private network or metadata', async () => {
+    const { isAllowedEngineUrl } = await import('../src/server/securityGuardrails');
+    expect(isAllowedEngineUrl('http://127.0.0.1:8765')).toBe(true);
+    expect(isAllowedEngineUrl('http://localhost:11434')).toBe(true);
+    expect(isAllowedEngineUrl('https://engine.example.com')).toBe(true);
+    for (const bad of ['http://192.168.1.20:8765', 'http://10.0.0.5', 'http://172.20.1.1', 'http://169.254.169.254/latest', 'http://metadata.google.internal', 'file:///etc/passwd', 'not a url']) {
+      expect(isAllowedEngineUrl(bad)).toBe(false);
+    }
+  });
+
+  it('lists built-in model cards without weights as missing, with no checksum or metrics', async () => {
+    const { BUILTIN_MODELS } = await import('../src/engine/mlRuntime');
+    for (const m of BUILTIN_MODELS) {
+      expect(m.fileStatus).toBe('missing');
+      expect(m.sha256).toBe('');
+      expect(Object.keys(m.metrics)).toHaveLength(0);
+    }
+  });
+});

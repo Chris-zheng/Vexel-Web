@@ -28,6 +28,20 @@ docker run --rm --gpus all --network=none -v $PWD/job:/job:ro -v $PWD/out:/out v
 
 只用合成数据的任务不需要联网（`--network=none`）。
 
+## 训练服务器（云端 GPU）
+
+在 GPU 机器（AutoDL / RunPod 实例或任何带 NVIDIA GPU 的服务器）上：
+
+```
+uv sync --extra train --extra sem --extra web
+export VEXEL_WORKER_TOKEN=$(openssl rand -hex 24)   # 桌面端用同一个
+export VEXEL_WORKER_DIR=/root/autodl-tmp/vexel-worker
+# 只有该服务器可以接收客户图像时：export VEXEL_WORKER_ALLOW_CUSTOMER=1
+uv run vexel train worker --port 8790              # 默认只听 127.0.0.1
+```
+
+桌面端：`ssh -N -L 8790:localhost:8790 <gpu 机器>`，再设置 `VEXEL_TRAIN_WORKER_URL=http://localhost:8790` 与 `VEXEL_TRAIN_WORKER_TOKEN`（或写进 `~/.vexel/train/worker.json`）。用服务商的 https 端口时用 `--host 0.0.0.0` 并填 https 地址。之后 `vexel train run job.json --remote`，或 SEM 窗口训练质量里的“云端 GPU”。
+
 ## 步骤 D 还要做的
 
 - 把镜像推到 AutoDL 的镜像仓库、Modal、RunPod；

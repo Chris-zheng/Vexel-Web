@@ -239,6 +239,12 @@ def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, An
 
         return rim_labels(a, polarity=p["rim_polarity"], rim_width=p["rim_width"], gap=p["rim_gap"], min_diameter=p["min_diameter"],
                           sensitivity=p["rim_sensitivity"], merge=p["rim_merge"], mask=mask)  # fmt: skip
+    if p["separation"] == "spheres":
+        from vexel.packs.sem.spheres import spheres_labels
+
+        d = float(p.get("sphere_diameter") or 0.0)
+        return spheres_labels(a, diameter=d or None, min_diameter=max(8.0, p["min_diameter"]), max_diameter=8 * max(8.0, p["min_diameter"]),
+                              sensitivity=p.get("sphere_sensitivity", 0.5), mask=mask)  # fmt: skip
     if p["separation"] == "edge":
         from vexel.packs.sem.segment import edge_labels
 
@@ -594,7 +600,8 @@ RECIPES: dict[str, Recipe] = {
             FEATURE,
             Param("separation", "分割方式", "choice", "threshold", (("threshold", "灰度阈值（分散的颗粒）"),
                                                                 ("edge", "亮边屏障（叠压的颗粒）"),
-                                                                ("rim", "环形（亮边暗心或暗边亮心）")),
+                                                                ("rim", "环形（亮边暗心或暗边亮心）"),
+                                                                ("spheres", "球形颗粒（负染蛋白笼、紧密排列、大小相近）")),
                   help="亮边屏障：按颗粒边缘的亮边、缝隙与梯度划界，适合挤在一起、相互压盖、面上明暗不均的颗粒；阈值：颗粒与背景灰度分明时"),
             Param("threshold", "阈值", "choice", "mid", (("mid", "全图（两类灰度的中点）"), ("local", "局部（亮度不均时）")), help="只用于灰度阈值方式"),
             Param("split", "分开相互接触的颗粒", "bool", True, help="只用于灰度阈值方式"),
@@ -608,6 +615,10 @@ RECIPES: dict[str, Recipe] = {
             Param("rim_sensitivity", "环的灵敏度", "float", 0.5, lo=0, hi=1, step=0.05, help="只用于环形方式：越大越能找出较淡的环，也越容易把纹理当成环"),
             Param("rim_merge", "合并内部纹理", "float", 0.0, lo=0, hi=1, step=0.05,
                   help="只用于环形方式：大颗粒内部有纹理、一个颗粒被分成几块时调高；会把相互接触的环并在一起，默认关"),
+            Param("sphere_diameter", "典型直径（像素）", "float", 0.0, lo=0, hi=2000, step=1,
+                  help="只用于球形颗粒：大多数颗粒的直径（在图上量一个即可），找 0.55–1.5 倍的颗粒；0 = 在最小直径到它的 8 倍之间找"),
+            Param("sphere_sensitivity", "球形灵敏度", "float", 0.5, lo=0, hi=1, step=0.05,
+                  help="只用于球形颗粒：越大越能找出较淡的颗粒，也越容易把颗粒间的染料空隙当成颗粒"),
             Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
             Param("smooth", "平滑（像素）", "float", 0.5, lo=0, hi=10, step=0.5, help="平滑会让小颗粒的轮廓向内收：颗粒小于 15 像素时不要超过 0.5"),
             Param("solidity_min", "不规则：凸度低于", "float", 0.85, lo=0, hi=1, step=0.05, help="面积 / 凸包面积；破碎、有棱角或粘连的颗粒较低"),
@@ -712,6 +723,11 @@ PRESETS: dict[str, Preset] = {
                prep=[_st("background")], short="环形颗粒",
                help="边比中心亮（或暗）的颗粒：空心球、病毒衣壳、负染的囊泡与外泌体。先找出亮（暗）边，补上小缺口，每个被围住的中心向外长到边的外缘；"
                     "相邻颗粒在共用的边中间分开。还给出每个颗粒的内径与壁厚"),
+        Preset("particles_spheres", "负染球形颗粒（蛋白笼）", "particles", params={"separation": "spheres", "min_diameter": 20.0, "smooth": 0.0},
+               short="球形颗粒",
+               help="负染 TEM/STEM 中紧密排列、大小相近的球形颗粒：封装蛋白（encapsulin）、铁蛋白、病毒样颗粒。按颗粒挑选的做法："
+                    "在亮壳的脊线上用不同半径的圆环匹配找中心，壳比中心和外侧染料亮才算，颗粒间被围住的空隙不算，再沿每个颗粒的壳外缘描出轮廓。"
+                    "填上“典型直径”最准"),
         Preset("pores", RECIPES["pores"].label, "pores", prep=[_st("background")]),
         Preset("fibres", RECIPES["fibres"].label, "fibres", prep=[_st("background")]),
         Preset("traces", RECIPES["traces"].label, "traces", prep=[_st("background")]),
@@ -735,6 +751,7 @@ DEPENDS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
         "edge_strength": ("separation", ("edge",)), "split_level": ("separation", ("edge",)), "merge_level": ("separation", ("edge",)),
         "rim_polarity": ("separation", ("rim",)), "rim_width": ("separation", ("rim",)), "rim_gap": ("separation", ("rim",)),
         "rim_sensitivity": ("separation", ("rim",)), "rim_merge": ("separation", ("rim",)),
+        "sphere_diameter": ("separation", ("spheres",)), "sphere_sensitivity": ("separation", ("spheres",)),
     },
     "nested": {
         "membrane": ("parent", ("membrane",)), "margin": ("parent", ("ring",)), "ring_min": ("parent", ("ring",)),

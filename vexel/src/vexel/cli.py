@@ -349,16 +349,10 @@ def cmd_desktop(args: argparse.Namespace) -> int:
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
-    if getattr(args, "legacy_qt", False):
-        print(
-            "warning: --legacy-qt launches the frozen PySide6 fallback UI (deprecated). "
-            "Use `vexel gui` or `vexel desktop` for the unified Web/Desktop interface.",
-            file=sys.stderr,
-        )
-        from vexel.ui.app import main as gui_main
+    """The desktop app (PySide6): the product. The web workbench is ``vexel desktop`` (preview)."""
+    from vexel.ui.app import main as gui_main
 
-        return gui_main(([args.input] if args.input else []) + (["--module", args.module] if args.module else []) + (["--preview"] if args.preview else []))
-    return cmd_desktop(args)
+    return gui_main(([args.input] if args.input else []) + (["--module", args.module] if args.module else []) + (["--preview"] if args.preview else []))
 
 
 def cmd_policy(args: argparse.Namespace) -> int:
@@ -1024,6 +1018,11 @@ def cmd_train(args: argparse.Namespace) -> int:
         )
         print(format_benchmark_report(report))
         return 0
+    if args.train_command == "worker":
+        from vexel.train.worker import serve
+
+        serve(args.host, args.port)
+        return 0
     try:
         job = load(args.job)
     except (JobError, OSError) as e:
@@ -1044,6 +1043,20 @@ def cmd_train(args: argparse.Namespace) -> int:
             print(f"{name:7s} {sub.gpu:16s} about {sub.est_minutes:.0f} min, ${sub.est_cost_usd:.2f}{'  (dry run)' if sub.dry_run else ''}")
             if args.backend:
                 print(json.dumps(sub.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+    if args.train_command == "run" and args.remote:
+        from vexel.train.remote import RemoteError, configured, run_remote
+
+        worker = configured()
+        if worker is None:
+            print("no training worker set up: VEXEL_TRAIN_WORKER_URL and VEXEL_TRAIN_WORKER_TOKEN, or ~/.vexel/train/worker.json")
+            return 2
+        try:
+            r = run_remote(job, worker, args.out, customer_consent=args.customer_consent)
+        except RemoteError as e:
+            print(f"remote training failed: {e}")
+            return 2
+        print(f"model: {r['out'] / 'model.onnx'}  ({r['minutes']:.1f} min on the worker, {r['stopped']})\nvalidation (synthetic): {r['scores']}")
         return 0
     if args.train_command == "run":
         try:
@@ -1405,17 +1418,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="output file (default: <run>/report.html)")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("gui", help="open the unified desktop interface (use --legacy-qt for frozen PySide6 fallback)")
+    p = sub.add_parser("gui", help="open the desktop interface")
     p.add_argument("input", nargs="?", help="data to open on start")
-    p.add_argument("--module", help="open this module directly (legacy-qt only)")
-    p.add_argument("--preview", action="store_true", help="enable preview modules (legacy-qt only)")
-    p.add_argument("--host", default="127.0.0.1", help="local server host (default: 127.0.0.1)")
-    p.add_argument("--port", type=int, default=8765, help="local server port (default: 8765)")
-    p.add_argument("--no-browser", action="store_true", help="do not auto-open browser window")
-    p.add_argument("--legacy-qt", action="store_true", help="[DEPRECATED / FROZEN] launch legacy PySide6 desktop fallback")
+    p.add_argument("--module", help="open this module directly (see `vexel modules`)")
+    p.add_argument("--preview", action="store_true", help="also open modules still in preview (SEM); same as VEXEL_PREVIEW=1")
+    p.add_argument("--legacy-qt", action="store_true", help=argparse.SUPPRESS)  # accepted, no effect: the desktop app is the Qt window
     p.set_defaults(func=cmd_gui)
 
-    p = sub.add_parser("desktop", help="launch the unified Web/Desktop workbench with local Python engine")
+    p = sub.add_parser("desktop", help="the web workbench (preview) in the browser, backed by the local Python engine")
     p.add_argument("--host", default="127.0.0.1", help="local server host (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=8765, help="local server port (default: 8765)")
     p.add_argument("--no-browser", action="store_true", help="do not auto-open browser window")
@@ -1492,6 +1502,11 @@ def build_parser() -> argparse.ArgumentParser:
     t = tsub.add_parser("run", help="run the job on this computer")
     t.add_argument("job")
     t.add_argument("--out", default="out", help="folder for <job id>/model.onnx, card.json, metrics.json, acceptance.npz")
+    t.add_argument("--remote", action="store_true", help="on the training worker set up on this computer (VEXEL_TRAIN_WORKER_URL), not here")
+    t.add_argument("--customer-consent", action="store_true", help="the organisation agreed to upload its images for training")
+    t = tsub.add_parser("worker", help="serve training jobs on this (GPU) machine for desktops (needs VEXEL_WORKER_TOKEN; 'train' and 'web' extras)")
+    t.add_argument("--host", default="127.0.0.1", help="0.0.0.0 only behind the provider's TLS proxy; otherwise use an SSH tunnel")
+    t.add_argument("--port", type=int, default=8790)
     t = tsub.add_parser("bundle", help="a training bundle from a reviewed droplet run: the frames whose outlines were corrected")
     t.add_argument("run", help="run folder (with corrections.json)")
     t.add_argument("--out", required=True, type=Path, help="bundle .zip to write")

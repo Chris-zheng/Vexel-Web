@@ -290,6 +290,24 @@ def _particles_rim(p: QPainter) -> None:
     _arrow(p, (26.5, 40), (45.5, 40))
 
 
+def _particles_spheres(p: QPainter) -> None:
+    """Negative stain: packed round cages, light shells on dark stain over a light film; each outlined."""
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(215))
+    cages = [(16, 17, 11), (38, 14, 10), (27, 36, 11), (50, 33, 10), (14, 52, 9), (40, 54, 9)]
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(_grey(80)))
+    for cx, cy, r in cages:
+        p.drawEllipse(QPointF(cx, cy), r + 3, r + 3)
+    for cx, cy, r in cages:
+        p.setPen(_pen(_grey(185), 2.6))
+        p.setBrush(QBrush(_grey(110)))
+        p.drawEllipse(QPointF(cx, cy), r - 1, r - 1)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(GREEN, 1.3))
+    for cx, cy, r in cages[:4]:
+        p.drawEllipse(QPointF(cx, cy), r + 0.5, r + 0.5)
+
+
 def _other(p: QPainter) -> None:
     p.fillRect(QRectF(0, 0, 64, 64), _grey(90))
     _arrow(p, (12, 32), (52, 32))
@@ -299,6 +317,7 @@ _PAINTERS: dict[str, Callable[[QPainter], None]] = {
     "lines": _lines, "holes": _holes, "particles": _particles, "pores": _pores, "fibres": _fibres, "traces": _traces,
     "layers": _layers, "profile": _profile, "nested": _nested, "tip": _tip,
     "particles_edge": _particles_edge, "particles_rim": _particles_rim, "layers_curved": _layers_curved, "nested_cell": _nested_cell,
+    "particles_spheres": _particles_spheres,
 }  # fmt: skip
 
 

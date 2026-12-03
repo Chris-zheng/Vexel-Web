@@ -1,12 +1,11 @@
-"""[DEPRECATED / FROZEN FALLBACK] Legacy PySide6 SEM window.
+"""The SEM module window: the desktop app's SEM workflow (导入 → 预处理 → 测量 → 分割 → 报告).
 
-NOTICE: Active UI development is unified on the React/TypeScript Web & Desktop frontend
-launched via ``vexel gui`` / ``vexel desktop``. This PySide6 window is frozen as a
-legacy fallback (accessible only via ``vexel gui --legacy-qt``) and receives critical
-bugfixes only — do not add new features here.
-
-Historical scope: M1–M4 single-image calibration, manual measurements, image processing,
-and region metrology.
+Calibration (instrument metadata, the data bar's scale bar, or by hand), manual measurements,
+image processing, automatic measurements with presets and their preprocessing, corrections,
+training a particle model from outlined regions, and reports. Measurements are kept per image
+(by its SHA-256) and saved after every change, so reopening the image brings them back; values
+are always recomputed from the drawn geometry and the calibration in force. The web workbench
+(``vexel desktop``) is a preview.
 """
 
 from __future__ import annotations
@@ -485,8 +484,10 @@ class SemWindow(QMainWindow):
         self.view_menu.insertMenu(self.processing_act, layers)
         self.addAction(self.overlay_act)
         self.view_menu.addSeparator()
+        self.view_menu.addAction(self.live_toolbar_act)  # 实时预览 (the 分割 panel has the same switch)
         self.autoplan_act = self.view_menu.addAction(tr("打开图片时自动规划"))
         self.autoplan_act.setCheckable(True)
+        self.autoplan_act.setVisible(False)  # opening always recommends a method now (offline); there is no planning to switch
         self.autoplan_act.setChecked(self.autoplan_on.isChecked())
         self.autoplan_act.toggled.connect(self.autoplan_on.setChecked)
         self.autoplan_on.toggled.connect(self.autoplan_act.setChecked)
@@ -558,9 +559,10 @@ class SemWindow(QMainWindow):
         bar.addSeparator()
         self.undo_act = bar.addAction(icon("undo"), tr("撤销"), self.undo)
         self.undo_act.setShortcut(QKeySequence.StandardKey.Undo)
-        self.clear_all_act = bar.addAction(icon("clear"), tr("清空结果"), self.clear_all_results)
+        self.clear_all_act = QAction(icon("clear"), tr("清空结果"), self)  # 编辑 menu: a destructive action does not sit next to 撤销
+        self.clear_all_act.triggered.connect(self.clear_all_results)
         self.clear_all_act.setToolTip(tr("一键清除本图全部测量、分割结果与标注叠加层（可撤销）（Ctrl+Shift+Delete）"))
-        self.live_toolbar_act = bar.addAction(icon("live"), tr("实时"))
+        self.live_toolbar_act = QAction(icon("live"), tr("实时预览"), self)  # 视图 menu; the 分割 panel has the switch
         self.live_toolbar_act.setCheckable(True)
         self.live_toolbar_act.setChecked(bool(_config().get("sem_live_preview", True)))
         self.live_toolbar_act.setToolTip(tr("修改参数时实时更新图片预览结果"))
@@ -1155,7 +1157,9 @@ class SemWindow(QMainWindow):
     def _build_measurements(self, v: QVBoxLayout) -> None:
         v.addWidget(with_info(heading(tr("测量")), "用上方工具栏在图上手动测量：长度、面积、角度、圆、计数、线剖面……结果列在下面的表里，点一行在图上高亮它。点选轮廓（S）点一下就勾出一个颗粒的轮廓；面积类测量自动给出面积、周长和圆形度。")[0])  # fmt: skip
         # area and perimeter: two ways, side by side
-        v.addWidget(QLabel(tr("<b>面积与周长</b>")))
+        area_title = QLabel(tr("<b>面积与周长</b>"))
+        area_title.hide()  # 点选轮廓 (S) and 画笔 (B) are on the toolbar; these two stay for scripts
+        v.addWidget(area_title)
         arow = QHBoxLayout()
         self.area_sam_btn = QPushButton(tr("SAM 自动"))
         self.area_brush_btn = QPushButton(tr("手动画笔"))
@@ -1164,6 +1168,7 @@ class SemWindow(QMainWindow):
             b.setCheckable(True)
             b.setToolTip(TOOL_HINTS[tool])
             b.clicked.connect(lambda on, t=tool: self.set_tool(t if on else "pan"))
+            b.hide()
             arow.addWidget(b)
         v.addLayout(arow)
         self.area_info = muted("")
@@ -1540,7 +1545,8 @@ class SemWindow(QMainWindow):
         drow.addWidget(self.auto_clear_all)
         drow.addWidget(self.method_save_btn)
         v.addLayout(drow)
-        v.addWidget(self.auto_show)  # its own line: four in a row widen the side panel
+        v.addWidget(self.auto_show)
+        self.auto_show.hide()  # ◉ 标注 → 分割结果 shows and hides the segmentation outlines
         # correct by example, and correct the particles themselves: one section that folds away
         from vexel.ui.section import Section
 
@@ -1970,7 +1976,7 @@ class SemWindow(QMainWindow):
         has = self.path is not None
         self.start_panel.setVisible(not has)
         self.tabs.setVisible(has)
-        self.confirm_btn.setVisible(bool(self.cal is not None and self.cal.needs_confirmation))
+        self.confirm_btn.setVisible(False)  # the calibration bar's 确认 and 确认，下一步 confirm: one place on screen, not three
         self.pick_btn.setEnabled(has)
         self.size_btn.setEnabled(has)
         settled = self.cal is not None and self.cal.ok and not self.cal.needs_confirmation
@@ -1982,7 +1988,7 @@ class SemWindow(QMainWindow):
         self.view.set_bar_editable(has and editing and has_bar and self.tabs.currentIndex() == TAB_CALIBRATION)
         self.bar_apply_btn.setEnabled(bool(self.bar_len.text().strip()))
         if self.cal is not None and self.cal.ok and self._bar_edited():
-            self.confirm_btn.setVisible(True)
+            pass  # an edited scale bar is applied by 确认，下一步 (or 按比例尺标定)
         self.tilt_row.setVisible(editing or self.tilt_on.isChecked())
         self.cal_change_btn.setVisible(not editing or (settled and self._cal_edit))
         self.cal_change_btn.setText(tr("收起更改") if self._cal_edit else tr("更改标定…"))
@@ -2678,6 +2684,7 @@ class SemWindow(QMainWindow):
             b.style().unpolish(b)
             b.style().polish(b)
         self.train_start_btn.setEnabled(ready)
+        self.train_start_btn.setVisible(not (hasattr(self, "train_section") and self.train_section.isVisibleTo(self) and self.train_section.is_open()))
         self.train_start_btn.setText(tr("再训练…") if ref is not None and self._has_training_data() else tr("用颗粒训练模型…"))
 
     def _build_train_section(self, v: QVBoxLayout) -> None:
@@ -2715,6 +2722,10 @@ class SemWindow(QMainWindow):
         self.train_quality = QComboBox()
         self.train_quality.addItem(tr("快速（几分钟）"), "quick")
         self.train_quality.addItem(tr("标准（更准，时间约三倍）"), "standard")
+        from vexel.train.remote import configured as _worker
+
+        if _worker() is not None:  # a rented GPU is set up on this computer
+            self.train_quality.addItem(tr("云端 GPU（更大的训练，图像上传到训练服务器）"), "cloud")
         self.train_quality.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.train_quality.setMinimumContentsLength(6)
         self.train_btn = QPushButton(tr("开始训练"))
@@ -2912,6 +2923,13 @@ class SemWindow(QMainWindow):
             license = lic.strip()
         if customer is None:
             customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；以后上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
+        quality = quality or self.train_quality.currentData() or "quick"
+        consent = False
+        if quality == "cloud" and customer:
+            consent = QMessageBox.question(self, tr("训练模型"), tr("云端训练会把这些图像上传到训练服务器（训练完即删除）。该组织是否已同意？")) == QMessageBox.StandardButton.Yes
+            if not consent:
+                self.say(tr("没有该组织的同意，不能上传到云端；可以选本机训练"))
+                return None
         # the classical method on the held-back parts: the training regions' own method, without a model
         roi = next((r for r in self._rois() if r.checked), None)
         cp = RECIPES["particles"].resolve({k: v for k, v in (roi.params if roi is not None else {}).items() if k != "model"})
@@ -2922,8 +2940,8 @@ class SemWindow(QMainWindow):
                 lab = particles(smp.image, feature=cp["feature"], threshold=cp["threshold"], split=cp["split"], min_diameter=cp["min_diameter"],
                                 smooth=cp["smooth"])["labels"]  # fmt: skip
             classical.append(lab)
-        job = TrainJob(train, license=license, customer=bool(customer), quality=quality or self.train_quality.currentData() or "quick",
-                       base=base_checkpoint(self._particle_model()), test=test, classical=classical)  # fmt: skip
+        job = TrainJob(train, license=license, customer=bool(customer), quality=quality, base=base_checkpoint(self._particle_model()), test=test,
+                       classical=classical, base_ref=self._particle_model(), consent=consent)  # fmt: skip
         self.train_result.hide()
         self.train_use_btn.hide()
         self.train_progress.setRange(0, 0)
@@ -3022,6 +3040,7 @@ class SemWindow(QMainWindow):
         an = next((a for a in self.analyses if spec is not None and a.spec.id == spec.id), None)
         show = spec is not None and spec.recipe == "particles" and an is not None and not an.error
         self.fix_box.setVisible(show)
+        self.fix_checked.setVisible(spec is not None and spec.purpose != "train")
         self.fix_section.setVisible(spec is not None and an is not None and not an.error and spec.recipe in OBJECT_RECIPES)
         self.fix_section.set_badge(tr(f"{len(spec.edits)} 处修正") if spec is not None and spec.edits else (tr("已核对") if spec is not None and spec.checked else ""))
         self._update_train_section()
