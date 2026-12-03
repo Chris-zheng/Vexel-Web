@@ -179,8 +179,7 @@ def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path
 
 def test_sem_quick_prep_strip_and_preprocessing_summary(app, tmp_path, monkeypatch):
     """The quick switches turn whole-image corrections on and off (they really change the image);
-    segmentation-only steps are not offered there; the 分割 page's summary names both the
-    whole-image steps and the method's own preprocessing."""
+    the 分割 page's summary names the whole-image steps and its workflow line the method's own steps."""
     import numpy as np
 
     from vexel.ui.sem_window import TAB_AUTO, TAB_PROCESSING
@@ -191,8 +190,8 @@ def test_sem_quick_prep_strip_and_preprocessing_summary(app, tmp_path, monkeypat
         app.processEvents()
         assert w.tabs.currentIndex() == TAB_PROCESSING
         assert w.quick_prep.isVisible()
-        assert set(w.quick_prep.buttons) == {"destripe", "background", "denoise"}
-        assert w.op_choice.findData("multiscale_fusion") < 0 and w.op_choice.findData("local_contrast") < 0
+        # whole-image corrections, plus the two segmentation preprocessing steps (they feed segmentation only)
+        assert set(w.quick_prep.buttons) == {"destripe", "background", "denoise", "multiscale_fusion", "deconvolve"}
 
         before = np.array(w.result.analysis, copy=True) if getattr(w, "result", None) is not None else None
         w.quick_prep.buttons["denoise"].click()
@@ -206,7 +205,8 @@ def test_sem_quick_prep_strip_and_preprocessing_summary(app, tmp_path, monkeypat
         w.recipe_tile["particles_edge"].click()
         app.processEvents()
         text = w.prep_summary.text.text()
-        assert "全图" in text and "去噪" in text and "本方法" in text
+        assert "全图" in text and "去噪" in text
+        assert "去噪" in w.workflow_label.text() and "颗粒与缺陷" in w.workflow_label.text()  # the method's own steps, in order
 
         w.prep_summary.edit_btn.click()
         app.processEvents()

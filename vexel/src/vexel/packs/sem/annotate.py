@@ -22,17 +22,16 @@ def annotated(ms: Any) -> list[Any]:
 
 def particle_labels(spec: Any, image: np.ndarray, mask: np.ndarray | None = None, crop_rows: int | None = None) -> tuple[np.ndarray, tuple[int, int, int, int]]:
     """Final particles (labels of the region) of a particle measurement, as its measurement
-    sees them: the threshold or model, then the corrections."""
-    from vexel.packs.sem.analysis import RECIPES, region_of
+    sees them: on its preprocessed region (``analysis.analysis_input``), the threshold or model,
+    then the corrections."""
+    from vexel.packs.sem.analysis import RECIPES
     from vexel.packs.sem.corrections import apply
     from vexel.packs.sem.objects import particles
-    from vexel.packs.sem.process import IMAGE_DTYPE
+
+    from vexel.packs.sem.analysis import analysis_input, particle_base_labels
 
     p = RECIPES["particles"].resolve(spec.params)
-    X0, Y0, X1, Y1 = region_of(spec, image.shape, crop_rows)
-    a = np.asarray(image[Y0:Y1, X0:X1], IMAGE_DTYPE)
-    m = None if mask is None else mask[Y0:Y1, X0:X1]
-    from vexel.packs.sem.analysis import particle_base_labels
+    a, m, (X0, Y0, X1, Y1) = analysis_input(spec, image, mask, crop_rows)  # with the measurement's own preprocessing
 
     labels, _centres = particle_base_labels(a, m, p)  # the same way as the measurement (model, bright edge, ring)
     if labels is None:
@@ -43,6 +42,13 @@ def particle_labels(spec: Any, image: np.ndarray, mask: np.ndarray | None = None
     return np.asarray(labels, np.int32), (X0, Y0, X1, Y1)
 
 
+def _region_image(spec: Any, res: Any, ms: Any) -> np.ndarray:
+    """A measurement's region as it segments it (the image a model trained on it will be given)."""
+    from vexel.packs.sem.analysis import analysis_input
+
+    return np.asarray(analysis_input(spec, res.seg, res.mask, ms.image.get("crop_rows"))[0], np.float32)
+
+
 def samples(ms: Any, image: np.ndarray, name: str = "") -> list[Any]:
     """Training samples from one record (its image already loaded)."""
     from vexel.packs.sem import measure_io
@@ -51,9 +57,9 @@ def samples(ms: Any, image: np.ndarray, name: str = "") -> list[Any]:
     res = measure_io.processed(ms, image)
     out = []
     for spec in annotated(ms):
-        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.analysis, res.mask, ms.image.get("crop_rows"))
+        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.seg, res.mask, ms.image.get("crop_rows"))
         note = f"{name} A{spec.id} region {[X0, Y0, X1, Y1]}, {len(spec.edits)} correction(s)" + (", checked" if spec.checked else "")
-        out.append(Sample(np.asarray(res.analysis[Y0:Y1, X0:X1], np.float32), {"particles": labels}, note.strip()))
+        out.append(Sample(_region_image(spec, res, ms), {"particles": labels}, note.strip()))
     return out
 
 
@@ -112,8 +118,8 @@ def split_samples(ms: Any, image: np.ndarray, name: str = "") -> tuple[list[Any]
     train, test, notes = [], [], []
     per = []
     for spec in rois:
-        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.analysis, res.mask, crop)
-        img = np.asarray(res.analysis[Y0:Y1, X0:X1], np.float32)
+        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.seg, res.mask, crop)
+        img = _region_image(spec, res, ms)
         per.append((spec, labels, img, int(len(np.unique(labels)) - 1)))
     if len(per) >= 3:
         order = sorted(range(len(per)), key=lambda i: per[i][3])
@@ -133,8 +139,8 @@ def split_samples(ms: Any, image: np.ndarray, name: str = "") -> tuple[list[Any]
             notes.append("held back: the right quarter of each training region")
     others = [a for a in annotated(ms) if a.purpose != "train"]
     for spec in others:
-        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.analysis, res.mask, crop)
-        train.append(Sample(np.asarray(res.analysis[Y0:Y1, X0:X1], np.float32), {"particles": labels}, f"{name} A{spec.id} corrected".strip()))
+        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.seg, res.mask, crop)
+        train.append(Sample(_region_image(spec, res, ms), {"particles": labels}, f"{name} A{spec.id} corrected".strip()))
     return train, test, notes
 
 
@@ -148,14 +154,13 @@ def missing_candidates(spec: Any, image: np.ndarray, mask: np.ndarray | None = N
 
     from scipy import ndimage as ndi
 
-    from vexel.packs.sem.analysis import region_of
     from vexel.packs.sem.objects import particles
-    from vexel.packs.sem.process import IMAGE_DTYPE
     from vexel.packs.sem.segment import edge_labels
 
-    labels, (X0, Y0, X1, Y1) = particle_labels(spec, image, mask, crop_rows)
-    a = np.asarray(image[Y0:Y1, X0:X1], IMAGE_DTYPE)
-    m = None if mask is None else mask[Y0:Y1, X0:X1]
+    from vexel.packs.sem.analysis import analysis_input
+
+    labels, _region = particle_labels(spec, image, mask, crop_rows)
+    a, m, (X0, Y0, X1, Y1) = analysis_input(spec, image, mask, crop_rows)  # the same image the measurement segments
     covered = ndi.binary_dilation(labels > 0, iterations=2)
     min_area = math.pi * (min_diameter / 2) ** 2
     found: list[tuple[float, float]] = []

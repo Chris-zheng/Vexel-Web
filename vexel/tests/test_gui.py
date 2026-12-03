@@ -648,7 +648,7 @@ def test_sem_window_calibrates_confirms_and_takes_manual_input(app, tmp_path, mo
     w = SemWindow()
     assert w.open_path(meta, wait=True)
     assert "4.96 nm" in w.pixel.text() and "已确认" in w.state.text() and not w.banner.button.isVisibleTo(w)
-    assert "Hitachi" in w.meta.text() and "信息栏" in w.detail.text()
+    assert "Hitachi" in w.meta.text() and "信息栏" in w.detail_info.info_text()  # the full checks behind the ⓘ
     assert len(w.view.overlay) >= 1  # the shaded data bar
 
     plain = tmp_path / "plain.tif"
@@ -857,7 +857,9 @@ def test_sem_window_automatic_measurements(app, tmp_path, monkeypatch):
     C.save(C.manual(path, pixel_size=1.5e-9).confirm())
     w = SemWindow()
     w.open_path(path, wait=True)
-    assert w.run_btn.isEnabled() and w.auto_list.count() == 0
+    assert not w.run_btn.isEnabled() and w.auto_list.count() == 0  # nothing to run before a method is picked
+    w.choose_method("lines")
+    assert w.run_btn.isEnabled()
 
     # a region drawn the way a person does: two clicks with the region tool
     w.set_tool("region")
@@ -1104,13 +1106,13 @@ def test_sem_window_plan_card_banner_and_panel(app, tmp_path, monkeypatch):
     C.save(C.manual(path, pixel_size=2e-9).confirm())
     w = SemWindow()
     w.show()
-    # opening recommends a method (offline recognition): its tile is tagged 推荐 and preselected; the
-    # language-model planning side is no longer in the window
+    # opening recommends a method (offline recognition): its tile is tagged 推荐 but nothing is selected
+    # or previewed until the person picks a method; the language-model planning side is no longer in the window
     w.open_path(path, wait=True)
     w.recommend()
     app.processEvents()
     assert not w.seg_ai.isVisible() and not w.seg_ai_btn.isVisible() and not w.plan_card.isVisibleTo(w)
-    assert w.recommended == "holes" and w.recipe_tile["holes"].property("recommended") and w.recipe.currentData() == "holes"
+    assert w.recommended == "holes" and w.recipe_tile["holes"].property("recommended") and not w.recipe_tile["holes"].isChecked() and not w._method_chosen
     assert "推荐" in w.recipe_tile["holes"].toolTip() and not w.recipe_tile["particles"].property("recommended")
     # planning still works from code (the command line and scripts): accepting records the measurement
     w.auto_plan(wait=True)
@@ -1615,7 +1617,8 @@ def test_sem_scale_bar_ends_step_buttons_and_method_tiles(app, tmp_path, monkeyp
     assert w.apply_bar() and w.cal.pixel_size == pytest.approx(2e-6 / (x1 - x0)) and w.cal.crop_confirmed
     w.bar_len.clear()
     assert not w.apply_bar()  # no length: asks for one
-    # predefined workflows: methods as tiles with icons, parameters shown at their defaults
+    # predefined workflows: methods as tiles with icons, parameters shown at their defaults (专家模式)
+    w.advanced_act.setChecked(True)
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("preset")
     app.processEvents()
@@ -1773,6 +1776,7 @@ def test_sem_presets_show_and_record_their_preprocessing(app, tmp_path, monkeypa
     assert w.open_path(p, wait=True)
     w.confirm_databar()
     w._sync = True
+    w.advanced_act.setChecked(True)  # the parameters are shown in 专家模式
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("preset")
     w.live_on.setChecked(False)
@@ -1798,16 +1802,19 @@ def test_sem_presets_show_and_record_their_preprocessing(app, tmp_path, monkeypa
     spec = w.ms.analyses[-1]
     assert an is not None and spec.preset == "particles_edge" and spec.params["separation"] == "edge"
     assert [(s.op, s.params.get("strength"), s.enabled) for s in spec.prep] == [("denoise", 1.5, True)]
-    # another preset, then the recorded measurement again: the panel shows its own steps
+    # another preset: switching removes the old workflow's results (asked first; undo brings them back),
+    # then the recorded measurement again: the panel shows its own steps
     w.auto_list.setCurrentRow(-1)
     w.recipe_tile["holes"].click()
-    assert [r[0] for r in w._prep_rows] == ["background"]
+    assert [r[0] for r in w._prep_rows] == ["background"] and not [a for a in w.ms.analyses if a.preset == "particles_edge"]
+    w.undo()
     w.auto_list.setCurrentRow(0)
     w._show_auto_detail()
     assert w.recipe.currentData() == "particles_edge" and w._prep_steps()[0].params.get("strength") == 1.5
-    # 恢复默认设置 brings back the preset's steps and settings
+    # 恢复默认设置 brings back the preset's steps and settings, as adjusted to this image
     w.reset_params()
-    assert w._prep_steps()[0].params.get("strength") == 0.75 and "已改" not in w.advanced_btn.text()
+    adjusted = w._preset().prep[0]["params"].get("strength", 0.75)
+    assert w._prep_steps()[0].params.get("strength", 0.75) == adjusted and "已改" not in w.advanced_btn.text()
     w.close()
 
 
@@ -1834,6 +1841,7 @@ def test_sem_explanations_behind_info_buttons(app, tmp_path, monkeypatch):
     assert w.open_path(p, wait=True)
     w.confirm_databar()
     w._sync = True
+    w.advanced_act.setChecked(True)  # parameters (and their ⓘ) are shown in 专家模式
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("preset")
     w.recipe_tile["particles_edge"].click()
@@ -2085,3 +2093,97 @@ def test_sem_ai_result_leads_to_correcting_with_sam_and_brush(app, tmp_path, mon
     w.undo()
     assert len(w._shown_analysis().edits) == 1
     w.close()
+
+
+def test_sem_advanced_mode_and_workflow_adjusted_to_the_image(app, tmp_path, monkeypatch):
+    """Without 专家模式 the settings stay hidden: the workflow line says which steps run and how
+    many settings were adjusted to the image (the changes behind its ⓘ); 专家模式 shows every
+    setting. Whole-image fusion and deconvolution reach segmentation and the picture."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, TAB_PROCESSING, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    assert not w.advanced_act.isChecked()  # users by default: models, adjusted workflows, corrections
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recipe_tile["particles_edge"].click()
+    app.processEvents()
+    assert not w.auto_box.isVisible() and not w.advanced_btn.isVisible()
+    assert w.workflow_label.isVisible() and "→" in w.workflow_label.text()
+    assert "分割在“预处理”这一步处理后的图上进行" in w.workflow_info.info_text()
+    w.processing_act.setChecked(True)  # the 图像增强 page
+    w.tabs.setCurrentIndex(TAB_PROCESSING)
+    app.processEvents()
+    assert w.quick_prep.isVisible() and not w.steps.isVisible() and {"multiscale_fusion", "deconvolve"} <= set(w.quick_prep.buttons)
+    w.advanced_act.setChecked(True)
+    app.processEvents()
+    assert w.steps.isVisible()
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.advanced_btn.setChecked(True)
+    app.processEvents()
+    assert w.advanced_btn.isVisible() and w.auto_box.isVisible()
+    # whole-image fusion: segmentation and the picture get it, manual tools keep the corrected image
+    before = w._processed(block=True)
+    w._toggle_quick_prep("multiscale_fusion", True)
+    after = w._processed(block=True)
+    assert after.segment is not None and np.allclose(after.analysis, before.analysis) and not np.array_equal(after.display, before.display)
+    assert w._prompt_image() is after.seg
+    _dispose(w)
+
+
+def test_sem_no_method_until_chosen_and_switching_removes_old_results(app, tmp_path, monkeypatch, _sem_window_answers_yes):
+    """Opening an image selects and previews nothing (the recommendation only tags a tile); a
+    preview appears once a method is picked; switching to another method asks first and removes
+    the old method's preview and measurements (undo brings them back); "no" keeps the old method.
+    The strip under the image names what is being computed."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.confirm_databar()
+    w._sync = True
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_mode("preset")
+    w.recommend()
+    app.processEvents()
+    assert not any(b.isChecked() for b in w.recipe_tile.values()) and not w._method_chosen
+    assert w.live_result is None and not w._preview_shapes and not w.run_btn.isEnabled()
+    assert "选择一种方法" in w.workflow_label.text()
+    assert w.choose_method("particles")
+    w.live_preview(wait=True)
+    assert w.recipe_tile["particles"].isChecked() and w.live_result is not None and w.run_btn.isEnabled()
+    an = w.run_analysis()
+    assert an is not None and w.ms.analyses[-1].preset == "particles"
+    w.live_preview(wait=True)
+    asked = _sem_window_answers_yes
+    assert w.choose_method("holes")
+    assert asked and "颗粒与缺陷" in asked[-1][1] and not [a for a in w.ms.analyses if a.preset == "particles"]
+    w.undo()
+    assert [a for a in w.ms.analyses if a.preset == "particles"]
+    monkeypatch.setattr(SemWindow, "_ask", lambda self, title, text: False)
+    w.recipe.setCurrentIndex(w.recipe.findData("particles"))
+    assert not w.choose_method("holes") and w.recipe.currentData() == "particles" and w.recipe_tile["particles"].isChecked()
+    # the strip under the image
+    w.task_bar.begin("x", "正在分割：A1 颗粒与缺陷", 3)
+    w.task_bar.progress("x", 1, 3)
+    assert w.task_bar.isVisible() and "颗粒" in w.task_bar.text.text() and w.task_bar.bar.maximum() == 3
+    w.task_bar.end("x")
+    assert not w.task_bar.isVisible()
+    # a newly opened image: nothing chosen again
+    assert w.open_path(p, wait=True)
+    assert not w._method_chosen and not any(b.isChecked() for b in w.recipe_tile.values())
+    _dispose(w)

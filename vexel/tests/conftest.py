@@ -62,3 +62,17 @@ def _no_escaped_errors(monkeypatch):
         pass
     if escaped:
         pytest.fail("an error escaped to sys.excepthook (a signal handler raised):\n" + escaped[0][-3000:], pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _sem_window_answers_yes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The SEM window's yes/no questions (switching workflow removes the old one's results) are
+    answered "yes" in tests instead of opening a modal dialog nobody can click; each question is
+    recorded in the returned list."""
+    asked: list[tuple[str, str]] = []
+    try:
+        from vexel.ui import sem_window
+    except Exception:  # noqa: BLE001 - no Qt in this environment
+        return asked
+    monkeypatch.setattr(sem_window.SemWindow, "_ask", lambda self, title, text: asked.append((title, text)) or True)
+    return asked

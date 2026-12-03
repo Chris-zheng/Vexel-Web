@@ -19,7 +19,9 @@ QUICK_PREP_OPS: tuple[tuple[str, str, str], ...] = (
     ("destripe", "去条纹", "抑制扫描线水平条纹与帘幕伪影"),
     ("background", "均一化/去背景", "扣除低频光照与背景漂移"),
     ("denoise", "平滑降噪", "抑制散粒噪声并保留主要结构边界"),
-)  # whole-image steps only: segmentation-only steps (局部对比度归一化, 多尺度融合) belong to a method's own preprocessing
+    ("multiscale_fusion", "多尺度融合", "融合细、中、粗三个尺度的局部对比度，弱对比度、亮度不均的图在分割前更清楚；只用于分割，手动测量仍用校正后的图"),
+    ("deconvolve", "反卷积", "按电子束斑的模糊去卷积，紧贴的颗粒分开、边缘变锐；只用于分割，手动测量仍用校正后的图"),
+)  # the last two change grey levels: they feed segmentation (process.Result.seg), not the manual grey-level tools
 
 
 class QuickPrepStrip(QFrame):
@@ -59,7 +61,7 @@ class QuickPrepStrip(QFrame):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setToolTip(tr(tip))
             btn.toggled.connect(lambda on, name=op: self.toggled_op.emit(name, on))
-            grid.addWidget(btn, 0, i)
+            grid.addWidget(btn, i // 3, i % 3)
             self.buttons[op] = btn
         lay.addLayout(grid)
 

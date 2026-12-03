@@ -292,7 +292,7 @@ def _run(plan: SemPlan, params: dict[str, Any], steps: list[dict[str, Any]], ima
     res = Processor(image, crop_rows).run(Processing(steps=chain))
     prep_steps = [step(s["op"], **s.get("params", {})) for s in plan.prep]
     spec = AnalysisSpec(id=0, recipe=plan.recipe, region=plan.region, params=params, prep=prep_steps)  # type: ignore[arg-type]
-    return run(spec, res.analysis, scale, res.mask, crop_rows), [s.op for s in chain] + [s.op for s in prep_steps]
+    return run(spec, res.seg, scale, res.mask, crop_rows), [s.op for s in chain] + [s.op for s in prep_steps]
 
 
 def trial(plan: SemPlan, image: np.ndarray, scale: Any, crop_rows: int | None = None, base_steps: list[Any] | None = None,

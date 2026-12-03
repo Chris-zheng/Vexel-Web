@@ -816,6 +816,20 @@ def preprocess(image: np.ndarray, region: tuple[int, int, int, int], steps: list
     return a
 
 
+def analysis_input(spec: AnalysisSpec, image: np.ndarray, mask: np.ndarray | None = None,
+                   crop_rows: int | None = None) -> tuple[np.ndarray, np.ndarray | None, tuple[int, int, int, int]]:  # fmt: skip
+    """(region image, region mask, region) exactly as the measurement segments it: ``image`` (the
+    record's segmentation image, ``process.Result.seg``) cut to the region, then the measurement's
+    own preprocessing. Measuring, training labels, training images and the completeness check all
+    take it from here, so none of them works on a less processed image."""
+    X0, Y0, X1, Y1 = region_of(spec, image.shape, crop_rows)
+    a = np.asarray(image[Y0:Y1, X0:X1], IMAGE_DTYPE)
+    m = None if mask is None else mask[Y0:Y1, X0:X1]
+    if any(s.enabled for s in spec.prep):
+        a = preprocess(image, (X0, Y0, X1, Y1), spec.prep, m)
+    return a, m, (X0, Y0, X1, Y1)
+
+
 def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | None = None, crop_rows: int | None = None) -> Analysis:
     """Recompute one analysis on the (corrected) image with the record's scale."""
     if spec.recipe not in RECIPES:
@@ -830,7 +844,7 @@ def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | No
         if cnr < MIN_CONTRAST:
             raise ValueError(f"区域内看不出结构：灰度差只有噪声的 {cnr:.1f} 倍，测出的数值只会是噪声（空白、失焦或噪声过大的图像）")
         if any(s.enabled for s in spec.prep):
-            a = preprocess(image, (X0, Y0, X1, Y1), spec.prep, m)
+            a, m, _r = analysis_input(spec, image, mask, crop_rows)
         an = rec.run(a, m, X0, Y0, scale.sx, scale.sy, p, spec)
     except ValueError as e:
         return Analysis(spec=spec, error=str(e))

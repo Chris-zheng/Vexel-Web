@@ -285,6 +285,7 @@ class _AutoJob(QObject):
     """Automatic measurements of a large image, off the window's thread."""
 
     done = Signal(object)  # {cache key: Analysis}
+    step = Signal(int, int, str)  # done, of, the next measurement's name
 
     def __init__(self, todo: list[tuple[str, Any]], image: Any, scale: Any, mask: Any, crop: Any) -> None:
         super().__init__()
@@ -294,12 +295,22 @@ class _AutoJob(QObject):
         from vexel.packs.sem.analysis import Analysis, run
 
         out = {}
-        for k, spec in self.todo:
+        for i, (k, spec) in enumerate(self.todo):
+            self.step.emit(i, len(self.todo), _spec_name(spec))
             try:
                 out[k] = run(spec, self.image, self.scale, self.mask, self.crop)
             except Exception as e:  # noqa: BLE001 - shown to the person in the list
                 out[k] = Analysis(spec=spec, error=f"{type(e).__name__}: {e}")
         self.done.emit(out)
+
+
+def _spec_name(spec: Any) -> str:
+    """An automatic measurement as the task strip names it: its preset's (or recipe's) label."""
+    from vexel.packs.sem.analysis import PRESETS, RECIPES
+
+    pr = PRESETS.get(spec.preset or "")
+    label = pr.label if pr is not None else RECIPES[spec.recipe].label if spec.recipe in RECIPES else spec.recipe
+    return tr(f"A{spec.id} {tr(label)}")
 
 
 BACKGROUND_PIXELS = 4_000_000  # automatic measurements of larger images run off the window's thread
@@ -361,6 +372,7 @@ class SemWindow(QMainWindow):
         self.resize(1400, 880)
         self.path: Path | None = None
         self.image: np.ndarray | None = None
+        self._adapt_cache: dict[Any, Any] = {}  # image profile and adjusted presets, per processed image
         self.cal: Any = None
         self.ms: Any = None  # MeasurementSet
         self.values: dict[int, dict[str, Any]] = {}
@@ -419,7 +431,16 @@ class SemWindow(QMainWindow):
         central = QWidget()
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self.view, 1)
+        from vexel.ui.task_bar import TaskBar
+
+        canvas = QWidget()  # the image, and under it what is being computed (TaskBar)
+        cv = QVBoxLayout(canvas)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(0)
+        cv.addWidget(self.view, 1)
+        self.task_bar = TaskBar()
+        cv.addWidget(self.task_bar)
+        root.addWidget(canvas, 1)
         self.tabs = QTabWidget()
         from vexel.i18n import language
         from vexel.ui.sem_cards import CalibrationBanner
@@ -498,6 +519,17 @@ class SemWindow(QMainWindow):
         self.inline_help_act.setChecked(info.inline())
         self.inline_help_act.setToolTip(tr("把每个 ⓘ 的说明直接显示在界面里（学习时用）；关掉后只在鼠标移到 ⓘ 上时显示"))
         self.inline_help_act.toggled.connect(lambda on: info.set_inline(on))
+        self.advanced_act = self.view_menu.addAction(tr("专家模式（显示全部参数）"))
+        self.advanced_act.setCheckable(True)
+        self.advanced_act.setChecked(self._advanced())
+        self.advanced_act.setToolTip(tr("显示每一步预处理和分割的全部参数，可以逐项修改；关掉时用训练好的模型或按图像自动调整的工作流，再手动修正结果"))
+        self.advanced_act.toggled.connect(lambda on: (_set_config("sem_advanced", bool(on)), self._apply_advanced()))
+        self.adapt_act = self.view_menu.addAction(tr("按图像自动调整工作流参数"))
+        self.adapt_act.setCheckable(True)
+        self.adapt_act.setChecked(self._auto_adapt())
+        self.adapt_act.setToolTip(tr("选择方法时，按这张图的亮暗、对比度和噪声调整工作流各步的参数（步骤和顺序不变）"))
+        self.adapt_act.toggled.connect(lambda on: (_set_config("sem_auto_adapt", bool(on)), self._adapt_cache.clear(), self._show_recipe()))
+        self._apply_advanced()
         self._update_tabs()
         for box in self.tabs.findChildren(QComboBox):  # long choices must not widen the panel
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -704,8 +736,9 @@ class SemWindow(QMainWindow):
         self.state = QLabel("")
         self.state.setWordWrap(True)
         v.addWidget(self.state)
-        self.detail = muted("")
-        v.addWidget(self.detail)
+        self.detail = muted("")  # one line: whether the cross-checks agree; the full checks behind its ⓘ
+        detail_row, self.detail_info = with_info(self.detail, "")
+        v.addWidget(detail_row)
         self.notes = QLabel("")
         self.notes.setObjectName("notes")
         self.notes.setWordWrap(True)
@@ -770,9 +803,9 @@ class SemWindow(QMainWindow):
         self.tilt_row = QWidget()
         self.tilt_row.setLayout(trow)
         v.addWidget(self.tilt_row)
-        self.meta = muted("")
-        self.meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        v.addWidget(self.meta)
+        self.meta = muted(tr("仪器信息"))  # the instrument's metadata behind the ⓘ
+        meta_row, self.meta_info = with_info(self.meta, "")
+        v.addWidget(meta_row)
 
     def _build_steps(self) -> QWidget:
         """Five-step non-blocking workflow bar (导入 → 预处理 → 测量 → 分割 → 报告) with
@@ -1200,7 +1233,8 @@ class SemWindow(QMainWindow):
             (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(lambda _x: self._profile_settings_changed())
         v.addLayout(form)
         self.meas_form = form
-        self.tool_hint = muted(tr("用上方工具栏在图上测量；结果列在下面。"))
+        self.tool_hint = muted("")  # the heading's ⓘ explains the tools; this only names a chosen tool's use
+        self.tool_hint.hide()
         v.addWidget(self.tool_hint)
         self._update_tool_settings("pan")
 
@@ -1253,18 +1287,22 @@ class SemWindow(QMainWindow):
         from vexel.packs.sem.process import OPS
 
         v.addWidget(with_info(heading(tr("预处理 · 图像增强")), "标定、裁切信息栏，以及对整张图的去条纹、平滑降噪、均一化都在这一步；不需要时可直接跳过。\n"
-                                                           "这里的处理作用于整张图，手动测量和所有分割都用处理后的图；只想用于某一种分割时，在“分割”的参数里加它自己的预处理。\n"
+                                                           "校正（去条纹、均一化、降噪）作用于整张图，手动测量和所有分割都用校正后的图；多尺度融合、反卷积只用于分割（改变灰度值，手动测量不用）。"
+                                                           "分割总是在这里处理后的图上进行，再加上所选方法自己的预处理。\n"
                                                            "荷电最有效的办法在采集端（降低电压、缩短驻留时间、交错扫描、镀膜）；软件处理只是补救。")[0])  # fmt: skip
         self.quick_prep = QuickPrepStrip(self)
         self.quick_prep.toggled_op.connect(self._toggle_quick_prep)
         self.quick_prep.compare_toggled.connect(self.toggle_compare_split)
         v.addWidget(self.quick_prep)
+        # the full step list and each step's settings: advanced mode only (视图 → 专家模式)
+        self.proc_expert = QWidget()
+        outer_v, v = v, QVBoxLayout(self.proc_expert)
+        v.setContentsMargins(0, 0, 0, 0)
+        outer_v.addWidget(self.proc_expert)
         row = QHBoxLayout()
         self.op_choice = QComboBox()
         for name, op in OPS.items():
-            if op.role == "prep":
-                continue  # only in a measurement's own preprocessing (分割 → 参数 → 预处理)
-            self.op_choice.addItem(tr(op.label) + (tr("（仅显示）") if op.role == "display" else ""), name)
+            self.op_choice.addItem(tr(op.label) + (tr("（仅显示）") if op.role == "display" else tr("（用于分割）") if op.role == "prep" else ""), name)
             self.op_choice.setItemData(self.op_choice.count() - 1, tr(op.help), Qt.ItemDataRole.ToolTipRole)
         self.add_step_btn = QPushButton(tr("添加"))
         self.add_step_btn.clicked.connect(lambda: self.add_step(self.op_choice.currentData()))
@@ -1292,6 +1330,7 @@ class SemWindow(QMainWindow):
         v.addWidget(self.params_box)
         self.step_help = muted("")
         v.addWidget(self.step_help)
+        v = outer_v
 
         v.addWidget(with_info(heading(tr("饱和区")), "严重荷电或探测器削顶的像素（过曝）只标记、不修复：那里的信息已经丢失。魔棒、线剖面和分割都不使用这些像素。")[0])  # fmt: skip
         self.sat_on = QCheckBox(tr("标记饱和区（魔棒和线剖面不使用）"))
@@ -1428,7 +1467,7 @@ class SemWindow(QMainWindow):
             if pr.recipe in PREVIEW_RECIPES and not preview_enabled():
                 continue  # 0.8: new, not yet checked on real images (VEXEL_PREVIEW=1 shows them)
             self.recipe.addItem(tr(pr.label), key)
-        self.recipe.currentIndexChanged.connect(lambda _i: self._show_recipe())
+        self.recipe.currentIndexChanged.connect(lambda _i: (setattr(self, "_method_chosen", True), self._show_recipe()))
         self.recipe.hide()
         v.addWidget(self.recipe)
         self.recipe_tiles = QWidget()
@@ -1452,6 +1491,10 @@ class SemWindow(QMainWindow):
         v.addLayout(rrow)
         self.region_label = muted(tr("区域：整张图（信息栏以上）"))
         v.addWidget(self.region_label)
+        self.workflow_label = muted("")
+        self.workflow_label.setWordWrap(True)
+        wf_row, self.workflow_info = with_info(self.workflow_label, "")
+        v.addWidget(wf_row)
         self.advanced_btn = QPushButton("")
         self.advanced_btn.setCheckable(True)
         self.advanced_btn.setFlat(True)
@@ -1758,6 +1801,7 @@ class SemWindow(QMainWindow):
         self.path, self.image, self.cal, self.ms, self.values = path, img, None, None, {}
         self.processor, self.result, self._result_key = None, None, None
         self.analyses, self._auto_key, self._pending_region = [], None, None
+        self._unchoose_method()
         self.tilt_result, self._tilt_key, self._box_first = None, None, None
         self._undo, self._redo = [], []
         self.view.set_image(img)
@@ -1834,7 +1878,10 @@ class SemWindow(QMainWindow):
         if cal.crop_rows:
             how = {"metadata": tr("元数据给出"), "detected": tr("自动识别"), "manual": tr("手动")}.get(cal.crop_source, cal.crop_source)
             lines.append(tr(f"分析区域：第 0–{cal.crop_rows - 1} 行；下方 {cal.image_shape[0] - cal.crop_rows} 行是信息栏（{how}）"))
-        self.detail.setText("\n".join(lines))
+        bad = [c for c in cal.checks if not c["agree"]]
+        short = (tr("核对：") + (tr("不一致，见 ⓘ") if bad else tr(f"{len(cal.checks)} 项一致"))) if cal.checks else (lines[0] if lines else "")
+        self.detail.setText(short)
+        self.detail_info.set_text("\n".join(lines))
         if cal.warnings:
             self.notes.setText("\n".join(f"• {tr(w)}" for w in cal.warnings))
             self.notes.show()
@@ -1851,7 +1898,9 @@ class SemWindow(QMainWindow):
                     info.append(tr(f"{label}：{fmt(md[k])}"))
         else:
             info.append(tr("文件中没有仪器元数据"))
-        self.meta.setText("\n".join(info))
+        self.meta.setText(tr("仪器信息") + (tr(f"：{VENDORS.get(md.get('vendor'), md.get('vendor'))}") if md else tr("：无")))
+        self.meta.setToolTip("\n".join(info))
+        self.meta_info.set_text("\n".join(info))
         if md.get("tilt") and abs(md["tilt"]) >= 0.5 and not self.tilt_on.isChecked():
             self.tilt.setValue(abs(float(md["tilt"])))
         # measurements: the record of this image, or a new one, under the calibration in force
@@ -1933,8 +1982,7 @@ class SemWindow(QMainWindow):
                 b.style().polish(b)
             base = b.toolTip().split("<br><i>")[0]
             b.setToolTip(base + (f"<br><i>{tr('推荐')}: {tr(why)}</i>" if on else ""))
-        if self.recommended and self.ms is not None and not self.ms.analyses and not self._picked and self.recipe.findData(self.recommended) >= 0:
-            self.recipe.setCurrentIndex(self.recipe.findData(self.recommended))
+        # only tagged: nothing is selected or previewed until the person picks a method
         return self.recommended
 
     _plan_on_open: bool | None = None
@@ -2032,8 +2080,9 @@ class SemWindow(QMainWindow):
         self.down_btn.setEnabled(ready and 0 <= row < n - 1)
         self.remove_step_btn.setEnabled(ready and 0 <= row < n)
         arow = self.auto_list.currentRow()
-        for w in (self.run_btn, self.region_btn, self.whole_btn, self.recipe):
+        for w in (self.region_btn, self.whole_btn, self.recipe):
             w.setEnabled(ready)
+        self.run_btn.setEnabled(ready and self._method_chosen)  # nothing to run before a method is picked
         self.plan_btn.setEnabled(ready and getattr(self, "_plan_thread", None) is None)
         self.plan_card.setEnabled(ready)
         has_tilt = ready and self.ms.tilt3d is not None and bool(self.ms.tilt3d.views)
@@ -2270,7 +2319,7 @@ class SemWindow(QMainWindow):
 
     def _prompt_image(self) -> Any:
         res = self._processed()
-        return res.analysis if res is not None else self.image
+        return res.seg if res is not None else self.image  # what segmentation sees (and the picture shows)
 
     def prompt_click(self, x: float, y: float, label: int = 1, add: bool = False) -> None:
         """A click with the outline tool: a new outline (the one waiting is confirmed first), or,
@@ -2551,7 +2600,7 @@ class SemWindow(QMainWindow):
         else:
             self.clear_live_preview()
         if not self.analyses and self.ms is not None:
-            self.auto_summary.setText(tr("选择方法、框选区域（或用整张图），点“运行”。") if mode == "preset" else "")
+            self.auto_summary.setText("")  # how to start is in the 分割 heading's ⓘ
         b = self.seg_ai_btn if mode == "ai" else self.seg_preset_btn
         if not b.isChecked():
             b.setChecked(True)
@@ -2675,7 +2724,8 @@ class SemWindow(QMainWindow):
             self.my_model_info.setText(tr(f"{ref.split('@')[-1]}：留出区域上 F1 {t['model']['f1']:.2f}（经典方法 {t['classical']['f1']:.2f}），"
                                           f"直径误差 {t['model']['diameter_error']:.1%}"))  # fmt: skip
         else:
-            self.my_model_info.setText(tr(f"{ref}（导入的模型）"))
+            self.my_model_info.setText(tr(f"导入的模型 {ref.split('@')[-1]}"))
+            self.my_model_info.setToolTip(ref)
         ready = self.ms is not None and self.image is not None
         self.my_model_btn.setEnabled(ready and ref is not None)
         self.my_model_btn.setObjectName("primary" if ref is not None else "")
@@ -2827,7 +2877,7 @@ class SemWindow(QMainWindow):
             return []
         res = measure_io.processed(self.ms, self.image)
         p = spec.params
-        found = missing_candidates(spec, res.analysis, res.mask, self.ms.image.get("crop_rows"), min_diameter=float(p.get("min_diameter", 6.0)))
+        found = missing_candidates(spec, res.seg, res.mask, self.ms.image.get("crop_rows"), min_diameter=float(p.get("min_diameter", 6.0)))
         self._examples = {"yes": [list(f) for f in found], "no": []}
         self.view.show_examples(self._examples["yes"], [])
         self.say(tr(f"可能漏圈 {len(found)} 处（图上的绿圈）：是颗粒就用点选添加或画笔添加，不是就忽略") if found else tr("没有发现漏圈的颗粒"))
@@ -2959,6 +3009,7 @@ class SemWindow(QMainWindow):
         self._train_thread = QThread()
         job.moveToThread(self._train_thread)
         self._train_thread.started.connect(job.run)
+        self.task_bar.begin("train", tr("正在训练模型：准备数据"))
         self._train_thread.start()
         self._update_train_section()
         return None
@@ -2975,6 +3026,8 @@ class SemWindow(QMainWindow):
         self.train_progress.setRange(0, n)
         self.train_progress.setValue(k)
         self.train_progress.setFormat(tr(f"训练中：第 {k} / {n} 轮"))
+        self.task_bar.begin("train", tr(f"正在训练模型：第 {k} / {n} 轮"), n)
+        self.task_bar.progress("train", k, n)
 
     def _train_finish_thread(self) -> None:
         if self._train_thread is not None:
@@ -2982,6 +3035,7 @@ class SemWindow(QMainWindow):
             self._train_thread.wait()
         self._train_thread, self._train_job = None, None
         self.train_progress_row.hide()
+        self.task_bar.end("train")
 
     def _train_done(self, res: dict[str, Any]) -> None:
         self._train_finish_thread()
@@ -3407,7 +3461,7 @@ class SemWindow(QMainWindow):
         n = len(self.ms.items)
         unit_note = "" if self.ms.scale.pixel_size else tr("（未标定：以像素为单位）")
         tilt_note = tr(f"；倾斜校正 {self.ms.scale.tilt:.1f}°") if self.ms.scale.tilt else ""
-        self.summary.setText(tr(f"{n} 项测量{unit_note}{tilt_note}。自动保存，重新打开这张图时恢复。") if n else tr(f"选择上方工具在图上测量{unit_note}。"))
+        self.summary.setText(tr(f"{n} 项测量{unit_note}{tilt_note}。自动保存，重新打开这张图时恢复。") if n else tr(f"还没有测量{unit_note}。"))
         self._show_item_detail(self.values.get(select) if select is not None else None, unit, f)
         self._show_profile(self.values.get(select) if select is not None else None, unit, f)
         self._refresh_auto(res, unit, f)
@@ -3607,7 +3661,7 @@ class SemWindow(QMainWindow):
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         b.setToolTip(f"<b>{label}</b><br>" + self._preset_help(pr).replace("\n", "<br>"))
         b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        b.clicked.connect(lambda _c=False, n=name: (setattr(self, "_picked", True), self.recipe.setCurrentIndex(self.recipe.findData(n))))
+        b.clicked.connect(lambda _c=False, n=name: self.choose_method(n))
         n = len(self.recipe_tile)
         self._tile_grid.addWidget(b, n // 4, n % 4)
         self._tile_group.addButton(b)
@@ -3619,8 +3673,150 @@ class SemWindow(QMainWindow):
 
         key = key if key is not None else self.recipe.currentData()
         if key in PRESETS:
-            return PRESETS[key]
+            ad = self._adaptation(key)
+            return ad.preset if ad is not None else PRESETS[key]
         return Preset(key, RECIPES[key].label, key)  # a preview method in a record made with it
+
+    # -- advanced mode and workflows adjusted to the image ----------------------------------------
+
+    @staticmethod
+    def _advanced() -> bool:
+        """专家模式: every step's settings shown and editable (off: models, adjusted workflows, corrections)."""
+        return bool(_config().get("sem_advanced", False))
+
+    @staticmethod
+    def _auto_adapt() -> bool:
+        return bool(_config().get("sem_auto_adapt", True))
+
+    def _apply_advanced(self) -> None:
+        adv = self._advanced()
+        if hasattr(self, "proc_expert"):
+            self.proc_expert.setVisible(adv)
+        if getattr(self, "_auto_widgets", None) is not None and hasattr(self, "advanced_btn"):
+            self._mark_params()
+
+    def _image_profile(self) -> Any:
+        """Brightness, contrast and noise of the image segmentation works on (cached per result)."""
+        from vexel.packs.sem.adapt import profile
+
+        res = self.result
+        if res is None or self.ms is None:
+            return None
+        key = ("image-profile", self._result_key)
+        if key not in self._adapt_cache:
+            crop = self.ms.image.get("crop_rows")
+            seg, m = res.seg, res.mask
+            self._adapt_cache[key] = profile(seg[:crop] if crop else seg, (m[:crop] if crop else m) if m is not None else None)
+        return self._adapt_cache[key]
+
+    def _adaptation(self, key: str) -> Any:
+        """The preset ``key`` adjusted to this image (``adapt.Adapted``), or None (switched off, no image)."""
+        from vexel.packs.sem.adapt import adapt
+        from vexel.packs.sem.analysis import PRESETS
+
+        if not self._auto_adapt() or self.result is None or self.ms is None:
+            return None
+        ck = ("preset", key, self._result_key)
+        if ck not in self._adapt_cache:
+            if len(self._adapt_cache) > 64:
+                self._adapt_cache.clear()
+            try:
+                self._adapt_cache[ck] = adapt(PRESETS[key], self.result.seg, prof=self._image_profile())
+            except ValueError:
+                self._adapt_cache[ck] = None
+        return self._adapt_cache[ck]
+
+    def _show_workflow(self, pr: Any) -> None:
+        """One line: the workflow's steps in order, and how many settings were adjusted to the image
+        (the changes and the image's measurements behind the ⓘ)."""
+        from vexel.packs.sem.analysis import RECIPES
+        from vexel.packs.sem.process import OPS
+
+        if pr is None or not hasattr(self, "workflow_label"):
+            return
+        if not self._method_chosen:
+            self.workflow_label.setText(tr("工作流：先在上面选择一种方法"))
+            self.workflow_info.set_text(tr("打开图片时不预选方法，也不在图上预览：点一个方法图标后才显示它的工作流和实时预览。"))
+            return
+        whole = [tr(OPS[s.op].label) for s in self.ms.processing.active() if s.op in OPS and OPS[s.op].role != "display"] if self.ms else []
+        own = [tr(OPS[s.op].label) for s in self._prep_steps() if s.enabled and s.op in OPS]
+        steps = ([tr("整图：") + " + ".join(whole)] if whole else []) + own + [tr(RECIPES[pr.recipe].label)]
+        ad = self._adaptation(self.recipe.currentData()) if self.recipe.currentData() else None
+        n = len(ad.changes) if ad is not None else 0
+        self.workflow_label.setText(tr("工作流：") + " → ".join(steps) + (tr(f" · 已按这张图调整 {n} 项") if n else ""))
+        lines = []
+        if ad is not None:
+            lines.append(tr("这张图：") + tr(ad.profile.describe()))
+            lines += ["• " + tr(c.text()) for c in ad.changes] or [tr("预设的参数已适合这张图，没有调整。")]
+        elif not self._auto_adapt():
+            lines.append(tr("按图像自动调整已关闭（视图菜单）。"))
+        lines.append(tr("分割在“预处理”这一步处理后的图上进行，再依次执行这个方法自己的预处理。")
+                     + ("" if self._advanced() else tr("要查看或修改每一步的参数，打开 视图 → 专家模式。")))  # fmt: skip
+        self.workflow_info.set_text("\n".join(lines))
+
+    # -- choosing a workflow --------------------------------------------------------------------------
+
+    _method_chosen = False  # the person picked a method for this image (nothing is preselected or previewed before)
+
+    def _unchoose_method(self) -> None:
+        """A newly opened image: no method selected, no preview on the picture."""
+        self._method_chosen = False
+        self._picked = False
+        if hasattr(self, "_tile_group"):
+            self._tile_group.setExclusive(False)
+            for b in self.recipe_tile.values():
+                b.setChecked(False)
+            self._tile_group.setExclusive(True)
+        self.clear_live_preview()
+        if hasattr(self, "run_btn"):
+            self.run_btn.setEnabled(False)
+        if hasattr(self, "workflow_label"):
+            self.workflow_label.setText(tr("工作流：先在上面选择一种方法"))
+
+    def _ask(self, title: str, text: str) -> bool:
+        """A yes/no question (tests replace it)."""
+        return QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes
+
+    def _results_of(self, key: str) -> list[Any]:
+        """Automatic measurements made with workflow ``key`` (training regions are not results)."""
+        if self.ms is None:
+            return []
+        return [a for a in self.ms.analyses if a.preset == key and a.purpose != "train"]
+
+    def choose_method(self, key: str) -> bool:
+        """The person picks workflow ``key`` (a tile). Switching away from a workflow that has
+        results - its preview on the picture, or measurements already run with it - first asks
+        whether to remove them; "no" keeps the old workflow selected."""
+        from vexel.packs.sem.analysis import PRESETS
+
+        old = self.recipe.currentData() if self._method_chosen else None
+        if old is not None and old != key:
+            done = self._results_of(old)
+            preview = bool(self._preview_shapes or self.live_result is not None)
+            if done or preview:
+                what = ([tr("图上的实时预览")] if preview else []) + ([tr(f"{len(done)} 项已运行的分割")] if done else [])
+                name_old = tr(PRESETS[old].label) if old in PRESETS else old
+                name_new = tr(PRESETS[key].label) if key in PRESETS else key
+                if not self._ask(tr("切换工作流"), tr(f"切换到“{name_new}”会移除“{name_old}”的结果：") + tr("、").join(what) + tr("。继续吗？（可撤销）")):
+                    if old in self.recipe_tile:
+                        self.recipe_tile[old].setChecked(True)
+                    return False
+                self.clear_live_preview()
+                if done:
+                    self._push_undo()
+                    ids = {a.id for a in done}
+                    self.ms.analyses = [a for a in self.ms.analyses if a.id not in ids]
+                    self._shown_spec = None
+                    self._changed()
+                self.say(tr(f"已移除“{name_old}”的结果（可撤销）"))
+        self._picked = True
+        self._method_chosen = True
+        i = self.recipe.findData(key)
+        if i == self.recipe.currentIndex():
+            self._show_recipe()  # the same method as shown before nothing was chosen: show it and preview
+        else:
+            self.recipe.setCurrentIndex(i)
+        return True
 
     def _cur_recipe(self) -> str:
         return self._preset().recipe
@@ -3638,9 +3834,11 @@ class SemWindow(QMainWindow):
         name = self.recipe.currentData()
         if name not in self.recipe_tile and hasattr(self, "_tile_grid"):
             self._add_recipe_tile(name)  # a preview method in a record made with it
-        if name in self.recipe_tile and not self.recipe_tile[name].isChecked():
+        if self._method_chosen and name in self.recipe_tile and not self.recipe_tile[name].isChecked():
             self.recipe_tile[name].setChecked(True)
+        self.run_btn.setEnabled(self._method_chosen)
         pr = self._preset()
+        self._shown_preset = pr
         rec = RECIPES[pr.recipe]
         self._want_preview()
         self.recipe_info.set_text(self._preset_help(pr))
@@ -3807,8 +4005,12 @@ class SemWindow(QMainWindow):
             lab.setStyleSheet(f"font-weight: 600; color: {colors()['accent']};" if on else "")
             lab.setToolTip(tr(f"默认：{self._default_text(prm, pr.params.get(name, prm.default))}"))
         n = len(changed) + int(prep_changed)
-        opened = self.advanced_btn.isChecked()
+        adv = self._advanced()
+        opened = self.advanced_btn.isChecked() and adv
+        self.advanced_btn.setVisible(adv)
         self.auto_box.setVisible(opened)
+        self._params_changed = n
+        self._show_workflow(pr)
         self.advanced_btn.setText(("▾ " if opened else "▸ ") + tr("参数") + (tr(f"（{n} 项已改）") if n else tr("（默认值，可修改）")))
         self.reset_params_btn.setEnabled(bool(n))
         self._update_prep_summary()  # the 分割 page's summary names this method's own preprocessing
@@ -3830,7 +4032,7 @@ class SemWindow(QMainWindow):
         """Previews run on the preset side of the segmentation step, with 实时预览 on, and no
         recorded measurement selected (changes to that one recompute it instead)."""
         return (self.ms is not None and self.image is not None and self.live_on.isChecked() and self.seg_preset.isVisibleTo(self)
-                and self.tabs.currentIndex() == TAB_AUTO and not getattr(self, "_loading_params", False))  # fmt: skip
+                and self.tabs.currentIndex() == TAB_AUTO and not getattr(self, "_loading_params", False) and self._method_chosen)  # fmt: skip
 
     def _want_preview(self) -> None:
         if hasattr(self, "live_on") and self._previewing():
@@ -3865,6 +4067,7 @@ class SemWindow(QMainWindow):
             return None
         self.preview_info.setText(tr("预览计算中…"))
         self.preview_info.show()
+        self.task_bar.begin("preview", tr("正在预览：") + tr(self._preset().label) + (tr("（框选区域）") if self._pending_region else tr("（整张图）")))
         self._preview_thread = QThread()
         self._preview_job = _PreviewJob(m, self.image, rev)
         self._preview_job.moveToThread(self._preview_thread)
@@ -3876,6 +4079,7 @@ class SemWindow(QMainWindow):
         return None
 
     def _preview_ready(self, res: Any, rev: int | None = None) -> Any:
+        self.task_bar.end("preview")
         if self._preview_thread is not None:
             self._preview_thread.quit()
             self._preview_thread.wait()
@@ -4185,7 +4389,7 @@ class SemWindow(QMainWindow):
         res = self._processed(block=True)
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            cands = tune(res.analysis, spec, self.ms.scale, [tuple(p) for p in self._examples["yes"]], [tuple(p) for p in self._examples["no"]],
+            cands = tune(res.seg, spec, self.ms.scale, [tuple(p) for p in self._examples["yes"]], [tuple(p) for p in self._examples["no"]],
                          mask=res.mask, crop_rows=self.ms.image.get("crop_rows"))  # fmt: skip
         except ValueError as e:
             QMessageBox.warning(self, tr("无法调整"), str(e))
@@ -4460,7 +4664,7 @@ class SemWindow(QMainWindow):
             return
         key = json.dumps([[a.model_dump() for a in self.ms.analyses], self._result_key, self.ms.scale.model_dump()], sort_keys=True, default=str)
         if key != self._auto_key:
-            img = res.analysis if res is not None else self.image
+            img = res.seg if res is not None else self.image  # the corrections plus the whole-image segmentation preprocessing
             mask = res.mask if res is not None else None
             # each measurement is recomputed only when its own settings, the processed image or the
             # scale changed: adding a measurement does not redo the others (on a 50 MP image each
@@ -4477,9 +4681,13 @@ class SemWindow(QMainWindow):
             else:
                 QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 try:
-                    for k, spec in todo:
+                    for i, (k, spec) in enumerate(todo):
+                        if not self._sync:  # a test's synchronous run does not repaint
+                            self.task_bar.begin("auto", tr("正在分割：") + _spec_name(spec), len(todo), repaint=True)
+                            self.task_bar.progress("auto", i, len(todo))
                         cache[k] = run(spec, img, self.ms.scale, mask, crop)
                 finally:
+                    self.task_bar.end("auto")
                     QGuiApplication.restoreOverrideCursor()
             from vexel.packs.sem.analysis import Analysis
 
@@ -4537,7 +4745,7 @@ class SemWindow(QMainWindow):
         row = self.auto_list.currentRow()
         if self.ms is None or not 0 <= row < len(self.analyses):
             self._shown_spec = None
-            self.auto_summary.setText(tr("选择方法、框选区域（或用整张图），点“运行”。") if self.ms is not None and self.seg_preset_btn.isChecked() else "")
+            self.auto_summary.setText("")
             self.auto_notes.hide()
             self.auto_table.setRowCount(0)
             self.auto_table.setColumnCount(0)
@@ -4827,7 +5035,7 @@ class SemWindow(QMainWindow):
                     ms.processing = self.ms.processing.model_copy(deep=True)
                     res = measure_io.processed(ms, img)
                     spec = AnalysisSpec(id=1, recipe=base.spec.recipe, region=base.spec.region, params=dict(base.spec.params))
-                    an = run(spec, res.analysis, ms.scale, res.mask, cal.crop_rows)
+                    an = run(spec, res.seg, ms.scale, res.mask, cal.crop_rows)
                 except (ValueError, OSError) as e:
                     an = type(base)(spec=base.spec, error=f"{type(e).__name__}: {e}")
                     cal = None
@@ -5335,6 +5543,10 @@ class SemWindow(QMainWindow):
         self._proc_job.done.connect(self._processing_done)
         self._proc_job.failed.connect(self._processing_failed)
         self._proc_thread.start()
+        from vexel.packs.sem.process import OPS
+
+        names = [tr(OPS[st.op].label) for st in self.ms.processing.active() if st.op in OPS]
+        self.task_bar.begin("process", tr("正在处理图像：") + " + ".join(names))
         self.sat_info.setText(tr("图像处理中…"))
         self.say(tr("图像处理中…（完成后数值和图像自动更新）"))
 
@@ -5349,10 +5561,16 @@ class SemWindow(QMainWindow):
         self._auto_job.moveToThread(self._auto_thread)
         self._auto_thread.started.connect(self._auto_job.run)
         self._auto_job.done.connect(self._auto_done)
+        self._auto_job.step.connect(self._auto_step)
+        self.task_bar.begin("auto", tr(f"正在分割：{len(todo)} 项"), len(todo))
         self._auto_thread.start()
         self.say(tr("自动测量计算中…（大图需要一些时间，窗口可以继续使用）"))
 
+    def _auto_step(self, i: int, n: int, name: str) -> None:
+        self.task_bar.progress("auto", i, n, tr("正在分割：") + name)
+
     def _end_auto(self) -> None:
+        self.task_bar.end("auto")
         if self._auto_thread is not None:
             self._auto_thread.quit()
             self._auto_thread.wait()
@@ -5375,6 +5593,7 @@ class SemWindow(QMainWindow):
             self._proc_thread, self._proc_job = None, None
 
     def _processing_done(self, result: Any, key: str, processor: Any) -> None:
+        self.task_bar.end("process")
         self._end_processing()
         if processor is not self.processor or self.ms is None:
             return
@@ -5385,6 +5604,7 @@ class SemWindow(QMainWindow):
         self._refresh()  # also starts the chain in force if it changed meanwhile
 
     def _processing_failed(self, msg: str, key: str, processor: Any) -> None:
+        self.task_bar.end("process")
         self._end_processing()
         if processor is self.processor:
             self._result_key = key  # do not retry the same chain
@@ -5407,6 +5627,11 @@ class SemWindow(QMainWindow):
             return
         self.view.set_picture(res.display, res.original)
         self._show_mask()
+        if getattr(self, "_auto_widgets", None) and not getattr(self, "_params_changed", 0) and self._auto_adapt():
+            shown = getattr(self, "_shown_preset", None)
+            now = self._preset() if self.recipe.currentData() else None
+            if shown is not None and now is not None and (shown.params, shown.prep) != (now.params, now.prep):
+                QTimer.singleShot(0, self, self._show_recipe)  # re-adjusted to the new image (nothing was edited by hand)
         sat = res.saturation
         if not self.ms.processing.saturation.enabled:
             self.sat_info.setText(tr("未标记饱和区"))
@@ -5524,9 +5749,6 @@ class SemWindow(QMainWindow):
         if self.ms is not None:
             active = [tr(OPS[s.op].label) if s.op in OPS else s.op for s in self.ms.processing.active()]
             parts.append(tr("全图：") + (" + ".join(active) if active else tr("原图（无增强）")))
-        if getattr(self, "_prep_rows", None) is not None and hasattr(self, "recipe"):
-            own = [tr(OPS[s.op].label) for s in self._prep_steps() if s.enabled and s.op in OPS]
-            parts.append(tr("本方法：") + (" + ".join(own) if own else tr("无")))
         self.prep_summary.set_summary(tr("预处理：") + " · ".join(parts))
 
     def _sync_live_toggle(self, on: bool) -> None:
@@ -5784,14 +6006,34 @@ class SemWindow(QMainWindow):
 
         self.processing_act.setChecked(True)
         self.tabs.setCurrentIndex(TAB_PROCESSING)
+        if not params:
+            params = self._adapted_step_params(op)
         new = step(op, **params)
         steps = self.ms.processing.steps if self.ms is not None else []
         index = len(steps)
-        if OPS[op].role == "correct":
+        if OPS[op].role in ("correct", "prep"):
             index = next((i for i, s in enumerate(steps) if OPS.get(s.op) and OPS[s.op].role == "display"), len(steps))
         self._edit_processing(lambda p: p.steps.insert(index, new), select=index)
         if tr((OPS[op].caution)):
             self.say(tr(f"{tr((OPS[op].label))}：{tr((OPS[op].caution))}"))
+
+    def _adapted_step_params(self, op: str) -> dict[str, Any]:
+        """A new whole-image step's settings, adjusted to this image (``adapt``)."""
+        from vexel.packs.sem.adapt import adapt
+        from vexel.packs.sem.analysis import Preset
+
+        res = self.result
+        if res is None or not self._auto_adapt():
+            return {}
+        crop = self.ms.image.get("crop_rows") if self.ms is not None else None
+        try:
+            ad = adapt(Preset("_", "", "particles", prep=[{"op": op, "params": {}, "enabled": True}]), res.analysis[:crop] if crop else res.analysis,
+                       prof=self._image_profile())  # fmt: skip
+        except ValueError:
+            return {}
+        if ad.changes:
+            self.say(tr("已按这张图调整：") + "；".join(tr(c.text()) for c in ad.changes))
+        return dict(ad.preset.prep[0]["params"])
 
     def remove_step(self, index: int) -> None:
         if self.ms is None or not 0 <= index < len(self.ms.processing.steps):

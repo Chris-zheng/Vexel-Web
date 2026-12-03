@@ -550,6 +550,63 @@ def multiscale_fusion(
     return out
 
 
+def psf_sigma(a: np.ndarray, mask: np.ndarray | None = None) -> float:
+    """The beam's blur (Gaussian PSF sigma, px) estimated from the image's sharpest edges: a step
+    of height H blurred by a Gaussian of sigma s has a steepest slope of H / (s * sqrt(2 pi)).
+    The median over the strongest edges, 0.5-4 px."""
+    from scipy import ndimage as ndi
+
+    g = np.asarray(a, np.float32)
+    g = ndi.gaussian_filter(g, 0.5)
+    gy, gx = np.gradient(g)
+    grad = np.hypot(gx, gy)
+    step = ndi.maximum_filter(g, 17) - ndi.minimum_filter(g, 17)  # the whole step for blurs up to ~3.5 px
+    ok = grad > 0
+    if mask is not None:
+        ok &= ~mask
+    if ok.sum() < 50:
+        return 1.0
+    thr = np.percentile(grad[ok], 99.5)
+    sel = ok & (grad >= thr)
+    est = step[sel] / (grad[sel] * math.sqrt(2 * math.pi))
+    m = float(np.median(est))
+    return float(np.clip(math.sqrt(max(m * m - 0.25, 0.0)), 0.5, 4.0))  # less the pre-smoothing's own 0.5 px
+
+
+def deconvolve(a: np.ndarray, *, sigma: float = 0.0, iterations: int = 15, damping: float = 0.5, mask: np.ndarray | None = None) -> np.ndarray:
+    """Richardson-Lucy deconvolution with a Gaussian beam profile: undoes part of the blur of a
+    finite electron-beam spot, so touching objects separate and edges sharpen before segmenting.
+    ``sigma`` 0 estimates the blur from the image's sharpest edges (``psf_sigma``). Noise is
+    amplified with every iteration: ``damping`` pre-smooths by that many noise-scale pixels and
+    blends the result back toward the input where the change is within the noise."""
+    from scipy import ndimage as ndi
+    from skimage.restoration import richardson_lucy
+
+    arr = np.asarray(a, np.float32)
+    s = float(sigma) if sigma > 0 else psf_sigma(arr, mask)
+    lo, hi = np.percentile(arr, (0.1, 99.9))
+    span = max(float(hi - lo), 1e-6)
+    x = np.clip((arr - lo) / span, 0, 1) * 0.98 + 0.01  # strictly positive for the multiplicative update
+    if damping > 0:
+        x = ndi.gaussian_filter(x, 0.6 * damping)
+    r = int(math.ceil(3 * s))
+    yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
+    psf = np.exp(-(xx**2 + yy**2) / (2 * s * s))
+    psf /= psf.sum()
+    out = richardson_lucy(x.astype(np.float64), psf, num_iter=int(iterations), clip=False).astype(np.float32)
+    if damping > 0:  # within the noise: keep the input (no ringing on flat areas)
+        d = np.diff(arr, axis=1)
+        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2) / span
+        change = ndi.gaussian_filter(np.abs(out - x), 1.0)  # a structure's sharpening is coherent, noise's is not
+        k = max((2.0 + 2.0 * damping) * noise, 1e-6)  # changes below k are noise being amplified: kept out
+        w = np.clip((change - k) / k, 0, 1)
+        out = x + (out - x) * w
+    res = ((out - 0.01) / 0.98 * span + lo).astype(np.float32)
+    if mask is not None and mask.any():
+        res = np.where(mask, arr, res)
+    return res
+
+
 # -- display -------------------------------------------------------------------------------------
 
 
@@ -619,6 +676,12 @@ OPS: dict[str, Op] = {
             Param("fusion_strength", "融合强度", "float", 0.78, lo=0.1, hi=1.0, step=0.05, help="多尺度融合结果与原图的混合比例"),
             Param("auto_adapt", "低对比度自适应", "bool", True, help="根据图像动态范围与信噪比自动调节增强力度"),
         ], help="融合细/中/粗三尺度局部对比度与带通结构特征，并门控平坦噪声；用于低对比度或光照不均样本的分割前预处理"),
+        Op("deconvolve", "反卷积（去束斑模糊）", "prep", deconvolve, [
+            Param("sigma", "束斑模糊 σ（像素）", "float", 0.0, lo=0, hi=10, step=0.1, help="电子束斑造成的高斯模糊宽度；0：按图中最锐利的边缘自动估计"),
+            Param("iterations", "迭代次数", "int", 15, lo=1, hi=100, help="越多越锐，也越放大噪声"),
+            Param("damping", "噪声抑制", "float", 0.5, lo=0, hi=2, step=0.1, help="先轻度平滑并把噪声范围内的变化退回原图，防止振铃和噪点放大；0：不抑制"),
+        ], help="Richardson–Lucy 反卷积：按高斯束斑去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；用于分割前，改变灰度值",
+           caution="会放大噪声；噪声大的图先去噪"),
         Op("contrast", "对比度", "display", contrast, [
             Param("low", "黑点（百分位）", "float", 0.5, lo=0, hi=50, step=0.5),
             Param("high", "白点（百分位）", "float", 99.5, lo=50, hi=100, step=0.5),
@@ -723,6 +786,15 @@ class Result:
     mask: np.ndarray | None  # saturated pixels (full image), or None
     saturation: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # the corrections plus the whole-image segmentation preprocessing (role "prep": multi-scale
+    # fusion, local contrast, deconvolution): what automatic segmentation works on. Manual
+    # grey-level tools (profiles, magic wand) keep ``analysis``. None: the same as ``analysis``.
+    segment: np.ndarray | None = None
+
+    @property
+    def seg(self) -> np.ndarray:
+        """The image automatic segmentation works on (``segment``, else ``analysis``)."""
+        return self.analysis if self.segment is None else self.segment
 
 
 def _to_u8(a: np.ndarray, rng: tuple[float, float] | None = None) -> np.ndarray:
@@ -786,10 +858,14 @@ class Processor:
             if s.op not in OPS:
                 raise ValueError(f"unknown processing step {s.op!r}")
         corrections = [s for s in active if OPS[s.op].role == "correct"]
+        preps = [s for s in active if OPS[s.op].role == "prep"]
         shows = [s for s in active if OPS[s.op].role == "display"]
         mask, sat = self.mask(proc.saturation)
         corrected = self._run(corrections, mask)
-        shown = self._run(corrections + shows, mask) if shows else corrected
+        # segmentation preprocessing runs after every correction, whatever its place in the list;
+        # the picture shows it too (what you see is what segmentation sees), then the display steps
+        prepped = self._run(corrections + preps, mask) if preps else corrected
+        shown = self._run(corrections + preps + shows, mask) if shows else prepped
         stretched = any(s.op == "contrast" for s in shows)
         notes = [f"{OPS[s.op].label}：{OPS[s.op].caution}" for s in corrections if OPS[s.op].caution]
         bar = self.image[self.crop_rows :] if self.crop_rows else None
@@ -798,7 +874,7 @@ class Processor:
         analysis[: corrected.shape[0]] = corrected
         orig_rng = _range(self.micro)
         disp = np.clip(shown, 0, 1) * 255 + 0.5 if stretched else None
-        d_micro = disp.astype(np.uint8) if disp is not None else _to_u8(shown, _range(shown) if corrections or shows else orig_rng)
+        d_micro = disp.astype(np.uint8) if disp is not None else _to_u8(shown, _range(shown) if corrections or preps or shows else orig_rng)
         o_micro = _to_u8(self.micro, orig_rng)
         if bar is not None:
             b = _to_u8(bar, (float(bar.min()), float(max(bar.max(), bar.min() + 1e-12))))
@@ -811,7 +887,11 @@ class Processor:
             full_mask[: mask.shape[0]] = mask
             if sat.get("pixels"):
                 notes.insert(0, f"饱和区：{sat['pixels']} 个像素（{sat['fraction']:.2%}），已标记；魔棒和线剖面不使用这些像素")
-        return Result(analysis=analysis, display=display, original=original, mask=full_mask, saturation=sat, notes=notes)
+        segment = None
+        if preps:
+            segment = full.copy()
+            segment[: prepped.shape[0]] = prepped
+        return Result(analysis=analysis, display=display, original=original, mask=full_mask, saturation=sat, notes=notes, segment=segment)
 
 
 def apply(image: np.ndarray, proc: Processing | None = None, crop_rows: int | None = None) -> Result:
@@ -835,7 +915,8 @@ def describe(proc: Processing) -> list[str]:
             elif p.kind == "bool":
                 v = "是" if v else "否"
             parts.append(f"{p.label} {v:g}" if isinstance(v, float) else f"{p.label} {v}")
-        out.append(f"{op.label}（{'仅显示' if op.role == 'display' else '校正'}）：" + "，".join(parts))
+        role = {"display": "仅显示", "prep": "分割前处理"}.get(op.role, "校正")
+        out.append(f"{op.label}（{role}）：" + "，".join(parts))
     if proc.saturation.enabled:
         out.append("饱和区标记：开" + (f"，阈值 {proc.saturation.high:g}" if proc.saturation.high is not None else "（自动）"))
     return out

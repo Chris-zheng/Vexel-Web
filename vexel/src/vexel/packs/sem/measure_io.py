@@ -60,13 +60,15 @@ def values_of(ms: MeasurementSet, image: np.ndarray | None, result: process.Resu
 
 
 def analyses_of(ms: MeasurementSet, image: np.ndarray | None, result: process.Result | None = None) -> list[Any]:
-    """Every automatic measurement of the record, recomputed on the corrected image."""
+    """Every automatic measurement of the record, recomputed on the image segmentation works on: the
+    corrections plus the whole-image segmentation preprocessing (``Result.seg``); each measurement then
+    applies its own preprocessing (``analysis.run``)."""
     from vexel.packs.sem.analysis import run
 
     res = processed(ms, image, result)
     if res is None:
         return []
-    return [run(spec, res.analysis, ms.scale, res.mask, ms.image.get("crop_rows")) for spec in ms.analyses]
+    return [run(spec, res.seg, ms.scale, res.mask, ms.image.get("crop_rows")) for spec in ms.analyses]
 
 
 def tables(ms: MeasurementSet, image: np.ndarray | None = None, result: process.Result | None = None,
