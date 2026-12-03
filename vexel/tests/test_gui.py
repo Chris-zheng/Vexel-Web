@@ -603,32 +603,26 @@ def test_launcher_routes_files_and_switches_modules(app, droplet_dataset, tmp_pa
     monkeypatch.delenv("VEXEL_PREVIEW", raising=False)
     QSettings().setValue("skip_launcher", "false")
     w = launcher.Launcher()
-    assert w.buttons["droplet"].isEnabled() and not w.buttons["sem"].isEnabled()
+    assert w.buttons["droplet"].isEnabled() and w.buttons["sem"].isEnabled()  # both modules ready (SEM since 0.8.0b1)
     _dispose(w)
 
     # a recording opens the droplet module directly, with the module menu added
     win = launcher.start(droplet_dataset / "droplets.ome.tif")
     assert isinstance(win, MainWindow) and win.path is not None and win._module_menu is not None
     titles = [a.text() for a in win._module_menu.actions()]
-    assert "微流控液滴" in titles and "SEM 扫描电镜（开发中）" in titles
+    assert "微流控液滴" in titles and "SEM 扫描电镜" in titles and not any("开发中" in t for t in titles)
     assert QSettings().value("last_module") == "droplet"
 
-    # an SEM image while the module is in development: the launcher explains
+    # a module that does not exist: the launcher explains, no error
+    shown = launcher.start(module_id="nothing")
+    assert isinstance(shown, launcher.Launcher)
+    _dispose(shown)
+
+    # an SEM image opens the SEM window without any preview switch, and it recognises the vendor
     sem = tmp_path / "s.tif"
     tifffile.imwrite(sem, np.zeros((64, 80), np.uint8), extratags=[(34682, "s", 0, "[Scan]\r\nPixelWidth=2e-09\r\n", True)])
-    shown = launcher.start(sem)
-    assert isinstance(shown, launcher.Launcher) and shown.path == sem
-    _dispose(shown)
-    # asking for it by name, or for a module that does not exist: the launcher explains, no error
-    for mid in ("sem", "nothing"):
-        shown = launcher.start(module_id=mid)
-        assert isinstance(shown, launcher.Launcher)
-        _dispose(shown)
-
-    # with previews enabled the SEM window opens and recognises the vendor
-    monkeypatch.setenv("VEXEL_PREVIEW", "1")
     sw = launcher.start(sem)
-    assert isinstance(sw, SemWindow)
+    assert isinstance(sw, SemWindow) and "开发中" not in sw.windowTitle()
     sw._thread.wait(30000)  # calibration runs off the UI thread
     QCoreApplication.processEvents()
     assert "Thermo Fisher" in sw.meta.text() and "2 nm" in sw.pixel.text()

@@ -49,7 +49,7 @@ def test_sem_operators_mirror_the_window_definitions() -> None:
         for prm in rec.params:  # same names and defaults as the window
             assert defaults[prm.name] == prm.default, (rec.name, prm.name)
     assert "sem.saturation_mask" in names
-    assert get("sem").status == "preview"  # until the acceptance on real images
+    assert get("sem").status == "ready"  # closed testing since 0.8.0b1
 
 
 @pytest.mark.parametrize("name", SEM_RECIPES)

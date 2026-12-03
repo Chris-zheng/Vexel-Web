@@ -18,8 +18,8 @@ from vexel.engine import Recipe
 def test_registry_lists_both_modules():
     ids = [m.id for m in modules.modules()]
     assert ids == ["droplet", "sem"]
-    assert modules.get("droplet").ready and not modules.get("sem").ready
-    assert [m.id for m in modules.modules(include_preview=False)] == ["droplet"]
+    assert modules.get("droplet").ready and modules.get("sem").ready  # SEM in closed testing since 0.8.0b1
+    assert [m.id for m in modules.modules(include_preview=False)] == ["droplet", "sem"]
     with pytest.raises(KeyError, match="unknown module"):
         modules.get("tem")
 
@@ -90,9 +90,11 @@ def test_no_policy_by_default(monkeypatch, tmp_path):
     assert p.source is None and not p.offline and p.host_allowed("https://api.deepseek.com")
 
 
-def test_offline_policy_limits_models_and_images(policy_file):
+def test_offline_policy_limits_models_and_images(policy_file, monkeypatch):
     from vexel.agent import models
     from vexel.policy import load_policy
+
+    monkeypatch.setenv("VEXEL_PREVIEW", "1")  # language-model tiers are a preview in 0.8; otherwise only the offline rules
 
     policy_file.write_text(json.dumps({"offline": True, "allowed_hosts": ["localhost"], "allow_images": False}), encoding="utf-8")
     p = load_policy()

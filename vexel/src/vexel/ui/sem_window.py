@@ -357,7 +357,7 @@ def _set_config(key: str, value: Any) -> None:
 class SemWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(tr("Vexel · SEM（开发中）"))
+        self.setWindowTitle(tr("Vexel · SEM"))
         self.resize(1400, 880)
         self.path: Path | None = None
         self.image: np.ndarray | None = None

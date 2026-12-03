@@ -1,10 +1,12 @@
-# Vexel 0.7.0b2 SEM 模块内测说明（给测试者）
+# Vexel 0.8.0b1 SEM 模块内测说明（给测试者）
 
 感谢参加 Vexel SEM 模块的内测。Vexel 的 SEM 模块读取 SEM / CD-SEM 图像，自动标定像素尺寸，测量线宽与线边缘粗糙度（LER/LWR）、接触孔、截面层厚与侧壁角、颗粒与缺陷，并给出重复性。所有计算都在你的电脑上完成。
 
-这是**预览版**：功能已经齐全，标定与颗粒测量已在真实图片上验收过两轮，但**半导体计量还没有在真实的 CD-SEM 图像上验证过**。这正是这次内测最需要的：用贵司的真实图像，把 Vexel 的结果和贵司现有的 CD-SEM 结果放在一起比。
+这是**内测版**：功能已经齐全，标定与颗粒测量已在真实图片上验收过两轮，但**半导体计量还没有在真实的 CD-SEM 图像上验证过**。这正是这次内测最需要的：用贵司的真实图像，把 Vexel 的结果和贵司现有的 CD-SEM 结果放在一起比。
 
-> **0.7.0b2 的新功能**（已装 0.7.0b1 的，按第 1 节重新安装即可，记录与设置会保留）：**点选纠错**——结果不对时在图上点几个例子，Vexel 换设置重测并给出候选；**方案**——把满意的测量存起来，一键用在别的图上，或打开图片时自动套用；**批量测量**——用方案测一批图，需要看的排在前面。另外，空白或纯噪声的区域不再给出数值。见第 3.4 节。
+> **0.8.0b1 的新功能**（已装 0.7.x 的，按第 1 节重新安装即可，记录与设置会保留）：SEM 模块不再是预览版，直接 `vexel gui` 打开；**用颗粒训练我的模型**——在图上框 2–3 个训练区域、把里面的颗粒圈全，在这台电脑上几分钟训练出适合贵司图像的颗粒模型，训练后自动和经典方法在留出区域上比较，不差才启用；**负染球形颗粒（蛋白笼）**——紧密排列、大小相近的球形颗粒（封装蛋白、铁蛋白、病毒样颗粒）的新分割方式；界面去掉了重复的按钮（“清空结果”在 编辑 菜单，“实时预览”在 视图 菜单）。
+
+> 0.7.0b2 的功能：**点选纠错**——结果不对时在图上点几个例子，Vexel 换设置重测并给出候选；**方案**——把满意的测量存起来，一键用在别的图上，或打开图片时自动套用；**批量测量**——用方案测一批图，需要看的排在前面。另外，空白或纯噪声的区域不再给出数值。见第 3.4 节。
 
 ## 内测安排
 
@@ -21,27 +23,33 @@
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `vexel-0.7.0b2-py3-none-any.whl` | Vexel 本身 |
-| `vexel-0.7.0b2-constraints.txt` | 我们测试过的全部依赖的确切版本 |
+| `vexel-0.8.0b1-py3-none-any.whl` | Vexel 本身 |
+| `vexel-0.8.0b1-constraints.txt` | 我们测试过的全部依赖的确切版本 |
 | `SHA256SUMS.txt` | 前两个文件的校验值 |
 
-先核对文件完整：macOS / Linux 运行 `shasum -a 256 -c SHA256SUMS.txt`；Windows 运行 `Get-FileHash .\vexel-0.7.0b2-py3-none-any.whl`，与 `SHA256SUMS.txt` 对比。
+先核对文件完整：macOS / Linux 运行 `shasum -a 256 -c SHA256SUMS.txt`；Windows 运行 `Get-FileHash .\vexel-0.8.0b1-py3-none-any.whl`，与 `SHA256SUMS.txt` 对比。
 
 安装 uv（Python 工具管理器）。海外网络和中国大陆网络的做法见液滴内测说明的 [第 1 节](../README.md#1-安装约-1020-分钟)：大陆网络请按其中 1B 设置好 USTC 与清华镜像。然后在放安装文件的文件夹里运行（**注意文件名后的 `[sem]` 和引号**，它装上读取信息栏文字所需的组件）：
 
 ```bash
-uv tool install "./vexel-0.7.0b2-py3-none-any.whl[sem]" -c ./vexel-0.7.0b2-constraints.txt
+uv tool install "./vexel-0.8.0b1-py3-none-any.whl[sem]" -c ./vexel-0.8.0b1-constraints.txt
+```
+
+要在这台电脑上**训练我的模型**，装时改成 `[sem,train]`（多约 1 GB，含 PyTorch；Apple 芯片的 Mac 用 GPU，其他电脑有 NVIDIA 显卡时用显卡，否则用 CPU，慢一些）：
+
+```bash
+uv tool install --force "./vexel-0.8.0b1-py3-none-any.whl[sem,train]" -c ./vexel-0.8.0b1-constraints.txt
 ```
 
 Windows 第一次安装后再运行一次 `uv tool update-shell`，然后重新打开 PowerShell。
 
-**启动 SEM 窗口**（SEM 模块是预览版，要加 `--preview`）：
+**启动 SEM 窗口**：
 
 ```bash
-vexel gui --module sem --preview
+vexel gui --module sem
 ```
 
-想做成桌面快捷方式：快捷方式的目标填 `vexel-gui` 的完整路径（`where vexel-gui` 查看），后面加上 ` --module sem --preview`。
+想做成桌面快捷方式：快捷方式的目标填 `vexel-gui` 的完整路径（`where vexel-gui` 查看），后面加上 ` --module sem`。
 
 Intel 芯片的 Mac 不支持读取信息栏文字，只能用仪器元数据或手动标定。
 
