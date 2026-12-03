@@ -10,6 +10,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+SKIP_WEB=0
+for arg in "$@"; do
+  if [[ "$arg" == "--skip-web" ]]; then
+    SKIP_WEB=1
+  fi
+done
+
+# P1 Dual-End Sync: ensure unified React/Vite UI bundle (../dist) is freshly built before packaging
+ROOT_DIR="$(cd .. && pwd)"
+if [[ "$SKIP_WEB" -eq 0 && -f "${ROOT_DIR}/package.json" ]]; then
+  echo "Building unified Web/Desktop UI into ${ROOT_DIR}/dist ..."
+  (cd "${ROOT_DIR}" && npm run build)
+fi
+
 uv lock --check                       # uv.lock must match pyproject.toml
 rm -rf dist
 uv build --wheel --out-dir dist

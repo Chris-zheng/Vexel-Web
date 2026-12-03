@@ -38,21 +38,53 @@ class RunRequest(BaseModel):
 
 def create_app() -> Any:
     """Create the FastAPI application (optional dependency: ``fastapi`` + ``uvicorn``)."""
-    from fastapi import FastAPI, HTTPException
+    import hmac
+
+    from fastapi import FastAPI, HTTPException, Request
     from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import JSONResponse
 
     from vexel import __version__
 
     app = FastAPI(title="Vexel Engine API", version=__version__)
-    # only pages from this computer: any other web site could otherwise make it read local files
-    app.add_middleware(CORSMiddleware, allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
-                       allow_methods=["GET", "POST"], allow_headers=["*"])  # fmt: skip
+
+    api_token = os.environ.get("VEXEL_API_TOKEN", "").strip()
+    raw_origins = os.environ.get("VEXEL_CORS_ORIGINS", "").strip()
+    extra_origins = [
+        o.strip().rstrip("/")
+        for o in raw_origins.split(",")
+        if o.strip() and o.strip() != "*" and (o.strip().startswith("http://") or o.strip().startswith("https://"))
+    ]
+
+    # Localhost by default; explicit VEXEL_CORS_ORIGINS may be configured for remote GPU testing (never wildcard '*')
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=extra_origins,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+        expose_headers=["X-Vexel-Sha256"],
+    )
+
+    if api_token:
+        @app.middleware("http")
+        async def _verify_remote_bearer(request: Request, call_next: Any) -> Any:
+            if request.method == "OPTIONS" or not request.url.path.startswith("/api/v1/") or request.url.path == "/api/v1/health":
+                return await call_next(request)
+            auth = request.headers.get("authorization", "")
+            provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not provided or not hmac.compare_digest(provided, api_token):
+                return JSONResponse(status_code=401, content={"detail": "Missing or invalid Bearer token."})
+            return await call_next(request)
 
     @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "engine": "vexel-python",
+            "version": __version__,
+            "auth_required": bool(api_token),
+            "capabilities": ["sem", "dl_roi_train", "dl_onnx_infer", "dl_sam_prompt"],
             "readers": list_readers(),
             "modules": [{"id": m.id, "name": m.name, "name_en": m.name_en, "status": m.status} for m in list_modules()],
         }
@@ -101,10 +133,52 @@ def create_app() -> Any:
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"{type(e).__name__}: {e}") from e
 
+    from vexel.server.dl_api import register as register_dl
     from vexel.server.sem_api import register as register_sem
 
     register_sem(app)
+    register_dl(app)
+
+    # P1 Dual-End Sync: serve the unified React/Vite build (../dist) directly on the local Python server
+    ui_dist = _resolve_ui_dist()
+    if ui_dist is not None:
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/", StaticFiles(directory=str(ui_dist), html=True), name="vexel-ui")
+    else:
+        from fastapi.responses import HTMLResponse
+
+        @app.get("/", response_class=HTMLResponse)
+        def missing_ui_notice() -> str:
+            return (
+                "<!doctype html><html><body style='font-family:system-ui;padding:2rem;background:#0b0e17;color:#e2e8f0'>"
+                "<h2>Vexel Unified UI bundle (<code>dist/</code>) not found</h2>"
+                "<p>Run <code>npm run build</code> in the repository root (or <code>vexel/scripts/build_dist.sh</code>) "
+                "to build the unified Web/Desktop UI, then reload this page.</p>"
+                "<p>API health: <a style='color:#38bdf8' href='/api/v1/health'>/api/v1/health</a></p>"
+                "</body></html>"
+            )
+
     return app
+
+
+def _resolve_ui_dist() -> Path | None:
+    """Locate the unified React/Vite `dist/` directory for dual-end Web & Desktop UI parity."""
+    env_dir = os.environ.get("VEXEL_UI_DIST", "").strip()
+    candidates: list[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser().resolve())
+    here = Path(__file__).resolve()
+    # Repo layout: <repo>/vexel/src/vexel/server/api.py -> <repo>/dist
+    for parent in here.parents:
+        cand = parent / "dist"
+        if (cand / "index.html").is_file():
+            return cand
+        candidates.append(cand)
+    for c in candidates:
+        if (c / "index.html").is_file():
+            return c
+    return None
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:

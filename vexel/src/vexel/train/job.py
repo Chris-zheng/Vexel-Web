@@ -30,7 +30,11 @@ from typing import Any
 FORMAT = "vexel-train-job/1"
 TASKS = {"sem_particles": "SEM particles: instance segmentation (foreground, outline, centre)",
          "droplet_cells": "brightfield droplets and the cells inside them: two instance heads"}
-ARCHS = {"unet_s": {"width": 16, "params_m": 2.0}, "unet_m": {"width": 32, "params_m": 7.9}}
+ARCHS = {
+    "unet_xs": {"width": 12, "params_m": 1.1},
+    "unet_s": {"width": 16, "params_m": 2.0},
+    "unet_m": {"width": 32, "params_m": 7.9},
+}
 BACKENDS = ("local", "autodl", "modal", "runpod")
 TRAIN_RANGES: dict[str, tuple[float, float, type]] = {
     "epochs": (1, 500, int),

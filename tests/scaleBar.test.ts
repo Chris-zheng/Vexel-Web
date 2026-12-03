@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computeScaleBarLayout, formatScaleBarValue } from '../src/engine/scaleBar';
+import { snapManualLineToScaleBar, snapSinglePointToScaleBarEdge } from '../src/engine/samples';
 
 describe('Calibrated Scale Bar bottom-right anchoring & Canvas transform integrity', () => {
   it('always anchors the scale bar strictly inside the bottom-right corner across image sizes and calibrations', () => {
@@ -47,6 +48,38 @@ describe('Calibrated Scale Bar bottom-right anchoring & Canvas transform integri
     expect(formatScaleBarValue(0.30000000000000004)).toBe('0.3');
     expect(formatScaleBarValue(50)).toBe('50');
     expect(formatScaleBarValue(0.002)).toBe('0.002');
+  });
+
+  it('magnetically snaps BOTH start and end endpoints (pre-drag hover & full-bar drag)', () => {
+    const w = 240;
+    const h = 120;
+    const gray = new Float32Array(w * h).fill(20);
+    // Draw a crisp bright horizontal scale bar from x=60..159 (100px wide), y=78..83 (6px tall)
+    for (let y = 78; y <= 83; y++) {
+      for (let x = 60; x <= 159; x++) {
+        gray[y * w + x] = 245;
+      }
+    }
+
+    // 1. Pre-drag hover near left start edge (5px off in x, 3px off in y) locks onto x≈59.5, y≈80.5
+    const leftSnap = snapSinglePointToScaleBarEdge(gray, w, h, [55, 83]);
+    expect(leftSnap.snapped).toBe(true);
+    expect(leftSnap.side).toBe('left');
+    expect(Math.abs(leftSnap.point[0] - 59.5)).toBeLessThan(1.2);
+    expect(Math.abs(leftSnap.point[1] - 80.5)).toBeLessThan(1.2);
+
+    // 2. Pre-drag hover near right end edge locks onto x≈159.5, y≈80.5
+    const rightSnap = snapSinglePointToScaleBarEdge(gray, w, h, [164, 78]);
+    expect(rightSnap.snapped).toBe(true);
+    expect(rightSnap.side).toBe('right');
+    expect(Math.abs(rightSnap.point[0] - 159.5)).toBeLessThan(1.2);
+
+    // 3. Full drag locks both ends with sub-pixel precision (length ≈ 100 px)
+    const dualSnap = snapManualLineToScaleBar(gray, w, h, [54, 83], [165, 79]);
+    expect(dualSnap.snapped).toBe(true);
+    expect(dualSnap.startSnapped).toBe(true);
+    expect(dualSnap.endSnapped).toBe(true);
+    expect(Math.abs(dualSnap.lengthPx - 100)).toBeLessThan(1.5);
   });
 
   it('maintains a balanced ctx.save()/ctx.restore() transform stack in ScientificCanvas render()', () => {

@@ -32,6 +32,7 @@ import type {
   RunVersionSnapshot,
   Specimen,
   ToolMode,
+  TrainingRoiBox,
   UnifiedRecipe,
   VolumeAnalysisResult,
 } from './types/vexel';
@@ -43,9 +44,11 @@ import {
   applyVisionInspectionToSpecimen,
   decodeUploadedImage,
   getBuiltinSpecimens,
+  loadEncapsulinSpecimen,
   loadKidneySectionSpecimen,
 } from './engine/samples';
 import { BUILTIN_MODELS, type TrainedLocalModel } from './engine/mlRuntime';
+import { importExistingShapesIntoRoiStrokes } from './engine/roiTraining';
 import {
   deleteLocalModel,
   deleteOnnxModel,
@@ -63,11 +66,14 @@ import {
   UNRECOGNIZED_MANUAL_RECIPE,
   UNRECOGNIZED_MANUAL_RECIPE_ID,
   buildAutoPlan,
+  buildModelUpgradedSteps,
   ensureAdaptiveMultiScaleFusionStep,
+  executePreprocessOnly,
   executeRecipe,
   probeSpecimenFingerprint,
 } from './engine/operators';
 import { assessLowContrastScore } from './engine/multiscaleFusion';
+import { computeImageAdaptationProfile } from './engine/adaptiveWorkflow';
 import {
   exportAnnotatedSvg,
   exportHtmlReport,
@@ -84,7 +90,6 @@ import {
   InspectorPanel,
   type CorrectionSuggestion,
   type ResultsSubTab,
-  type WorkbenchStage,
 } from './components/InspectorPanel';
 import { WorkflowStudio } from './components/WorkflowStudio';
 import { ModelHub } from './components/ModelHub';
@@ -92,7 +97,7 @@ import { BatchCenter } from './components/BatchCenter';
 import { Studio3DView } from './components/Studio3DView';
 import { WorkflowStepperBar } from './components/WorkflowStepperBar';
 import { PreferencesModal, ShortcutSheetModal } from './components/PreferencesModal';
-import { BatchExecutionController, type BatchRunPhase } from './engine/batchRunner';
+import { useBatchQueue } from './hooks/useBatchQueue';
 import {
   checkPythonEngine,
   detectDesktopPythonEnv,
@@ -107,7 +112,6 @@ import {
   resolveShortcuts,
   saveUiPreferences,
   type OverlayStyleMode,
-  type PrepSubTabId,
   type UiPreferences,
   type WorkflowStageId,
 } from './engine/uiPreferences';
@@ -137,7 +141,6 @@ export default function App() {
   const [lang, setLang] = useState<Lang>('zh');
   const [darkMode, setDarkMode] = useState(true);
   const [view, setView] = useState<AppView>('workbench');
-  const [workbenchStage, setWorkbenchStage] = useState<WorkbenchStage>('results');
   const [resultsSubTab, setResultsSubTab] = useState<ResultsSubTab>('metrics');
 
   // Multi-LLM Provider selection (server-side secret status; zero browser API key inputs)
@@ -190,9 +193,10 @@ export default function App() {
 
   // Unified Phase 3 workflow, canvas interactivity & customizable preferences
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPreferences());
-  const [workflowStep, setWorkflowStep] = useState<WorkflowStageId>('segment');
+  const [workflowStep, setWorkflowStep] = useState<WorkflowStageId>('import');
   const [skippedSteps, setSkippedSteps] = useState<Set<WorkflowStageId>>(() => new Set());
-  const [prepSubTab, setPrepSubTab] = useState<PrepSubTabId>('enhance');
+  const [expertMode, setExpertMode] = useState(false);
+  const [classificationEnabled, setClassificationEnabled] = useState(false);
   const [selectedObjectIds, setSelectedObjectIds] = useState<number[]>([]);
   const [wheelThresholdMode, setWheelThresholdMode] = useState(
     () => loadUiPreferences().wheelMode === 'threshold'
@@ -262,6 +266,14 @@ export default function App() {
   const [runResult, setRunResult] = useState<RunResult | null>(null);
   const [resultsBySpecimen, setResultsBySpecimen] = useState<Record<string, RunResult | null>>({});
   const [recipesBySpecimen, setRecipesBySpecimen] = useState<Record<string, UnifiedRecipe>>({});
+  const [segmentationActivatedBySpecimen, setSegmentationActivatedBySpecimen] = useState<
+    Record<string, boolean>
+  >({});
+  const segmentationActivatedRef = useRef<Record<string, boolean>>({});
+  const setSpecimenSegActivated = useCallback((specimenId: string, active: boolean) => {
+    segmentationActivatedRef.current = { ...segmentationActivatedRef.current, [specimenId]: active };
+    setSegmentationActivatedBySpecimen((prev) => ({ ...prev, [specimenId]: active }));
+  }, []);
   const [pendingCropDraftBySpecimen, setPendingCropDraftBySpecimen] = useState<
     Record<string, { cropPx: number; barPosition: 'bottom' | 'top' | 'none' }>
   >({});
@@ -293,34 +305,9 @@ export default function App() {
     Record<string, RunVersionSnapshot[]>
   >({});
 
-  // Batch processing state (real-time interruptible queue)
-  const [batchRows, setBatchRows] = useState<BatchRow[]>([]);
-  const [batchRunning, setBatchRunning] = useState(false);
-  const [batchPhase, setBatchPhase] = useState<BatchRunPhase>('idle');
-  const [batchElapsedMs, setBatchElapsedMs] = useState(0);
-  const batchControllerRef = useRef(new BatchExecutionController());
-  const batchTimerStateRef = useRef({ accumulatedMs: 0, resumedAt: 0 });
-
-  useEffect(() => {
-    if (batchPhase !== 'running') return;
-    if (batchTimerStateRef.current.resumedAt === 0) {
-      batchTimerStateRef.current.resumedAt = performance.now();
-    }
-    const id = window.setInterval(() => {
-      const { accumulatedMs, resumedAt } = batchTimerStateRef.current;
-      if (resumedAt > 0) {
-        setBatchElapsedMs(accumulatedMs + (performance.now() - resumedAt));
-      }
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [batchPhase]);
-
-  useEffect(() => {
-    const controller = batchControllerRef.current;
-    return () => {
-      controller.stop();
-    };
-  }, []);
+  // Multi-ROI manual segmentation -> deep learning training boxes per specimen
+  const [trainingRoisBySpecimen, setTrainingRoisBySpecimen] = useState<Record<string, TrainingRoiBox[]>>({});
+  const [activeTrainingRoiId, setActiveTrainingRoiId] = useState<string | null>(null);
 
   // Shared 3D volumetric analysis summary (synced between 3D Lab & Workbench Stage 4 Results)
   const [sharedVolumeAnalysis, setSharedVolumeAnalysis] = useState<VolumeAnalysisResult | null>(null);
@@ -550,6 +537,7 @@ export default function App() {
         precomputedProbMaps: precomputedProbMaps.size > 0 ? precomputedProbMaps : undefined,
         roi: effectiveRoi,
       });
+      setSpecimenSegActivated(spec.id, true);
       setRunResult(res);
       setResultsBySpecimen((prev) => ({ ...prev, [spec.id]: res }));
       setRecipesBySpecimen((prev) => ({ ...prev, [spec.id]: rec }));
@@ -662,7 +650,21 @@ export default function App() {
       }
       return res;
     },
-    [recordRunSnapshot, showToast]
+    [recordRunSnapshot, setSpecimenSegActivated, showToast]
+  );
+
+  // Preprocess-only preview: executes ONLY enabled preprocessing operators (zero segmentation, zero AI models, zero overlays)
+  const runPreprocessPreview = useCallback(
+    (spec: Specimen, rec: UnifiedRecipe, roiOverride?: RoiRect | null) => {
+      const effectiveRoi =
+        roiOverride !== undefined ? roiOverride : (roiBySpecimenRef.current[spec.id] ?? null);
+      const res = executePreprocessOnly(spec, rec, { roi: effectiveRoi });
+      setRunResult(res);
+      setResultsBySpecimen((prev) => ({ ...prev, [spec.id]: res }));
+      setRecipesBySpecimen((prev) => ({ ...prev, [spec.id]: rec }));
+      return res;
+    },
+    []
   );
 
   // Full-auto recognition & execution (used for built-in demo specimens or opt-in auto-run)
@@ -683,15 +685,16 @@ export default function App() {
         roi: specRoi,
       });
       setRunResult(res);
+      setSpecimenSegActivated(spec.id, true);
       setResultsBySpecimen((prev) => ({ ...prev, [spec.id]: res }));
       setRecipesBySpecimen((prev) => ({ ...prev, [spec.id]: clonedRec }));
       recordRunSnapshot(spec.id, res, `Auto · ${clonedRec.id}`);
     },
-    [recordRunSnapshot]
+    [recordRunSnapshot, setSpecimenSegActivated]
   );
 
-  // Semi-auto non-executing staging for newly imported images:
-  // Proposes info-bar crop, calibration, and workflow suggestion WITHOUT running analysis until user confirms.
+  // Semi-auto non-executing staging for newly imported / unopened specimens:
+  // Proposes info-bar crop, calibration, and workflow suggestion WITHOUT running segmentation or loading models.
   const stageSpecimenForSemiAuto = useCallback(
     (spec: Specimen, lModels: Map<string, TrainedLocalModel>) => {
       const proposal = buildAutoPlan(spec, '', lModels, undefined, { runTrial: false });
@@ -703,6 +706,7 @@ export default function App() {
       setSelectedObjectId(null);
       setActiveCorrectionSegId(null);
       setRunResult(null);
+      setSpecimenSegActivated(spec.id, false);
       setResultsBySpecimen((prev) => ({ ...prev, [spec.id]: null }));
       setRecipesBySpecimen((prev) => ({ ...prev, [spec.id]: clonedRec }));
       const rep = spec.importReport;
@@ -716,7 +720,7 @@ export default function App() {
         [spec.id]: { cropPx: proposedPx, barPosition: pos },
       }));
     },
-    []
+    [setSpecimenSegActivated]
   );
 
   // Manual ROI update — recomputes immediately ONLY if workflow has already executed; otherwise stages ROI cleanly
@@ -726,7 +730,8 @@ export default function App() {
       roiBySpecimenRef.current = nextMap;
       setRoiBySpecimen(nextMap);
       setSelectedObjectId(null);
-      if (runResult) {
+      const isSegActive = Boolean(segmentationActivatedRef.current[activeSpecimen.id]);
+      if (isSegActive) {
         runWorkflow(
           activeSpecimen,
           activeRecipe,
@@ -736,38 +741,44 @@ export default function App() {
           false,
           nextRoi
         );
+      } else if (runResult) {
+        runPreprocessPreview(activeSpecimen, activeRecipe, nextRoi);
       }
       showToast(
         nextRoi
-          ? runResult
+          ? isSegActive
             ? lang === 'zh'
               ? `已设置 ROI (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px)，流程与模型训练将仅在 ROI 内执行`
               : `ROI set (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px) — pipeline & training scoped to ROI`
             : lang === 'zh'
-            ? `已框选 ROI (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px)，点击「执行分析」后将仅在 ROI 内计算`
-            : `ROI set (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px) — will scope computation when workflow runs`
+            ? `已框选 ROI (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px)，进入分割步骤并执行后将仅在 ROI 内计算`
+            : `ROI set (${Math.round(nextRoi.width)}×${Math.round(nextRoi.height)} px) — will scope computation when segmentation runs`
           : lang === 'zh'
           ? '已清除 ROI，恢复全视场范围'
           : 'ROI cleared — restored full FOV scope'
       );
     },
-    [activeSpecimen, activeRecipe, corrections, localModels, runResult, runWorkflow, showToast, lang]
+    [activeSpecimen, activeRecipe, corrections, localModels, runResult, runWorkflow, runPreprocessPreview, showToast, lang]
   );
 
-  // Initial mount Result-First execution: load uploaded kidney section specimen when available, fallback to demo specimen
+  // Initial mount: load real TEM Encapsulin & Kidney specimens cleanly WITHOUT auto-running segmentation or loading AI models
   useEffect(() => {
     let cancelled = false;
-    loadKidneySectionSpecimen()
-      .then((kidneySpec) => {
-        if (cancelled) return;
-        setSpecimens((prev) => [kidneySpec, ...prev.filter((s) => s.id !== kidneySpec.id)]);
-        setActiveSpecimenId(kidneySpec.id);
-        selectSpecimenAndPlan(kidneySpec, localModels, corrections);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        selectSpecimenAndPlan(initialSpecimens[0], localModels, corrections);
-      });
+    Promise.allSettled([loadEncapsulinSpecimen(), loadKidneySectionSpecimen()]).then((results) => {
+      if (cancelled) return;
+      const loaded: Specimen[] = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled') loaded.push(r.value);
+      }
+      if (loaded.length > 0) {
+        const loadedIds = new Set(loaded.map((s) => s.id));
+        setSpecimens((prev) => [...loaded, ...prev.filter((s) => !loadedIds.has(s.id))]);
+        setActiveSpecimenId(loaded[0].id);
+        stageSpecimenForSemiAuto(loaded[0], localModels);
+      } else {
+        stageSpecimenForSemiAuto(initialSpecimens[0], localModels);
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -786,18 +797,20 @@ export default function App() {
     if (Object.prototype.hasOwnProperty.call(resultsBySpecimen, found.id)) {
       const cachedRes = resultsBySpecimen[found.id];
       const cachedRec = recipesBySpecimen[found.id] ?? activeRecipe;
+      const isSegActive = Boolean(segmentationActivatedRef.current[found.id]);
       setActiveRecipe(cachedRec);
       setRunResult(cachedRes);
       const prop = buildAutoPlan(found, '', localModels, undefined, { runTrial: false });
       setPlanProposal({ ...prop, suggestedRecipe: cachedRec });
-      setPlanAccepted(Boolean(cachedRes));
-      if (!cachedRes) {
-        setWorkbenchStage('import');
-      }
+      setPlanAccepted(isSegActive);
       return;
     }
 
-    selectSpecimenAndPlan(found, localModels, corrections);
+    if (autoRunOnImport) {
+      selectSpecimenAndPlan(found, localModels, corrections);
+    } else {
+      stageSpecimenForSemiAuto(found, localModels);
+    }
   };
 
   const processUploadedFile = async (file: File) => {
@@ -813,7 +826,7 @@ export default function App() {
       const rep = localSpec.importReport;
       if (autoRunOnImport) {
         selectSpecimenAndPlan(localSpec, localModels, corrections);
-        setWorkbenchStage('workflow');
+        setWorkflowStep('segment');
         showToast(
           lang === 'zh'
             ? `全自动模式已导入「${localSpec.name}」并完成初步分析`
@@ -821,7 +834,7 @@ export default function App() {
         );
       } else {
         stageSpecimenForSemiAuto(localSpec, localModels);
-        setWorkbenchStage('import');
+        setWorkflowStep('import');
         const hasProposedCrop = (rep?.proposedCropBarPx ?? 0) > 0;
         showToast(
           lang === 'zh'
@@ -941,7 +954,7 @@ export default function App() {
       setRoiBySpecimen(nextRoiMap);
     }
 
-    if (runResult) {
+    if (segmentationActivatedRef.current[croppedSpec.id]) {
       runWorkflow(
         croppedSpec,
         activeRecipe,
@@ -951,6 +964,8 @@ export default function App() {
         false,
         effectiveRoi
       );
+    } else if (runResult) {
+      runPreprocessPreview(croppedSpec, activeRecipe, effectiveRoi);
     } else if (planProposal) {
       const nextProp = buildAutoPlan(croppedSpec, '', localModels, undefined, { runTrial: false });
       setPlanProposal({ ...nextProp, suggestedRecipe: activeRecipe });
@@ -996,8 +1011,10 @@ export default function App() {
       ...prev,
       [pendingSpec.id]: { cropPx: prevProposed, barPosition: prevPos },
     }));
-    if (runResult) {
+    if (segmentationActivatedRef.current[pendingSpec.id]) {
       runWorkflow(pendingSpec, activeRecipe, corrections, localModels, 'Revert crop');
+    } else if (runResult) {
+      runPreprocessPreview(pendingSpec, activeRecipe);
     }
     showToast(
       lang === 'zh'
@@ -1020,8 +1037,8 @@ export default function App() {
       localModels,
       targetRec.isCustom ? targetRec.name : targetRec.id
     );
-    if (workbenchStage === 'import') {
-      setWorkbenchStage('workflow');
+    if (workflowStep === 'import') {
+      setWorkflowStep('segment');
     }
     showToast(
       lang === 'zh'
@@ -1045,8 +1062,12 @@ export default function App() {
     }
     if (!cloned) return;
 
-    // Auto-activate multi-scale feature fusion on low-contrast specimens (except unbiased LER/LWR sem_lines or empty manual mode)
-    if (cloned.id !== UNRECOGNIZED_MANUAL_RECIPE_ID && cloned.id !== 'sem_lines') {
+    // Auto-activate multi-scale feature fusion on low-contrast specimens (except custom DL/saved recipes, unbiased LER/LWR sem_lines, or empty manual mode)
+    if (
+      !cloned.isCustom &&
+      cloned.id !== UNRECOGNIZED_MANUAL_RECIPE_ID &&
+      cloned.id !== 'sem_lines'
+    ) {
       const contrastInfo = assessLowContrastScore(
         activeSpecimen.gray,
         activeSpecimen.width,
@@ -1065,7 +1086,9 @@ export default function App() {
     setSelectedStepId(null);
     setSelectedObjectId(null);
 
-    const shouldExecute = options?.runNow === true || (options?.runNow !== false && Boolean(runResult));
+    const shouldExecute =
+      options?.runNow === true ||
+      (options?.runNow !== false && Boolean(segmentationActivatedRef.current[activeSpecimen.id]));
     if (shouldExecute) {
       setPlanAccepted(true);
       runWorkflow(activeSpecimen, cloned, corrections, localModels, cloned.isCustom ? cloned.name : cloned.id);
@@ -1083,12 +1106,18 @@ export default function App() {
     }
   };
 
-  // Save current workflow under a user-defined custom name
+  // Save current workflow under a user-defined custom name (with reference brightness/noise profile for cross-image adaptation)
   const handleSaveCustomWorkflow = (customName: string, recipeOverride?: UnifiedRecipe) => {
     const src = recipeOverride ?? activeRecipe;
     const trimmed = customName.trim();
     if (!trimmed) return;
     const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const referenceProfile = computeImageAdaptationProfile(
+      activeSpecimen.gray,
+      activeSpecimen.width,
+      activeSpecimen.height,
+      activeSpecimen.calibration.cropRows ?? activeSpecimen.height
+    );
     const saved: UnifiedRecipe = {
       ...JSON.parse(JSON.stringify(src)),
       id,
@@ -1097,15 +1126,42 @@ export default function App() {
       nameEn: trimmed,
       isCustom: true,
       savedAt: new Date().toISOString(),
+      autoAdaptParams: src.autoAdaptParams ?? true,
+      referenceProfile,
     };
     setSavedWorkflows((prev) => [saved, ...prev]);
     setActiveRecipe(saved);
     setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: saved }));
     showToast(
       lang === 'zh'
-        ? `已保存自定义工作流「${trimmed}」`
-        : `Saved custom workflow "${trimmed}"`
+        ? `已保存工作流「${trimmed}」（已记录基线亮暗/噪点，支持跨图参数自适应）`
+        : `Saved workflow "${trimmed}" (baseline brightness/noise profile captured for auto-adaptation)`
     );
+  };
+
+  const handleToggleAutoAdaptParams = () => {
+    const nextEnabled = !activeRecipe.autoAdaptParams;
+    const nextRef =
+      activeRecipe.referenceProfile ??
+      computeImageAdaptationProfile(
+        activeSpecimen.gray,
+        activeSpecimen.width,
+        activeSpecimen.height,
+        activeSpecimen.calibration.cropRows ?? activeSpecimen.height
+      );
+    const updated: UnifiedRecipe = {
+      ...activeRecipe,
+      autoAdaptParams: nextEnabled,
+      referenceProfile: nextRef,
+    };
+    setActiveRecipe(updated);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: updated }));
+    if (updated.isCustom) {
+      setSavedWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+    }
+    if (segmentationActivatedRef.current[activeSpecimen.id] || workflowStep === 'segment' || workflowStep === 'report') {
+      runWorkflow(activeSpecimen, updated, corrections, localModels);
+    }
   };
 
   const handleDeleteCustomWorkflow = (workflowId: string) => {
@@ -1130,16 +1186,19 @@ export default function App() {
     }
   };
 
-  // Calibration updates — recomputes ONLY if workflow has already executed; never prematurely triggers analysis in semi-auto mode
+  // Calibration updates — recomputes full segmentation ONLY if segmentation was already activated
   const updateActiveCalibration = (cal: Calibration) => {
     const updatedSpec: Specimen = { ...activeSpecimen, calibration: cal };
     setSpecimens((prev) => prev.map((s) => (s.id === updatedSpec.id ? updatedSpec : s)));
-    if (runResult) {
+    const isSegActive = Boolean(segmentationActivatedRef.current[updatedSpec.id]);
+    if (isSegActive) {
       runWorkflow(updatedSpec, activeRecipe, corrections, localModels);
+    } else if (runResult) {
+      runPreprocessPreview(updatedSpec, activeRecipe);
     }
     if (planProposal) {
       const updatedPlan = buildAutoPlan(updatedSpec, '', localModels, undefined, {
-        runTrial: Boolean(runResult),
+        runTrial: isSegActive,
       });
       setPlanProposal({ ...updatedPlan, suggestedRecipe: activeRecipe });
     }
@@ -1230,15 +1289,25 @@ export default function App() {
     }
   };
 
-  // Parameter & Step Mutations (immediate live recompute & live canvas feedback)
-  const applyRecipeChange = (next: UnifiedRecipe, debounceSnapshot = false) => {
+  // Parameter & Step Mutations (preprocess-only preview before segmentation is activated; full live recompute once activated)
+  const applyRecipeChange = (
+    next: UnifiedRecipe,
+    debounceSnapshot = false,
+    isPreprocessMutation = false
+  ) => {
     setActiveRecipe(next);
-    runWorkflow(activeSpecimen, next, corrections, localModels, undefined, debounceSnapshot);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: next }));
+    if (isPreprocessMutation && !segmentationActivatedRef.current[activeSpecimen.id]) {
+      runPreprocessPreview(activeSpecimen, next);
+    } else {
+      runWorkflow(activeSpecimen, next, corrections, localModels, undefined, debounceSnapshot);
+    }
   };
 
   const handleUpdateStepParam = (stepId: string, key: string, value: number | boolean | string) => {
     const targetStep = activeRecipe.steps.find((s) => s.id === stepId);
-    const spec = OPERATOR_CATALOG.find((o) => o.op === targetStep?.op);
+    const resolvedOp = targetStep?.op === 'sem.flatten_bg' ? 'sem.background' : targetStep?.op;
+    const spec = OPERATOR_CATALOG.find((o) => o.op === resolvedOp);
     if (key === 'occlusionHandling') {
       setOccludedDisplayMode(value === 'hide' ? 'hide' : 'highlight');
     }
@@ -1248,7 +1317,7 @@ export default function App() {
         s.id === stepId ? { ...s, enabled: true, params: { ...s.params, [key]: value } } : s
       ),
     };
-    applyRecipeChange(next, true);
+    applyRecipeChange(next, true, spec?.category === 'preprocess');
 
     // Ensure the canvas immediately displays the visual effect of the parameter being adjusted
     if (spec?.category === 'preprocess' || spec?.category === 'segment' || spec?.category === 'model') {
@@ -1314,7 +1383,8 @@ export default function App() {
 
   const handleResetStepParams = (stepId: string) => {
     const step = activeRecipe.steps.find((s) => s.id === stepId);
-    const spec = OPERATOR_CATALOG.find((o) => o.op === step?.op);
+    const resolvedOp = step?.op === 'sem.flatten_bg' ? 'sem.background' : step?.op;
+    const spec = OPERATOR_CATALOG.find((o) => o.op === resolvedOp);
     if (!step || !spec) return;
     const defaults: Record<string, number | boolean | string> = {};
     for (const p of spec.params) defaults[p.key] = p.defaultValue;
@@ -1322,15 +1392,18 @@ export default function App() {
       ...activeRecipe,
       steps: activeRecipe.steps.map((s) => (s.id === stepId ? { ...s, params: defaults } : s)),
     };
-    applyRecipeChange(next);
+    applyRecipeChange(next, false, spec.category === 'preprocess');
   };
 
   const handleToggleStepEnabled = (stepId: string) => {
+    const target = activeRecipe.steps.find((s) => s.id === stepId);
+    const resolvedOp = target?.op === 'sem.flatten_bg' ? 'sem.background' : target?.op;
+    const spec = OPERATOR_CATALOG.find((o) => o.op === resolvedOp);
     const next: UnifiedRecipe = {
       ...activeRecipe,
       steps: activeRecipe.steps.map((s) => (s.id === stepId ? { ...s, enabled: !s.enabled } : s)),
     };
-    applyRecipeChange(next);
+    applyRecipeChange(next, false, spec?.category === 'preprocess');
     const toggled = next.steps.find((s) => s.id === stepId);
     if (toggled && !toggled.enabled && selectedStepId === stepId) {
       setSelectedStepId(null);
@@ -1350,41 +1423,48 @@ export default function App() {
 
   // Bind a Trained Model from Model Hub directly into active workflow
   const handleBindModelFromHub = (modelRef: string) => {
-    const existing = activeRecipe.steps.find((s) => s.op === 'model.segment');
-    let nextSteps = [...activeRecipe.steps];
-    if (existing) {
-      nextSteps = nextSteps.map((s) =>
-        s.id === existing.id ? { ...s, enabled: true, modelRef } : s
-      );
-    } else {
-      const newStep = {
-        id: `model_${Date.now().toString(36).slice(-4)}`,
-        op: 'model.segment',
-        enabled: true,
-        params: { threshold: 0.5, tileSize: 512 },
-        modelRef,
-      };
-      const firstMetrology = nextSteps.findIndex((s) => {
-        const os = OPERATOR_CATALOG.find((o) => o.op === s.op);
-        return os?.category === 'metrology';
-      });
-      if (firstMetrology >= 0) nextSteps.splice(firstMetrology, 0, newStep);
-      else nextSteps.unshift(newStep);
-    }
+    const nextSteps = buildModelUpgradedSteps(activeRecipe.steps, modelRef, activeSpecimen, {
+      stepIdPrefix: 'model',
+    });
     const nextRecipe: UnifiedRecipe = { ...activeRecipe, steps: nextSteps };
     setActiveRecipe(nextRecipe);
-    const res = runWorkflow(activeSpecimen, nextRecipe, corrections, localModels);
-    const modelPreview = res.stepPreviews.find((p) => p.op === 'model.segment');
-    setSelectedStepId(modelPreview?.stepId ?? null);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: nextRecipe }));
+    roiBySpecimenRef.current = { ...roiBySpecimenRef.current, [activeSpecimen.id]: null };
+    setRoiBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: null }));
+    setShowOverlay(true);
+    setPlanAccepted(true);
+    setSelectedStepId(null);
+    const res = runWorkflow(activeSpecimen, nextRecipe, corrections, localModels, modelRef, false, null);
     setView('workbench');
     showToast(
       lang === 'zh'
-        ? `已将模型 ${modelRef} 绑定至工作流并完成推理`
-        : `Bound model ${modelRef} and executed inference`
+        ? `已将模型 ${modelRef} 绑定至工作流并完成全图推理（检出 ${res.objects.length} 个目标）`
+        : `Bound model ${modelRef} and segmented full image (${res.objects.length} objects)`
     );
   };
 
-  // Publish locally trained Active Learning model, persist to IndexedDB & immediately run on Workbench
+  // Unbind active AI model step and return to classical segmentation pipeline
+  const handleUnbindModel = () => {
+    const hasEnabledModel = activeRecipe.steps.some(
+      (s) => s.op === 'model.segment' && s.enabled
+    );
+    if (!hasEnabledModel) return;
+    const nextSteps = activeRecipe.steps.map((s) =>
+      s.op === 'model.segment' ? { ...s, enabled: false } : s
+    );
+    const nextRecipe: UnifiedRecipe = { ...activeRecipe, steps: nextSteps };
+    setActiveRecipe(nextRecipe);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: nextRecipe }));
+    setSelectedStepId(null);
+    runWorkflow(activeSpecimen, nextRecipe, corrections, localModels);
+    showToast(
+      lang === 'zh'
+        ? '已解绑 AI 模型，恢复经典算法分割流程'
+        : 'Unbound AI model — switched back to classical segmentation pipeline'
+    );
+  };
+
+  // Publish locally trained Active Learning model, persist to IndexedDB & immediately run full-image on Workbench
   const handlePublishLocalModel = (trained: TrainedLocalModel) => {
     const nextMap = new Map(localModels);
     nextMap.set(trained.card.ref, trained);
@@ -1392,43 +1472,189 @@ export default function App() {
     setModels((prev) => [trained.card, ...prev.filter((m) => m.ref !== trained.card.ref)]);
     void saveLocalModel(trained);
 
-    // Bind into active workflow immediately
-    const existing = activeRecipe.steps.find((s) => s.op === 'model.segment');
-    let nextSteps = [...activeRecipe.steps];
-    if (existing) {
-      nextSteps = nextSteps.map((s) =>
-        s.id === existing.id ? { ...s, enabled: true, modelRef: trained.card.ref } : s
-      );
-    } else {
-      const newStep = {
-        id: `local_model_${Date.now().toString(36).slice(-4)}`,
-        op: 'model.segment',
-        enabled: true,
-        params: { threshold: 0.5, tileSize: 512 },
-        modelRef: trained.card.ref,
-      };
-      const firstMetrology = nextSteps.findIndex((s) => {
-        const os = OPERATOR_CATALOG.find((o) => o.op === s.op);
-        return os?.category === 'metrology';
-      });
-      if (firstMetrology >= 0) nextSteps.splice(firstMetrology, 0, newStep);
-      else nextSteps.unshift(newStep);
-    }
+    const nextSteps = buildModelUpgradedSteps(activeRecipe.steps, trained.card.ref, activeSpecimen, {
+      stepIdPrefix: 'local_model',
+    });
     const nextRecipe: UnifiedRecipe = { ...activeRecipe, steps: nextSteps };
     setActiveRecipe(nextRecipe);
-    const res = executeRecipe(activeSpecimen, nextRecipe, {
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: nextRecipe }));
+    roiBySpecimenRef.current = { ...roiBySpecimenRef.current, [activeSpecimen.id]: null };
+    setRoiBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: null }));
+    setShowOverlay(true);
+    setPlanAccepted(true);
+    setSelectedStepId(null);
+    const res = runWorkflow(
+      activeSpecimen,
+      nextRecipe,
       corrections,
-      localModels: nextMap,
-      roi: roiBySpecimenRef.current[activeSpecimen.id] ?? null,
-    });
-    setRunResult(res);
-    recordRunSnapshot(activeSpecimen.id, res, trained.card.ref);
-    const mPrev = res.stepPreviews.find((p) => p.op === 'model.segment');
-    setSelectedStepId(mPrev?.stepId ?? null);
+      nextMap,
+      trained.card.ref,
+      false,
+      null
+    );
     showToast(
       lang === 'zh'
-        ? `本地模型 ${trained.card.ref} 已保存至 IndexedDB 并应用至工作台`
-        : `Saved ${trained.card.ref} to IndexedDB and applied on Workbench`
+        ? `本地模型 ${trained.card.ref} 已保存并完成全图分割（检出 ${res.objects.length} 个目标）`
+        : `Saved ${trained.card.ref} and segmented full image (${res.objects.length} objects)`
+    );
+  };
+
+  // Manual Refine -> Deep Learning Recipe Upgrade (updates current recipe or saves a new recipe version & runs full-image)
+  const handleRefineRecipeWithTrainedModel = (
+    trained: TrainedLocalModel,
+    saveMode: 'update' | 'save_as_new',
+    newRecipeName?: string
+  ) => {
+    const nextMap = new Map(localModels);
+    nextMap.set(trained.card.ref, trained);
+    setLocalModels(nextMap);
+    setModels((prev) => [trained.card, ...prev.filter((m) => m.ref !== trained.card.ref)]);
+    void saveLocalModel(trained);
+
+    // Embed the newly trained 3-class boundary-aware DL model strictly after Pre-processing and before downstream
+    // instance extraction (automatically appending an extractor if starting from Pure Manual mode).
+    const nextSteps = buildModelUpgradedSteps(activeRecipe.steps, trained.card.ref, activeSpecimen, {
+      stepIdPrefix: 'local_model',
+    });
+
+    const referenceProfile =
+      activeRecipe.referenceProfile ??
+      computeImageAdaptationProfile(
+        activeSpecimen.gray,
+        activeSpecimen.width,
+        activeSpecimen.height,
+        activeSpecimen.calibration.cropRows ?? activeSpecimen.height
+      );
+
+    let finalRecipe: UnifiedRecipe = {
+      ...activeRecipe,
+      steps: nextSteps,
+      autoAdaptParams: activeRecipe.autoAdaptParams ?? true,
+      referenceProfile,
+    };
+
+    if (saveMode === 'save_as_new') {
+      const title =
+        (newRecipeName || '').trim() ||
+        `${lang === 'zh' ? activeRecipe.nameZh : activeRecipe.nameEn} (${lang === 'zh' ? 'AI精修' : 'AI Refined'})`;
+      const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      finalRecipe = {
+        ...JSON.parse(JSON.stringify(finalRecipe)),
+        id,
+        name: title,
+        nameZh: title,
+        nameEn: title,
+        isCustom: true,
+        savedAt: new Date().toISOString(),
+      };
+      setSavedWorkflows((prev) => [finalRecipe, ...prev]);
+    } else if (finalRecipe.isCustom) {
+      finalRecipe = { ...finalRecipe, savedAt: new Date().toISOString() };
+      setSavedWorkflows((prev) =>
+        prev.map((w) => (w.id === finalRecipe.id ? finalRecipe : w))
+      );
+    }
+
+    // Clear any specimen-scoped analysis ROI so the newly trained DL recipe executes across the entire image
+    roiBySpecimenRef.current = { ...roiBySpecimenRef.current, [activeSpecimen.id]: null };
+    setRoiBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: null }));
+    setActiveRecipe(finalRecipe);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: finalRecipe }));
+    setShowOverlay(true);
+    setPlanAccepted(true);
+    setSelectedStepId(null);
+
+    const res = runWorkflow(
+      activeSpecimen,
+      finalRecipe,
+      corrections,
+      nextMap,
+      trained.card.ref,
+      false,
+      null
+    );
+
+    showToast(
+      lang === 'zh'
+        ? `深度学习已完善配方「${finalRecipe.isCustom ? finalRecipe.name : finalRecipe.nameZh}」（mIoU ${(trained.metrics.meanIoU * 100).toFixed(1)}%），已在全图分割出 ${res.objects.length} 个目标`
+        : `Recipe "${finalRecipe.isCustom ? finalRecipe.name : finalRecipe.nameEn}" upgraded with DL (mIoU ${(trained.metrics.meanIoU * 100).toFixed(1)}%) — segmented ${res.objects.length} objects across full image`
+    );
+  };
+
+  // Phase 2 Python Deep Engine -> Save exported 3-ch U-Net ONNX binary into IndexedDB & upgrade active recipe
+  const handleRefineRecipeWithOnnxModel = (
+    record: PersistedOnnxModel,
+    saveMode: 'update' | 'save_as_new',
+    newRecipeName?: string,
+    metrics?: { meanIoU?: number; macroF1?: number; durationMs?: number }
+  ) => {
+    const nextOnnx = new Map(onnxModelsRef.current);
+    nextOnnx.set(record.ref, record);
+    onnxModelsRef.current = nextOnnx;
+    setOnnxModels(nextOnnx);
+    setModels((prev) => [record.card, ...prev.filter((m) => m.ref !== record.ref)]);
+    void saveOnnxModel(record);
+
+    // Clear stale probability cache for this model ref so fresh tiled ONNX inference executes
+    for (const k of Array.from(onnxProbCacheRef.current.keys())) {
+      if (k.startsWith(`${record.ref}:`)) onnxProbCacheRef.current.delete(k);
+    }
+
+    const nextSteps = buildModelUpgradedSteps(activeRecipe.steps, record.ref, activeSpecimen, {
+      stepIdPrefix: 'onnx_model',
+    });
+
+    const referenceProfile =
+      activeRecipe.referenceProfile ??
+      computeImageAdaptationProfile(
+        activeSpecimen.gray,
+        activeSpecimen.width,
+        activeSpecimen.height,
+        activeSpecimen.calibration.cropRows ?? activeSpecimen.height
+      );
+
+    let finalRecipe: UnifiedRecipe = {
+      ...activeRecipe,
+      steps: nextSteps,
+      autoAdaptParams: activeRecipe.autoAdaptParams ?? true,
+      referenceProfile,
+    };
+    if (saveMode === 'save_as_new') {
+      const title =
+        (newRecipeName || '').trim() ||
+        `${lang === 'zh' ? activeRecipe.nameZh : activeRecipe.nameEn} (${lang === 'zh' ? 'U-Net精修' : 'U-Net Refined'})`;
+      const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      finalRecipe = {
+        ...JSON.parse(JSON.stringify(finalRecipe)),
+        id,
+        name: title,
+        nameZh: title,
+        nameEn: title,
+        isCustom: true,
+        savedAt: new Date().toISOString(),
+      };
+      setSavedWorkflows((prev) => [finalRecipe, ...prev]);
+    } else if (finalRecipe.isCustom) {
+      finalRecipe = { ...finalRecipe, savedAt: new Date().toISOString() };
+      setSavedWorkflows((prev) =>
+        prev.map((w) => (w.id === finalRecipe.id ? finalRecipe : w))
+      );
+    }
+
+    roiBySpecimenRef.current = { ...roiBySpecimenRef.current, [activeSpecimen.id]: null };
+    setRoiBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: null }));
+    setActiveRecipe(finalRecipe);
+    setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: finalRecipe }));
+    setShowOverlay(true);
+    setPlanAccepted(true);
+    setSelectedStepId(null);
+    runWorkflow(activeSpecimen, finalRecipe, corrections, localModels, record.ref, false, null);
+
+    const f1Pct = ((metrics?.macroF1 ?? metrics?.meanIoU ?? 0) * 100).toFixed(1);
+    showToast(
+      lang === 'zh'
+        ? `Python U-Net 模型 ${record.ref} 已回传并升级配方「${finalRecipe.isCustom ? finalRecipe.name : finalRecipe.nameZh}」（F1 ${f1Pct}%），正在离线 ONNX 推理全图`
+        : `Python U-Net ${record.ref} saved & bound to "${finalRecipe.isCustom ? finalRecipe.name : finalRecipe.nameEn}" (F1 ${f1Pct}%) — running full-image ONNX inference`
     );
   };
 
@@ -1759,193 +1985,25 @@ export default function App() {
     );
   };
 
-  // Single-row processor shared across Start / Resume / Retry (failure-isolated per specimen)
-  const executeSingleBatchRow = useCallback(
-    (row: BatchRow): BatchRow => {
-      const effectiveSpec: Specimen = row.pixelSizeOverride
-        ? {
-            ...row.specimen,
-            calibration: {
-              ...row.specimen.calibration,
-              pixelSize: row.pixelSizeOverride,
-              confirmed: true,
-            },
-          }
-        : row.specimen;
-
-      // Pick matched recipe for row's modality/subType (or activeRecipe if same modality)
-      let recipeForRow = activeRecipe;
-      if (effectiveSpec.modality !== activeRecipe.modality) {
-        const auto = buildAutoPlan(effectiveSpec, '', localModels);
-        recipeForRow = auto.suggestedRecipe;
-      } else if (effectiveSpec.subType === 'sem_particles' && activeRecipe.id === 'sem_lines') {
-        recipeForRow = BUILTIN_RECIPES.find((r) => r.id === 'sem_particles') ?? activeRecipe;
-      } else if (effectiveSpec.subType === 'sem_lines' && activeRecipe.id === 'sem_particles') {
-        recipeForRow = BUILTIN_RECIPES.find((r) => r.id === 'sem_lines') ?? activeRecipe;
-      }
-
-      const res = executeRecipe(effectiveSpec, recipeForRow, {
-        corrections,
-        localModels,
-      });
-      return {
-        ...row,
-        specimen: effectiveSpec,
-        status: res.warnings.length > 0 ? 'warning' : 'completed',
-        durationMs: res.durationMs,
-        warnings: res.warnings,
-        error: undefined,
-        result: res,
-      };
-    },
-    [activeRecipe, corrections, localModels]
-  );
-
-  const launchBatchQueue = useCallback(
-    (seedRows: BatchRow[], resetClock: boolean) => {
-      if (seedRows.length === 0) return;
-      if (resetClock) {
-        batchTimerStateRef.current = { accumulatedMs: 0, resumedAt: performance.now() };
-        setBatchElapsedMs(0);
-      } else {
-        batchTimerStateRef.current.resumedAt = performance.now();
-      }
-      setBatchRunning(true);
-      void batchControllerRef.current.run(
-        seedRows,
-        executeSingleBatchRow,
-        {
-          onRowsUpdate: (nextRows) => {
-            setBatchRows(nextRows);
-          },
-          onPhaseChange: (nextPhase) => {
-            setBatchPhase(nextPhase);
-            if (nextPhase === 'running') {
-              setBatchRunning(true);
-              if (batchTimerStateRef.current.resumedAt === 0) {
-                batchTimerStateRef.current.resumedAt = performance.now();
-              }
-            } else {
-              if (batchTimerStateRef.current.resumedAt > 0) {
-                batchTimerStateRef.current.accumulatedMs +=
-                  performance.now() - batchTimerStateRef.current.resumedAt;
-                batchTimerStateRef.current.resumedAt = 0;
-                setBatchElapsedMs(batchTimerStateRef.current.accumulatedMs);
-              }
-              if (nextPhase !== 'paused') {
-                setBatchRunning(false);
-              }
-            }
-          },
-          onComplete: (finalRows, outcome) => {
-            const okCount = finalRows.filter(
-              (r) => r.status === 'completed' || r.status === 'warning'
-            ).length;
-            const failCount = finalRows.filter((r) => r.status === 'failed').length;
-            if (outcome === 'completed') {
-              showToast(
-                lang === 'zh'
-                  ? `批量分析完成：${okCount} 成功${failCount > 0 ? `，${failCount} 失败` : ''}（共 ${finalRows.length} 个样本）`
-                  : `Batch completed: ${okCount} succeeded${failCount > 0 ? `, ${failCount} failed` : ''} (${finalRows.length} total)`
-              );
-            } else {
-              showToast(
-                lang === 'zh'
-                  ? `批量执行已停止：已保留 ${okCount} 个已完成样本的结果`
-                  : `Batch stopped: kept results for ${okCount} completed specimen(s)`
-              );
-            }
-          },
-        },
-        { stepDelayMs: 140 }
-      );
-    },
-    [executeSingleBatchRow, lang, showToast]
-  );
-
-  // Start / Restart full batch from scratch
-  const handleRunBatch = () => {
-    if (batchRows.length === 0) return;
-    const freshRows: BatchRow[] = batchRows.map((r) => ({
-      ...r,
-      status: 'pending',
-      durationMs: undefined,
-      warnings: [],
-      error: undefined,
-      result: undefined,
-    }));
-    launchBatchQueue(freshRows, true);
-  };
-
-  const handlePauseBatch = () => {
-    if (batchPhase !== 'running') return;
-    batchControllerRef.current.pause();
-    if (batchTimerStateRef.current.resumedAt > 0) {
-      batchTimerStateRef.current.accumulatedMs +=
-        performance.now() - batchTimerStateRef.current.resumedAt;
-      batchTimerStateRef.current.resumedAt = 0;
-      setBatchElapsedMs(batchTimerStateRef.current.accumulatedMs);
-    }
-    setBatchPhase('paused');
-    showToast(
-      lang === 'zh'
-        ? '批量执行已暂停，可随时点击「继续执行」恢复'
-        : 'Batch paused — click Resume to continue'
-    );
-  };
-
-  const handleResumeBatch = () => {
-    if (batchControllerRef.current.isPaused) {
-      batchTimerStateRef.current.resumedAt = performance.now();
-      setBatchPhase('running');
-      batchControllerRef.current.resume();
-      return;
-    }
-    // Resume remaining pending rows after a previous Stop
-    if (batchRows.some((r) => r.status === 'pending')) {
-      launchBatchQueue(batchRows, false);
-    }
-  };
-
-  const handleStopBatch = () => {
-    batchControllerRef.current.stop();
-    if (batchTimerStateRef.current.resumedAt > 0) {
-      batchTimerStateRef.current.accumulatedMs +=
-        performance.now() - batchTimerStateRef.current.resumedAt;
-      batchTimerStateRef.current.resumedAt = 0;
-      setBatchElapsedMs(batchTimerStateRef.current.accumulatedMs);
-    }
-    setBatchRows((prev) =>
-      prev.map((r) => (r.status === 'running' ? { ...r, status: 'pending' } : r))
-    );
-    setBatchRunning(false);
-    setBatchPhase('stopped');
-  };
-
-  const handleRetryFailedBatch = () => {
-    const hasFailed = batchRows.some((r) => r.status === 'failed');
-    if (!hasFailed) return;
-    const retryRows: BatchRow[] = batchRows.map((r) =>
-      r.status === 'failed'
-        ? { ...r, status: 'pending', error: undefined, durationMs: undefined, warnings: [] }
-        : r
-    );
-    launchBatchQueue(retryRows, false);
-  };
-
-  const handleChangeBatchRows = (nextRows: BatchRow[]) => {
-    if (batchPhase === 'running' || batchPhase === 'paused') {
-      batchControllerRef.current.stop();
-      setBatchRunning(false);
-      setBatchPhase('idle');
-    }
-    if (nextRows.length === 0 || nextRows.every((r) => r.status === 'pending')) {
-      batchTimerStateRef.current = { accumulatedMs: 0, resumedAt: 0 };
-      setBatchElapsedMs(0);
-      setBatchPhase('idle');
-    }
-    setBatchRows(nextRows);
-  };
+  // Real-time interruptible batch queue controller (extracted hook)
+  const {
+    batchRows,
+    batchRunning,
+    batchPhase,
+    batchElapsedMs,
+    handleRunBatch,
+    handlePauseBatch,
+    handleResumeBatch,
+    handleStopBatch,
+    handleRetryFailedBatch,
+    handleChangeBatchRows,
+  } = useBatchQueue({
+    activeRecipe,
+    corrections,
+    localModels,
+    lang,
+    showToast,
+  });
 
   // Jump from Batch Abnormal Queue straight to Canvas Review tab
   const handleInspectBatchRow = (row: BatchRow) => {
@@ -1964,7 +2022,7 @@ export default function App() {
       selectSpecimenAndPlan(row.specimen, localModels, corrections);
     }
     setSelectedStepId(null);
-    setWorkbenchStage('results');
+    setWorkflowStep('report');
     setResultsSubTab('review');
     setView('workbench');
   };
@@ -2002,15 +2060,7 @@ export default function App() {
   const activeMeasurements = measurementsBySpecimen[activeSpecimen.id] ?? [];
   const activeDismissedLowConfIds = dismissedLowConfBySpecimen[activeSpecimen.id] ?? [];
 
-  // Derived 5-step workflow completion & active preprocessing indicators
-  const activePrepOps = useMemo(() => {
-    const ops = new Set<string>();
-    for (const s of activeRecipe.steps) {
-      if (s.enabled) ops.add(s.op);
-    }
-    return ops;
-  }, [activeRecipe]);
-
+  // Derived 5-step workflow completion indicators
   const doneWorkflowSteps = useMemo(() => {
     const done = new Set<WorkflowStageId>(['import']);
     if (
@@ -2021,8 +2071,10 @@ export default function App() {
         (s) =>
           s.enabled &&
           (s.op === 'sem.destripe' ||
+            s.op === 'sem.background' ||
             s.op === 'sem.flatten_bg' ||
             s.op === 'sem.denoise' ||
+            s.op === 'sem.multiscale_fusion' ||
             s.op === 'preprocess.multiscale_fusion')
       )
     ) {
@@ -2187,7 +2239,7 @@ export default function App() {
     showToast,
   ]);
 
-  // 5-Step skippable workflow navigation
+  // 5-Step skippable 1-to-1 workflow navigation
   const handleSelectWorkflowStep = useCallback(
     (step: WorkflowStageId) => {
       setWorkflowStep(step);
@@ -2198,22 +2250,15 @@ export default function App() {
         return next;
       });
       setView('workbench');
-      if (step === 'import') {
-        setWorkbenchStage('import');
-      } else if (step === 'preprocess') {
-        setWorkbenchStage(prepSubTab === 'enhance' ? 'workflow' : 'import');
-      } else if (step === 'measure') {
-        setWorkbenchStage('results');
-        setToolMode('measure_line');
+      if (step === 'measure') {
+        if (toolMode === 'pan' || toolMode === 'calibrate_line') {
+          setToolMode('smart_gt');
+        }
       } else if (step === 'segment') {
-        setWorkbenchStage(runResult ? 'results' : 'workflow');
         if (uiPrefs.wheelMode === 'threshold') setWheelThresholdMode(true);
-      } else if (step === 'report') {
-        setWorkbenchStage('results');
-        setResultsSubTab('provenance');
       }
     },
-    [prepSubTab, runResult, uiPrefs.wheelMode]
+    [toolMode, uiPrefs.wheelMode]
   );
 
   const handleSkipWorkflowStep = useCallback(() => {
@@ -2226,44 +2271,106 @@ export default function App() {
       });
     }
     if (nextStep) {
-      setWorkflowStep(nextStep);
-      setView('workbench');
-      if (nextStep === 'preprocess') setWorkbenchStage('workflow');
-      else if (nextStep === 'measure') {
-        setWorkbenchStage('results');
-        setToolMode('measure_line');
-      } else if (nextStep === 'segment') {
-        setWorkbenchStage(runResult ? 'results' : 'workflow');
-      } else if (nextStep === 'report') {
-        setWorkbenchStage('results');
-        setResultsSubTab('provenance');
-      }
-      showToast(
-        lang === 'zh'
-          ? `已跳过当前步骤，进入下一步`
-          : `Skipped current step`
-      );
+      handleSelectWorkflowStep(nextStep);
+      showToast(lang === 'zh' ? '已跳过当前步骤' : 'Skipped current step');
     } else {
-      showToast(lang === 'zh' ? '已跳过报告导出步骤' : 'Skipped report step');
+      showToast(lang === 'zh' ? '已跳过报告步骤' : 'Skipped report step');
     }
-  }, [workflowStep, runResult, lang, showToast]);
+  }, [workflowStep, handleSelectWorkflowStep, lang, showToast]);
 
-  const handleSelectPrepSubTab = useCallback((sub: PrepSubTabId) => {
-    setPrepSubTab(sub);
-    setWorkflowStep('preprocess');
-    if (sub === 'calibration') {
-      setWorkbenchStage('import');
-      setToolMode('calibrate_line');
-    } else if (sub === 'databar') {
-      setWorkbenchStage('import');
-    } else {
-      setWorkbenchStage('workflow');
-    }
-  }, []);
+  const activeTrainingRois = trainingRoisBySpecimen[activeSpecimen.id] ?? [];
+
+  const handleAddTrainingRoi = useCallback(
+    (rect: RoiRect) => {
+      const existingRois = trainingRoisBySpecimen[activeSpecimen.id] ?? [];
+      const nextIdx = existingRois.length + 1;
+      const newBox: TrainingRoiBox = {
+        id: `troi_${Date.now()}_${nextIdx}`,
+        label: `ROI #${nextIdx}`,
+        rect,
+      };
+      setTrainingRoisBySpecimen((prev) => ({
+        ...prev,
+        [activeSpecimen.id]: [...(prev[activeSpecimen.id] ?? []), newBox],
+      }));
+      setActiveTrainingRoiId(newBox.id);
+
+      // Human-in-the-loop delta editing: auto-import existing segmentation contours inside this ROI
+      const existingShapes = runResult?.shapes ?? [];
+      let importedCount = 0;
+      if (existingShapes.length > 0) {
+        const curStrokes = strokesBySpecimen[activeSpecimen.id] ?? [];
+        const imported = importExistingShapesIntoRoiStrokes(newBox, existingShapes, curStrokes);
+        importedCount = imported.length;
+        if (imported.length > 0) {
+          setStrokesBySpecimen((prev) => ({
+            ...prev,
+            [activeSpecimen.id]: [...(prev[activeSpecimen.id] ?? []), ...imported],
+          }));
+        }
+      }
+
+      setToolMode(importedCount > 0 ? 'erase_stroke' : 'smart_gt');
+      showToast(
+        importedCount > 0
+          ? lang === 'zh'
+            ? `已添加 ${newBox.label} 并导入 ${importedCount} 个现有轮廓：可点击删除误检，或切换 SAM/画笔补边界`
+            : `Added ${newBox.label} with ${importedCount} imported contours — delete false positives or add via SAM/Brush`
+          : lang === 'zh'
+            ? `已添加 ${newBox.label}，请用 SAM 或画笔（闭合自动填充）标出区域内颗粒`
+            : `Added ${newBox.label} — segment particles inside with SAM or Brush (auto-fill loop)`
+      );
+    },
+    [activeSpecimen.id, trainingRoisBySpecimen, runResult, strokesBySpecimen, lang, showToast]
+  );
+
+  const handleReimportRoiContours = useCallback(() => {
+    const rois = trainingRoisBySpecimen[activeSpecimen.id] ?? [];
+    const shapes = runResult?.shapes ?? [];
+    if (rois.length === 0 || shapes.length === 0) return;
+    let totalAdded = 0;
+    setStrokesBySpecimen((prev) => {
+      let merged = [...(prev[activeSpecimen.id] ?? [])];
+      for (const box of rois) {
+        const imported = importExistingShapesIntoRoiStrokes(box, shapes, merged);
+        totalAdded += imported.length;
+        if (imported.length > 0) merged = [...merged, ...imported];
+      }
+      return { ...prev, [activeSpecimen.id]: merged };
+    });
+    showToast(
+      lang === 'zh'
+        ? `已从当前分割结果同步 ${totalAdded} 个颗粒轮廓至 ROI`
+        : `Imported ${totalAdded} segmentation contours into ROIs`
+    );
+  }, [activeSpecimen.id, trainingRoisBySpecimen, runResult, lang, showToast]);
+
+  const handleRemoveTrainingRoi = useCallback(
+    (roiId: string) => {
+      setTrainingRoisBySpecimen((prev) => ({
+        ...prev,
+        [activeSpecimen.id]: (prev[activeSpecimen.id] ?? []).filter((r) => r.id !== roiId),
+      }));
+      setStrokesBySpecimen((prev) => ({
+        ...prev,
+        [activeSpecimen.id]: (prev[activeSpecimen.id] ?? []).filter((s) => s.roiId !== roiId),
+      }));
+      setActiveTrainingRoiId((cur) => (cur === roiId ? null : cur));
+    },
+    [activeSpecimen.id]
+  );
+
+  const handleClearTrainingRois = useCallback(() => {
+    setTrainingRoisBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: [] }));
+    setActiveTrainingRoiId(null);
+  }, [activeSpecimen.id]);
 
   const handleToggleQuickPrep = useCallback(
     (op: string) => {
-      const existing = activeRecipe.steps.find((s) => s.op === op);
+      const normalizedOp = op === 'sem.flatten_bg' ? 'sem.background' : op;
+      const existing = activeRecipe.steps.find(
+        (s) => s.op === normalizedOp || s.op === op
+      );
       let nextSteps = activeRecipe.steps;
       let enabledNow = false;
       if (existing) {
@@ -2272,12 +2379,12 @@ export default function App() {
           s.id === existing.id ? { ...s, enabled: enabledNow } : s
         );
       } else {
-        const spec = OPERATOR_CATALOG.find((o) => o.op === op);
+        const spec = OPERATOR_CATALOG.find((o) => o.op === normalizedOp);
         if (!spec) return;
         const defaults: Record<string, number | boolean | string> = {};
         for (const p of spec.params) defaults[p.key] = p.defaultValue;
         const newStep = {
-          id: `prep_${op.replace(/[^a-z0-9]/gi, '_')}_${Date.now()}`,
+          id: `prep_${normalizedOp.replace(/[^a-z0-9]/gi, '_')}_${Date.now()}`,
           op: spec.op,
           enabled: true,
           params: defaults,
@@ -2300,17 +2407,19 @@ export default function App() {
       const nextRec: UnifiedRecipe = { ...activeRecipe, steps: nextSteps };
       setActiveRecipe(nextRec);
       setRecipesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: nextRec }));
-      if (uiPrefs.livePreviewEnabled) {
+      if (segmentationActivatedRef.current[activeSpecimen.id]) {
         runWorkflow(activeSpecimen, nextRec, corrections, localModels, undefined, true);
+      } else {
+        runPreprocessPreview(activeSpecimen, nextRec);
       }
-      const opSpec = OPERATOR_CATALOG.find((o) => o.op === op);
+      const opSpec = OPERATOR_CATALOG.find((o) => o.op === normalizedOp);
       flashHud(
-        `${lang === 'zh' ? opSpec?.labelZh ?? op : opSpec?.labelEn ?? op}: ${
+        `${lang === 'zh' ? opSpec?.labelZh ?? normalizedOp : opSpec?.labelEn ?? normalizedOp}: ${
           enabledNow ? (lang === 'zh' ? '开启' : 'ON') : lang === 'zh' ? '关闭' : 'OFF'
         }`
       );
     },
-    [activeRecipe, activeSpecimen, corrections, localModels, uiPrefs.livePreviewEnabled, runWorkflow, flashHud, lang]
+    [activeRecipe, activeSpecimen, corrections, localModels, runWorkflow, runPreprocessPreview, flashHud, lang]
   );
 
   const handleToggleSelectObject = useCallback(
@@ -2332,7 +2441,7 @@ export default function App() {
           return [id];
         });
       }
-      setWorkbenchStage('results');
+      setWorkflowStep('report');
       if (resultsSubTab === 'provenance') setResultsSubTab('review');
     },
     [resultsSubTab]
@@ -2497,6 +2606,11 @@ export default function App() {
           setShortcutsOpen(false);
           return;
         }
+        if (toolMode !== 'pan') {
+          setToolMode('pan');
+          flashHud(lang === 'zh' ? '已退出勾画模式 (Esc)' : 'Exited drawing mode (Esc)');
+          return;
+        }
         if (selectedObjectIds.length > 0 || selectedObjectId !== null) {
           setSelectedObjectIds([]);
           setSelectedObjectId(null);
@@ -2638,6 +2752,7 @@ export default function App() {
     aiCommandOpen,
     prefsOpen,
     shortcutsOpen,
+    toolMode,
     selectedObjectIds,
     selectedObjectId,
     workflowStep,
@@ -2670,7 +2785,7 @@ export default function App() {
     if (seg.objectId !== undefined) {
       setSelectedObjectId(seg.objectId);
     }
-    setWorkbenchStage('results');
+    setWorkflowStep('report');
     setResultsSubTab('review');
   };
 
@@ -2860,40 +2975,24 @@ export default function App() {
         }
       />
 
-      {/* Row 2 (Workbench only): Unified Specimen · 5-Step Flow · Workflow Recipe · Stage Compare · Ctrl+K AI */}
+      {/* Row 2 (Workbench only): Single-row QuPath Workflow Ribbon */}
       {view === 'workbench' && (
         <WorkflowStepperBar
           lang={lang}
-          specimenName={activeSpecimen.name}
-          specimenDims={`${activeSpecimen.width}×${activeSpecimen.height}`}
-          onClickSpecimen={() => {
-            setView('workbench');
-            setWorkbenchStage('import');
-          }}
+          specimen={activeSpecimen}
+          specimens={specimens}
+          onSwitchSpecimen={handleSwitchSpecimen}
+          onTriggerUpload={() => uploadInputRef.current?.click()}
           activeStep={workflowStep}
           skippedSteps={skippedSteps}
           doneSteps={doneWorkflowSteps}
-          prepSubTab={prepSubTab}
           onSelectStep={handleSelectWorkflowStep}
           onSkipStep={handleSkipWorkflowStep}
-          onSelectPrepSubTab={handleSelectPrepSubTab}
-          activePrepOps={activePrepOps}
-          onToggleQuickPrep={handleToggleQuickPrep}
-          activeRecipe={activeRecipe}
-          savedWorkflows={savedWorkflows}
-          onSelectWorkflow={(wfId) => handleSelectWorkflow(wfId)}
-          onSaveCustomWorkflow={(name) => handleSaveCustomWorkflow(name)}
           hasCompareableStages={Boolean(runResult && runResult.stepPreviews.length > 0)}
           compareStagesOn={compareStagesOn}
           onToggleCompareStages={() => setCompareStagesOn((v) => !v)}
           splitCompareOn={splitCompareOn}
           onToggleSplitCompare={() => setSplitCompareOn((v) => !v)}
-          livePreviewOn={uiPrefs.livePreviewEnabled}
-          onToggleLivePreview={() => {
-            const next = { ...uiPrefs, livePreviewEnabled: !uiPrefs.livePreviewEnabled };
-            setUiPrefs(next);
-            saveUiPreferences(next);
-          }}
           hasAnyOverlay={hasAnyOverlay}
           onClearAllResults={handleClearAllResultsWithUndo}
           onOpenAiCommand={() => setAiCommandOpen(true)}
@@ -2914,7 +3013,7 @@ export default function App() {
         onSubmitGoal={async (goal, sendImage) => {
           setView('workbench');
           await handleAiGoal(goal, sendImage);
-          setWorkbenchStage('workflow');
+          setWorkflowStep('segment');
         }}
       />
 
@@ -2943,11 +3042,11 @@ export default function App() {
               onSetManualCalLine={(line) => {
                 setManualCalLineBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: line }));
                 if (line) {
-                  setWorkbenchStage('import');
+                  setWorkflowStep('preprocess');
                   showToast(
                     lang === 'zh'
-                      ? `已描测比例尺线段：${line.lengthPx} px，请在右侧第 1 步输入对应实际物理长度并确认标定`
-                      : `Traced scale bar: ${line.lengthPx} px — enter its printed physical length in Step 1 to confirm calibration`
+                      ? `已描测比例尺线段：${line.lengthPx} px，请在右侧输入物理长度并应用`
+                      : `Traced scale bar: ${line.lengthPx} px — enter physical length on the right`
                   );
                 }
               }}
@@ -2959,7 +3058,7 @@ export default function App() {
               onSelectObject={(id) => {
                 setSelectedObjectId(id);
                 if (id !== null) {
-                  setWorkbenchStage('results');
+                  setWorkflowStep('report');
                   if (resultsSubTab === 'provenance') setResultsSubTab('review');
                 }
               }}
@@ -2967,6 +3066,9 @@ export default function App() {
               onChangeToolMode={setToolMode}
               roi={roiBySpecimen[activeSpecimen.id] ?? null}
               onChangeRoi={handleChangeRoi}
+              trainingRois={activeTrainingRois}
+              activeTrainingRoiId={activeTrainingRoiId}
+              onAddTrainingRoi={handleAddTrainingRoi}
               showLowConfHighlight={showLowConfHighlight}
               onToggleLowConfHighlight={() => setShowLowConfHighlight((v) => !v)}
               lowConfThreshold={lowConfThreshold}
@@ -3019,13 +3121,20 @@ export default function App() {
               selectedObjectIds={selectedObjectIds}
               onToggleSelectObject={handleToggleSelectObject}
               overlayStyleMode={overlayStyleMode}
+              classificationEnabled={classificationEnabled}
               wheelThresholdMode={wheelThresholdMode}
               onToggleWheelThresholdMode={() => setWheelThresholdMode((v) => !v)}
               onThresholdWheel={handleThresholdWheel}
               onOpacityWheel={handleOpacityWheel}
               splitCompareOn={splitCompareOn}
               peekOriginal={peekOriginal}
-              externalShowOverlay={showOverlay}
+              externalShowOverlay={
+                showOverlay &&
+                workflowStep !== 'import' &&
+                workflowStep !== 'measure' &&
+                (workflowStep !== 'preprocess' ||
+                  Boolean(segmentationActivatedBySpecimen[activeSpecimen.id]))
+              }
               externalOverlayOpacity={overlayOpacity}
               hudMessage={hudMessage}
               compareStagesOn={compareStagesOn}
@@ -3037,6 +3146,10 @@ export default function App() {
             />
 
             <InspectorPanel
+              activeStep={workflowStep}
+              onSelectWorkflowStep={handleSelectWorkflowStep}
+              expertMode={expertMode}
+              onToggleExpertMode={() => setExpertMode((v) => !v)}
               specimen={activeSpecimen}
               specimens={specimens}
               onSwitchSpecimen={handleSwitchSpecimen}
@@ -3065,15 +3178,12 @@ export default function App() {
               onRevertInfoBarCrop={handleRevertInfoBarCrop}
               savedWorkflows={savedWorkflows}
               onSelectWorkflow={(wfId, runNow) => handleSelectWorkflow(wfId, { runNow })}
+              onSaveCustomWorkflow={(name) => handleSaveCustomWorkflow(name)}
               onRunActiveWorkflow={() => handleRunActiveWorkflow()}
               recipe={activeRecipe}
-              onApplyRecipeSteps={applyRecipeChange}
               plan={planProposal}
-              planAccepted={planAccepted}
               result={runResult}
               lang={lang}
-              stage={workbenchStage}
-              onChangeStage={setWorkbenchStage}
               resultsSubTab={resultsSubTab}
               onChangeResultsSubTab={setResultsSubTab}
               selectedStepId={selectedStepId}
@@ -3082,10 +3192,8 @@ export default function App() {
               onSelectObject={setSelectedObjectId}
               onConfirmCalibration={handleConfirmCalibration}
               onUpdateCalibration={updateActiveCalibration}
-              onAcceptPlan={() => {
-                handleRunActiveWorkflow();
-              }}
               onCustomizeWorkflow={() => setView('workflow')}
+              onTogglePreprocessOp={handleToggleQuickPrep}
               onUpdateStepParam={handleUpdateStepParam}
               onResetStepParams={handleResetStepParams}
               onToggleStepEnabled={handleToggleStepEnabled}
@@ -3095,43 +3203,40 @@ export default function App() {
                 activeRecipe.steps.find((s) => s.op === 'model.segment' && s.enabled)?.modelRef
               }
               onBindModel={handleBindModelFromHub}
-              onPublishLocalModel={handlePublishLocalModel}
+              onUnbindModel={handleUnbindModel}
+              onRefineRecipeWithTrainedModel={handleRefineRecipeWithTrainedModel}
+              onRefineRecipeWithOnnxModel={handleRefineRecipeWithOnnxModel}
+              pythonBridge={{
+                baseUrl: pythonUrl,
+                engineMode,
+                connected: pythonCheckState.status === 'ok',
+              }}
               toolMode={toolMode}
               onChangeToolMode={setToolMode}
               roi={roiBySpecimen[activeSpecimen.id] ?? null}
               onChangeRoi={handleChangeRoi}
-              showLowConfHighlight={showLowConfHighlight}
-              onToggleLowConfHighlight={() => setShowLowConfHighlight((v) => !v)}
-              lowConfThreshold={lowConfThreshold}
-              onChangeLowConfThreshold={setLowConfThreshold}
-              occludedDisplayMode={occludedDisplayMode}
-              onChangeOccludedDisplayMode={setOccludedDisplayMode}
-              onUpdateModelOcclusionConfig={handleUpdateModelOcclusionConfig}
-              dismissedLowConfIds={activeDismissedLowConfIds}
-              onDismissLowConfSegment={handleDismissLowConfSegment}
-              activeCorrectionSegId={activeCorrectionSegId}
-              onTriggerLowConfCorrection={handleTriggerLowConfCorrection}
+              trainingRois={activeTrainingRois}
+              activeTrainingRoiId={activeTrainingRoiId}
+              onSelectTrainingRoi={setActiveTrainingRoiId}
+              onRemoveTrainingRoi={handleRemoveTrainingRoi}
+              onClearTrainingRois={handleClearTrainingRois}
+              onReimportRoiContours={handleReimportRoiContours}
               brushClassId={brushClassId}
               onChangeBrushClassId={setBrushClassId}
               brushRadius={brushRadius}
               onChangeBrushRadius={setBrushRadius}
               corrections={corrections}
               onAddCorrection={handleAddCorrection}
-              onDeleteCorrection={handleDeleteCorrection}
               onClearCorrections={handleClearCorrections}
               onApplySuggestedFix={handleApplySuggestedFix}
               measurements={activeMeasurements}
               onDeleteMeasurement={handleDeleteMeasurement}
-              onClearMeasurements={() =>
-                setMeasurementsBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: [] }))
-              }
+              onClearMeasurements={handleClearMeasurementsWithUndo}
               strokes={activeStrokes}
-              onDeleteStroke={handleDeleteStroke}
               onClearStrokes={() =>
                 setStrokesBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: [] }))
               }
               prompts={activePrompts}
-              onDeletePrompt={handleDeletePrompt}
               onClearPrompts={() =>
                 setPromptsBySpecimen((prev) => ({ ...prev, [activeSpecimen.id]: [] }))
               }
@@ -3141,13 +3246,14 @@ export default function App() {
               onExportReproducePy={() => runResult && exportReproducePy(activeSpecimen, runResult)}
               onOpen3DStudio={() => setView('studio3d')}
               volumeAnalysis={sharedVolumeAnalysis}
-              isAnalyzing3D={analyzing3DQuick}
-              onRunQuick3DAnalysis={() => void handleRunQuick3DAnalysis()}
               onCompareWorkflowStages={(leftId, rightId) => {
                 setCompareLeftStageId(leftId);
                 setCompareRightStageId(rightId);
                 setCompareStagesOn(true);
               }}
+              classificationEnabled={classificationEnabled}
+              onToggleClassification={() => setClassificationEnabled((v) => !v)}
+              onToggleAutoAdaptParams={handleToggleAutoAdaptParams}
             />
           </>
         )}

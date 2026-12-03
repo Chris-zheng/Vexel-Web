@@ -8,23 +8,26 @@
 
 ## 核心能力一览
 
-1. **端到端 2D 科学工作台（4 阶段闭环）**
-   - **标定与裁边**：自动/手动像素标定、比例尺交互对齐、SEM 底部信息栏检测与裁切。
-   - **确定性工作流与 AI 规划**：内置细胞/核质比、微流控液滴、SEM 线宽/孔洞/颗粒/纤维/分层、PCB 走线检查等多领域配方；支持 Gemini / Claude / DeepSeek / OpenAI 兼容 / 本地 Ollama 多模型编排及完全离线降级。
-   - **人机协同微调（Few-Shot DL + 滚轮阈值点选）**：
-     - 点选测量与点选加入 Ground Truth 时，支持**鼠标中键滚轮实时调节灵敏度/容差**以扩大或缩小自动边界。
-     - **浏览器 Web Worker 少样本深度微调**：冻结 16 通道多尺度特征金字塔 + 瓶颈残差 MLP + 空间双边滤波，带实时 Loss / Val-mIoU 曲线与中断控制，推理支持 512×512 羽化瓦片流式分块。
-     - **在线/本地 GPU LoRA 训练桥接**：仅声明式白名单参数下发，自动生成沙箱化 `train_vexel_lora.py` 与签名清单，并支持本地模型/ONNX 权重卡注册。
-   - **复核、计量与可复现导出**：目标表与画布双向联动、低置信高亮与人工纠错版本快照、D3 N/C 核质比直方图、CSV / Excel / 报告导出。
+1. **QuPath / Napari 风格 5 步科学工作台**
+   - **01 导入**：单页/多页 TIFF、OME-TIFF、DM3/DM4 与常规图像导入；默认半自动稳妥模式（不自动裁边、不自动触发分割）。
+   - **02 预处理与标定**：双端亚像素磁性吸附比例尺标定（悬停锁定起点、拖动双端锁定、`Alt` 自由手绘）、标定后比例尺恒定锚定右下角、可逆信息栏裁剪、4 项核心预处理算子实时预览（未进入分割步骤时不触发下游分割与边界叠加）。
+   - **03 手动测量**：标尺测距、灰度剖面/层厚、SAM 滚轮灵敏度点选测量与手工画笔（自动隐藏分割边界，保持画布洁净）。
+   - **04 分割与人机协同深度学习升级**：
+     - **6 大场景分类配方选择器**（颗粒、多层/纤维、芯片/PCB、细胞/液滴、通用/手工、我的配方），配语义图标与简短命名；默认隐藏底层参数，开启「专家模式」按需展开。
+     - **Phase 1 浏览器离线精修**：多 ROI 增量纠错（自动导入已有轮廓 + 橡皮擦删误检 + SAM/闭合自动填充画笔补边界）→ ROI 裁剪 3 类边界感知（内部/背景/边界）少样本残差 MLP 训练，并直接升级或另存配方。
+     - **Phase 2 Python 本地/远端 U-Net + LoRA 深度引擎（`vexel.dl`）**：连接 `vexel serve` 后支持 `UNetXS` / `ResNet18-UNet` / `ConvNeXt-Tiny-UNet` + LoRA 微调，自动导出 opset 17 `.onnx` 回传浏览器离线瓦片推理，并附带远端 GPU 基准评测 CLI（`python -m vexel.dl.benchmark`）。
+   - **05 报告与复核**：目标表双向联动、低置信复核、D3 直方图/泊松拟合/剖面图、Excel / CSV / SVG / HTML / `.vexflow.json` 导出与 SHA-256 溯源摘要。
 
-2. **WebGL2 双模 3D 实验室与三维体分析**
-   - **真 3D 体渲染（Z-Stack）**：基于 Three.js + WebGL2 `Data3DTexture` 的光线步进（MIP / Alpha 合成 / 等值面）、三平面正交切片（XY / XZ / YZ）、Z 轴剖切与科学伪彩映射；内置 3D 肾细胞-细胞核共聚焦示例栈，并支持导入多张图像序列。
-   - **2D 伪 3D 表面重建（2.5D）**：基于 PBR 高度场位移网格、环境光照、X 轴实时剖面与面粗糙度（$S_a, S_q, S_z$）计算。
-   - **Web Worker 三维体计量**：26 邻域三维连通域（紧凑 `Uint16` 标签）+ 封闭空腔填充 + 嵌套三维细胞核识别，输出各向异性校准后的物理体积、Crofton 表面积、球形度、等效直径及 **3D N/C 体积核质比**，并与 3D 视口、结果表及 D3 分布图双向联动。
+2. **批量处理中心（BatchCenter）**
+   - D3 实时分段进度条（直观呈现成功 / 失败 / 进行中 / 待处理占比），支持执行中随时暂停、继续与中止，及批量汇总 Excel 导出。
 
-3. **域边界与防滥用安全网关**
-   - AI 规划端：滑动窗口限流 + 提示词注入/越狱与非图像任务前置拦截 + 算子白名单清洗。
-   - GPU 训练端：禁用任意代码/脚本/仓库 URL 字段，仅允许预设骨干网、LoRA 秩、损失函数和超时上限，并校验图像分辨率、类别数与最小像素数。
+3. **WebGL2 真实 3D 体实验室（Z-Stack）**
+   - 基于 Three.js + WebGL2 `Data3DTexture` 的光线步进（MIP / Alpha 合成 / 等值面）与 XY / XZ / YZ 三平面正交切片；
+   - Web Worker 三维体计量：26 邻域三维连通域、封闭空腔填充、嵌套三维细胞核识别、Crofton 表面积、PCA 主轴与 **3D N/C 体积核质比**。
+
+4. **域边界与防滥用安全网关 + 统一桌面壳**
+   - `Ctrl+K` 折叠式 AI 规划浮层：滑动窗口限流 + 提示词注入/越狱拦截 + 算子白名单清洗 + 纯离线合规降级。
+   - `vexel gui` 默认启动统一桌面端（`vexel desktop`），旧 Qt 界面已收敛至 `--legacy-qt`。
 
 ---
 
@@ -33,6 +36,7 @@
 ### 环境要求
 - Node.js 20+
 - npm 10+
+- （可选，启用 Phase 2 Python 深度学习与 SEM 引擎）Python 3.11+ + PyTorch
 
 ### 安装与启动
 
@@ -49,21 +53,24 @@ npm run dev
 
 访问 `http://localhost:3000`。
 
-### 构建与校验
+### 构建与测试
 
 ```bash
 npm run lint     # TypeScript 类型检查 (tsc --noEmit)
+npm test         # Vitest 自动化测试套件
 npm run build    # Vite 生产打包
 npm start        # 生产模式运行 server.ts
 ```
 
 ---
 
-## 开发文档索引
+## 产品与开发文档索引
 
 | 文档 | 内容说明 |
 | :--- | :--- |
-| [DEVELOPMENT.md](./DEVELOPMENT.md) | 完整架构、模块清单、API 契约、2D/3D 资源预算矩阵、安全防滥用机制与算力配置建议 |
-| [docs/GAP_AUDIT_AND_ROADMAP.md](./docs/GAP_AUDIT_AND_ROADMAP.md) | **现状 vs. 初始计划逐项对比、缺口清单（P0/P1/P2）与下一步开发执行计划** |
-| [vexel/vexel_roadmap_0.0.5.md](./vexel/vexel_roadmap_0.0.5.md) | Vexel Python 桌面端 / CLI 平台总路线图（V0.0.5） |
-| [vexel/CHANGELOG.md](./vexel/CHANGELOG.md) | Vexel Python 核心历史更新日志 |
+| [docs/PRODUCT_SPEC.md](./docs/PRODUCT_SPEC.md) | **完整产品功能说明书**（5 步工作流、双端标定、预处理隔离、分类配方库、Phase 1/2 深度学习、批处理与 3D 实验室） |
+| [CHANGELOG.md](./CHANGELOG.md) | **根目录统一更新日志**（Web 工作台 + Phase 1/2 Python 引擎 + 桌面壳全量变更记录） |
+| [DEVELOPMENT.md](./DEVELOPMENT.md) | 系统架构、模块清单、API 契约、2D/3D 资源预算矩阵与安全防滥用机制 |
+| [docs/GAP_AUDIT_AND_ROADMAP.md](./docs/GAP_AUDIT_AND_ROADMAP.md) | 现状对比、缺口清单与路线图 |
+| [vexel/CHANGELOG.md](./vexel/CHANGELOG.md) | Vexel Python 核心引擎与桌面端更新日志 |
+

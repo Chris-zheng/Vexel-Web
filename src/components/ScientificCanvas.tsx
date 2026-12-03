@@ -4,10 +4,10 @@ import {
   AlertTriangle,
   Brush,
   Check,
-  CheckCircle2,
   ChevronDown,
   Crop,
   Crosshair,
+  Eraser,
   Eye,
   EyeOff,
   Layers,
@@ -21,7 +21,6 @@ import {
   RotateCcw,
   Ruler,
   ScanSearch,
-  Scissors,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -30,6 +29,8 @@ import {
   Undo2,
   Wand2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   AnnotationStroke,
@@ -48,14 +49,13 @@ import type {
   Specimen,
   StepPreview,
   ToolMode,
+  TrainingRoiBox,
   UnifiedRecipe,
 } from '../types/vexel';
 import {
   AUTO_CROP_STEP_ID,
   computeSegmentedResultsBoundingBox,
-  DEFAULT_INTENSITY_RECIPE_ID,
   RAW_SOURCE_STEP_ID,
-  UNRECOGNIZED_MANUAL_RECIPE_ID,
 } from '../engine/operators';
 import { smoothPixelContour } from '../engine/contourTrace';
 import { analyzeLineProfileLayers } from '../engine/curvedLayerEnhance';
@@ -66,9 +66,17 @@ import {
   segmentObjectAtPoint,
   type SmartSegmentResult,
 } from '../engine/mlRuntime';
-import { snapManualLineToScaleBar } from '../engine/samples';
+import { snapManualLineToScaleBar, snapSinglePointToScaleBarEdge } from '../engine/samples';
 import { deterministicInstanceColor, type OverlayStyleMode } from '../engine/uiPreferences';
-import { computeScaleBarLayout } from '../engine/scaleBar';
+import {
+  MASK_FILL_ALPHA,
+  assignNeighborDistinctColors,
+  colorWithAlpha,
+  getObjectClassMeta,
+  summarizeObjectClasses,
+} from '../engine/instanceColors';
+import { drawAnchoredScaleBar, drawTrainingRoiOverlays } from './canvas/canvasOverlays';
+import { tryConvertStrokeToClosedPolygon } from '../engine/roiTraining';
 import { WorkflowStageCompareView } from './WorkflowStageCompareView';
 import { t } from '../i18n/strings';
 
@@ -92,6 +100,9 @@ interface ScientificCanvasProps {
   onChangeToolMode: (mode: ToolMode) => void;
   roi: RoiRect | null;
   onChangeRoi: (roi: RoiRect | null) => void;
+  trainingRois?: TrainingRoiBox[];
+  activeTrainingRoiId?: string | null;
+  onAddTrainingRoi?: (rect: RoiRect) => void;
   showLowConfHighlight: boolean;
   onToggleLowConfHighlight: () => void;
   lowConfThreshold: number;
@@ -123,6 +134,7 @@ interface ScientificCanvasProps {
   selectedObjectIds?: number[];
   onToggleSelectObject?: (id: number, multi: boolean) => void;
   overlayStyleMode?: OverlayStyleMode;
+  classificationEnabled?: boolean;
   wheelThresholdMode?: boolean;
   onToggleWheelThresholdMode?: () => void;
   onThresholdWheel?: (steps: number, fine: boolean) => void;
@@ -166,6 +178,9 @@ export function ScientificCanvas({
   onChangeToolMode,
   roi,
   onChangeRoi,
+  trainingRois = [],
+  activeTrainingRoiId = null,
+  onAddTrainingRoi,
   showLowConfHighlight,
   onToggleLowConfHighlight,
   lowConfThreshold,
@@ -196,7 +211,8 @@ export function ScientificCanvas({
   onRegisterSnapshot,
   selectedObjectIds,
   onToggleSelectObject,
-  overlayStyleMode = 'outline',
+  overlayStyleMode = 'fill',
+  classificationEnabled = false,
   wheelThresholdMode = false,
   onToggleWheelThresholdMode,
   onThresholdWheel,
@@ -245,13 +261,12 @@ export function ScientificCanvas({
   const [showFluo, setShowFluo] = useState(false);
   const [showOverlay, setShowOverlay] = useState(true);
   const [showOverlayLabels, setShowOverlayLabels] = useState(false);
-  const [showOverlayFill, setShowOverlayFill] = useState(false);
+  const [showOverlayFill, setShowOverlayFill] = useState(() => overlayStyleMode !== 'outline');
   const [contourStyle, setContourStyle] = useState<ContourStyle>('exact');
   const [overlayOpacity, setOverlayOpacity] = useState(0.9);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const draggingSplitRef = useRef(false);
   const [showOverlayPanel, setShowOverlayPanel] = useState(false);
-  const [showLutPanel, setShowLutPanel] = useState(false);
   const [showMarksPanel, setShowMarksPanel] = useState(false);
 
   useEffect(() => {
@@ -281,21 +296,36 @@ export function ScientificCanvas({
     return off;
   }, [specimen.rgba, specimen.width, specimen.height]);
 
+  const objectById = useMemo(() => {
+    const map = new Map<number, DetectionObject>();
+    if (result) {
+      for (const obj of result.objects) map.set(obj.id, obj);
+    }
+    return map;
+  }, [result]);
+
+  const neighborColorMap = useMemo(
+    () => assignNeighborDistinctColors(result?.shapes ?? []),
+    [result?.shapes]
+  );
+
+  const classLegend = useMemo(
+    () => (classificationEnabled && result ? summarizeObjectClasses(result.objects) : []),
+    [classificationEnabled, result]
+  );
+
   const marksBtnRef = useRef<HTMLButtonElement>(null);
   const overlayBtnRef = useRef<HTMLButtonElement>(null);
-  const lutBtnRef = useRef<HTMLButtonElement>(null);
   const marksPopoverRef = useRef<HTMLDivElement>(null);
   const overlayPopoverRef = useRef<HTMLDivElement>(null);
-  const lutPopoverRef = useRef<HTMLDivElement>(null);
   const correctionBarRef = useRef<HTMLDivElement>(null);
 
   useClickOutside(
-    showMarksPanel || showOverlayPanel || showLutPanel,
-    [marksBtnRef, overlayBtnRef, lutBtnRef, marksPopoverRef, overlayPopoverRef, lutPopoverRef],
+    showMarksPanel || showOverlayPanel,
+    [marksBtnRef, overlayBtnRef, marksPopoverRef, overlayPopoverRef],
     () => {
       setShowMarksPanel(false);
       setShowOverlayPanel(false);
-      setShowLutPanel(false);
     }
   );
 
@@ -310,10 +340,20 @@ export function ScientificCanvas({
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
   const [activeDragLine, setActiveDragLine] = useState<{ p1: [number, number]; p2: [number, number] } | null>(null);
-  const [liveCalSnap, setLiveCalSnap] = useState<{ p1: [number, number]; p2: [number, number]; lengthPx: number } | null>(null);
+  const [liveCalSnap, setLiveCalSnap] = useState<{
+    p1: [number, number];
+    p2: [number, number];
+    lengthPx: number;
+    startSnapped?: boolean;
+    endSnapped?: boolean;
+  } | null>(null);
+  const [hoverCalSnap, setHoverCalSnap] = useState<{ point: [number, number] } | null>(null);
+  const calStartSnappedRef = useRef(false);
   const [activeDragRoi, setActiveDragRoi] = useState<{ p1: [number, number]; p2: [number, number] } | null>(null);
   const activeStrokeRef = useRef<AnnotationStroke | null>(null);
   const [liveStroke, setLiveStroke] = useState<AnnotationStroke | null>(null);
+  const [brushAutoFill, setBrushAutoFill] = useState(true);
+  const [hoveredEraseStrokeId, setHoveredEraseStrokeId] = useState<string | null>(null);
   const [samSensitivity, setSamSensitivity] = useState(1.0);
   const samSensitivityRef = useRef<number>(1.0);
   const [sensWheelFlash, setSensWheelFlash] = useState(false);
@@ -355,6 +395,9 @@ export function ScientificCanvas({
     if (toolMode !== 'boundary_refine') {
       setHoveredRefineProposal(null);
       setLockedRefineProposal(null);
+    }
+    if (toolMode !== 'calibrate_line') {
+      setHoverCalSnap(null);
     }
   }, [toolMode, specimen.id]);
 
@@ -606,14 +649,30 @@ export function ScientificCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [samSensitivity]);
 
-  // Keyboard confirmation (Enter = Apply, Escape = Cancel lock) in Boundary Refine mode
+  // Keyboard confirmation (Enter = Apply, Escape = Cancel active stroke/drag & exit manual drawing tool)
   useEffect(() => {
-    if (toolMode !== 'boundary_refine') return;
+    if (toolMode === 'pan') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && lockedRefineProposal) {
+      if (e.key === 'Escape') {
         e.preventDefault();
-        setLockedRefineProposal(null);
-      } else if (e.key === 'Enter' && activeRefineProposal) {
+        if (toolMode === 'boundary_refine' && lockedRefineProposal) {
+          setLockedRefineProposal(null);
+          return;
+        }
+        // Cancel any in-progress stroke / drag cleanly before exiting manual drawing mode
+        activeStrokeRef.current = null;
+        setLiveStroke(null);
+        setActiveDragLine(null);
+        setActiveDragRoi(null);
+        setLiveCalSnap(null);
+        setHoverCalSnap(null);
+        setHoverSegPreview(null);
+        setHoveredEraseStrokeId(null);
+        setHoveredRefineProposal(null);
+        setIsDragging(false);
+        dragStartRef.current = null;
+        onChangeToolMode('pan');
+      } else if (toolMode === 'boundary_refine' && e.key === 'Enter' && activeRefineProposal) {
         e.preventDefault();
         handleConfirmBoundaryRefine(activeRefineProposal);
       }
@@ -622,6 +681,21 @@ export function ScientificCanvas({
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toolMode, lockedRefineProposal, hoveredRefineProposal]);
+
+  // Always clear in-progress stroke/drag buffers whenever exiting back to pan mode
+  useEffect(() => {
+    if (toolMode !== 'pan') return;
+    activeStrokeRef.current = null;
+    setLiveStroke(null);
+    setActiveDragLine(null);
+    setActiveDragRoi(null);
+    setLiveCalSnap(null);
+    setHoverCalSnap(null);
+    setHoverSegPreview(null);
+    setHoveredEraseStrokeId(null);
+    setIsDragging(false);
+    dragStartRef.current = null;
+  }, [toolMode]);
 
   // Precompute lightly smoothed contours on demand so toggling Exact <-> Smooth is instant (0 ms)
   const smoothedShapeContours = useMemo(() => {
@@ -957,23 +1031,45 @@ export function ScientificCanvas({
             continue;
           }
 
-          let shapeColor =
-            overlayStyleMode === 'pseudocolor' && s.layer === 'segmentation'
-              ? deterministicInstanceColor(s.objectId ?? shapeIdx + 1)
-              : s.color;
-          let shapeFill =
-            overlayStyleMode === 'pseudocolor' && s.layer === 'segmentation'
-              ? shapeColor.replace('hsl(', 'hsla(').replace(')', ', 0.28)')
-              : s.fill;
+          const isInstanceShape =
+            (s.kind === 'polygon' || s.kind === 'circle') &&
+            (s.layer === 'segmentation' || s.layer === 'flags');
+          const shapeObj = s.objectId !== undefined ? objectById.get(s.objectId) : undefined;
+
+          let shapeColor = s.color;
+          let shapeFill = s.fill;
           let shapeDashed = Boolean(s.dashed);
+
+          if (isInstanceShape) {
+            if (classificationEnabled) {
+              const clsMeta = getObjectClassMeta(shapeObj);
+              shapeColor = clsMeta.color;
+              shapeFill = colorWithAlpha(clsMeta.color, MASK_FILL_ALPHA);
+            } else {
+              const distinctHex =
+                neighborColorMap.get(s.id) ??
+                (overlayStyleMode === 'pseudocolor'
+                  ? deterministicInstanceColor(s.objectId ?? shapeIdx + 1)
+                  : s.color);
+              shapeColor = distinctHex;
+              shapeFill = colorWithAlpha(distinctHex, MASK_FILL_ALPHA);
+              if (s.layer === 'flags') shapeDashed = false;
+            }
+          } else if (overlayStyleMode === 'pseudocolor' && s.layer === 'segmentation') {
+            shapeColor = deterministicInstanceColor(s.objectId ?? shapeIdx + 1);
+            shapeFill = colorWithAlpha(shapeColor, MASK_FILL_ALPHA);
+          } else if (showOverlayFill && shapeFill) {
+            shapeFill = colorWithAlpha(shapeColor, MASK_FILL_ALPHA);
+          }
+
           if (isOccludedShape) {
             if (occludedDisplayMode === 'highlight') {
-              shapeColor = '#C084FC';
-              shapeFill = '#C084FC28';
+              if (classificationEnabled) {
+                shapeColor = '#C084FC';
+                shapeFill = colorWithAlpha('#C084FC', MASK_FILL_ALPHA);
+              }
               shapeDashed = true;
             } else if (occludedDisplayMode === 'normal') {
-              shapeColor = '#10B981';
-              shapeFill = '#10B98122';
               shapeDashed = false;
             }
           }
@@ -997,9 +1093,9 @@ export function ScientificCanvas({
           ctx.fillStyle = showOverlayFill
             ? shapeFill ?? 'transparent'
             : isSelected
-            ? 'rgba(56, 189, 248, 0.22)'
+            ? 'rgba(56, 189, 248, 0.26)'
             : 'transparent';
-          ctx.lineWidth = (isSelected ? 2.6 : 1.5) / zoom;
+          ctx.lineWidth = (isSelected ? 2.6 : 1.6) / zoom;
           if (shapeDashed && !isSelected) ctx.setLineDash([5 / zoom, 3 / zoom]);
 
           if (s.kind === 'circle' && s.points.length >= 2) {
@@ -1068,9 +1164,11 @@ export function ScientificCanvas({
             ctx.fillText(badgeText, lx + 4 / zoom + pad, ly - 7 / zoom);
           } else if (showOverlayLabels && s.label && zoom >= 0.45) {
             const [lx, ly] = s.points[0];
+            const cleanLabel =
+              !classificationEnabled && s.objectId !== undefined ? `#${s.objectId}` : s.label;
             ctx.font = `600 ${Math.max(9, 10.5 / zoom)}px "JetBrains Mono", monospace`;
             ctx.fillStyle = shapeColor;
-            ctx.fillText(s.label, lx + 4 / zoom, ly - 4 / zoom);
+            ctx.fillText(cleanLabel, lx + 4 / zoom, ly - 4 / zoom);
           }
           ctx.restore();
         }
@@ -1323,10 +1421,12 @@ export function ScientificCanvas({
         ctx.restore();
       }
 
-      // 3. Active Learning GT annotations (both SAM-click filled polygons and freehand brush strokes)
+      // 3. Active Learning GT annotations (SAM-click, closed-loop brush fills, imported seg contours, freehand brush)
       const allStrokes = liveStroke ? [...strokes, liveStroke] : strokes;
       for (const st of allStrokes) {
+        const isEraseHover = toolMode === 'erase_stroke' && hoveredEraseStrokeId === st.id;
         const meta = BRUSH_CLASS_COLORS[st.classId] ?? BRUSH_CLASS_COLORS[1];
+        const drawColor = isEraseHover ? '#F43F5E' : meta.color;
         if (st.polygon && st.polygon.length >= 3) {
           ctx.save();
           ctx.lineJoin = contourStyle === 'exact' ? 'miter' : 'round';
@@ -1343,21 +1443,22 @@ export function ScientificCanvas({
               ctx.closePath();
             }
           }
-          ctx.fillStyle = meta.color;
-          ctx.globalAlpha = 0.28;
+          ctx.fillStyle = drawColor;
+          ctx.globalAlpha = isEraseHover ? 0.45 : st.source === 'imported_seg' ? 0.22 : 0.3;
           ctx.fill('evenodd');
-          ctx.globalAlpha = 0.92;
-          ctx.strokeStyle = meta.color;
-          ctx.lineWidth = 1.6 / zoom;
+          ctx.globalAlpha = 0.95;
+          ctx.strokeStyle = drawColor;
+          ctx.lineWidth = (isEraseHover ? 2.4 : 1.6) / zoom;
+          if (isEraseHover) ctx.setLineDash([4 / zoom, 3 / zoom]);
           ctx.stroke();
           ctx.restore();
           continue;
         }
         if (st.points.length === 0) continue;
         ctx.save();
-        ctx.strokeStyle = meta.color;
-        ctx.fillStyle = meta.color;
-        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = drawColor;
+        ctx.fillStyle = drawColor;
+        ctx.globalAlpha = isEraseHover ? 0.8 : 0.55;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.lineWidth = st.radius * 2;
@@ -1688,6 +1789,39 @@ export function ScientificCanvas({
           ctx.restore();
         }
       });
+      // Live pre-drag hover magnetic lock indicator for scale-bar start endpoint
+      if (toolMode === 'calibrate_line' && !activeDragLine && hoverCalSnap) {
+        const [hx, hy] = hoverCalSnap.point;
+        const r = 4.5 / zoom;
+        const arm = 9 / zoom;
+        ctx.save();
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth = 1.6 / zoom;
+        ctx.beginPath();
+        ctx.moveTo(hx - arm, hy);
+        ctx.lineTo(hx + arm, hy);
+        ctx.moveTo(hx, hy - arm);
+        ctx.lineTo(hx, hy + arm);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        const tip = lang === 'zh' ? '起点已吸附（按住拖动）' : 'Start snapped (drag)';
+        ctx.font = `600 ${Math.max(9.5, 10 / zoom)}px "JetBrains Mono", monospace`;
+        const tw = ctx.measureText(tip).width;
+        const tx = hx + 8 / zoom;
+        const ty = Math.max(4 / zoom, hy - 18 / zoom);
+        ctx.fillStyle = 'rgba(6, 20, 16, 0.9)';
+        ctx.fillRect(tx - 4 / zoom, ty, tw + 8 / zoom, 14 / zoom);
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth = 1 / zoom;
+        ctx.strokeRect(tx - 4 / zoom, ty, tw + 8 / zoom, 14 / zoom);
+        ctx.fillStyle = '#6EE7B7';
+        ctx.fillText(tip, tx, ty + 10.5 / zoom);
+        ctx.restore();
+      }
       if (activeDragLine) {
         const lenPx = Math.hypot(
           activeDragLine.p2[0] - activeDragLine.p1[0],
@@ -1698,6 +1832,9 @@ export function ScientificCanvas({
           const [x1, y1] = snapped ? snapped.p1 : activeDragLine.p1;
           const [x2, y2] = snapped ? snapped.p2 : activeDragLine.p2;
           const dispLen = snapped ? snapped.lengthPx : lenPx;
+          const startLocked = Boolean(snapped ? snapped.startSnapped ?? true : calStartSnappedRef.current);
+          const endLocked = Boolean(snapped ? snapped.endSnapped ?? true : false);
+          const bothLocked = startLocked && endLocked;
           const dx = x2 - x1;
           const dy = y2 - y1;
           const dLen = Math.hypot(dx, dy) || 1;
@@ -1716,8 +1853,8 @@ export function ScientificCanvas({
             ctx.stroke();
             ctx.setLineDash([]);
           }
-          ctx.strokeStyle = snapped ? '#10B981' : '#34D399';
-          ctx.lineWidth = (snapped ? 2.4 : 2.0) / zoom;
+          ctx.strokeStyle = bothLocked ? '#10B981' : '#34D399';
+          ctx.lineWidth = (bothLocked ? 2.4 : 2.0) / zoom;
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
@@ -1726,23 +1863,35 @@ export function ScientificCanvas({
           ctx.moveTo(x2 - pxNorm * cap, y2 - pyNorm * cap);
           ctx.lineTo(x2 + pxNorm * cap, y2 + pyNorm * cap);
           ctx.stroke();
-          if (snapped) {
-            // Endpoint magnetic lock rings
-            const r = 3.5 / zoom;
-            ctx.fillStyle = '#34D399';
-            ctx.strokeStyle = '#022C22';
-            ctx.lineWidth = 1.2 / zoom;
-            for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
-              ctx.beginPath();
-              ctx.arc(ex, ey, r, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            }
+          // Render independent magnetic lock rings on start (p1) and end (p2) endpoints
+          const r = 3.5 / zoom;
+          ctx.fillStyle = '#34D399';
+          ctx.strokeStyle = '#022C22';
+          ctx.lineWidth = 1.2 / zoom;
+          if (startLocked) {
+            ctx.beginPath();
+            ctx.arc(x1, y1, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
           }
-          const label = snapped
+          if (endLocked) {
+            ctx.beginPath();
+            ctx.arc(x2, y2, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          const label = bothLocked
             ? lang === 'zh'
-              ? `已吸附比例尺: ${dispLen.toFixed(1)} px`
-              : `Snapped Bar: ${dispLen.toFixed(1)} px`
+              ? `双端已吸附: ${dispLen.toFixed(1)} px`
+              : `Both Ends Snapped: ${dispLen.toFixed(1)} px`
+            : startLocked
+            ? lang === 'zh'
+              ? `起点已吸附: ${dispLen.toFixed(1)} px`
+              : `Start Snapped: ${dispLen.toFixed(1)} px`
+            : endLocked
+            ? lang === 'zh'
+              ? `终点已吸附: ${dispLen.toFixed(1)} px`
+              : `End Snapped: ${dispLen.toFixed(1)} px`
             : `Scale Bar: ${dispLen.toFixed(1)} px`;
           ctx.font = `600 ${Math.max(10, 11 / zoom)}px "JetBrains Mono", monospace`;
           const tw = ctx.measureText(label).width;
@@ -1750,7 +1899,7 @@ export function ScientificCanvas({
           const my = Math.max(4 / zoom, Math.min(y1, y2) - 20 / zoom);
           ctx.fillStyle = 'rgba(6, 20, 16, 0.92)';
           ctx.fillRect(mx - tw * 0.5 - 6 / zoom, my, tw + 12 / zoom, 16 / zoom);
-          ctx.strokeStyle = snapped ? '#10B981' : '#34D399';
+          ctx.strokeStyle = bothLocked ? '#10B981' : '#34D399';
           ctx.lineWidth = 1.1 / zoom;
           ctx.strokeRect(mx - tw * 0.5 - 6 / zoom, my, tw + 12 / zoom, 16 / zoom);
           ctx.fillStyle = '#6EE7B7';
@@ -1880,37 +2029,25 @@ export function ScientificCanvas({
         }
       }
 
+      // 4.9 Multi-ROI deep-learning training frames
+      if (trainingRois.length > 0 && !isRawSource && !isCropPreview) {
+        drawTrainingRoiOverlays(ctx, trainingRois, activeTrainingRoiId, zoom);
+      }
+
       // 5. Calibrated physical scale bar — strictly anchored to bottom-right corner of the image
       ctx.save();
       // Reset explicitly to exact image-space transform so scale bar can never drift off image bottom-right
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.translate(originX, originY);
       ctx.scale(zoom, zoom);
-
-      const prelimScale = computeScaleBarLayout(
+      drawAnchoredScaleBar(
+        ctx,
         viewWidth,
         viewHeight,
         specimen.calibration.pixelSize,
         specimen.calibration.spaceUnit,
-        { zoom }
+        zoom
       );
-      ctx.font = `600 ${prelimScale.fontSize}px "JetBrains Mono", monospace`;
-      const measuredTextW = ctx.measureText(prelimScale.label).width;
-      const sb = computeScaleBarLayout(
-        viewWidth,
-        viewHeight,
-        specimen.calibration.pixelSize,
-        specimen.calibration.spaceUnit,
-        { zoom, measuredLabelWidth: measuredTextW }
-      );
-
-      ctx.fillStyle = 'rgba(7, 10, 18, 0.78)';
-      ctx.fillRect(sb.boxX, sb.boxY, sb.boxW, sb.boxH);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(sb.barX, sb.barY, sb.barPx, sb.barThickness);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(sb.label, sb.labelX, sb.labelY);
       ctx.restore();
 
       ctx.restore();
@@ -1956,6 +2093,7 @@ export function ScientificCanvas({
     rawCompareCanvas,
     strokes,
     liveStroke,
+    hoveredEraseStrokeId,
     hoverSegPreview,
     samSensitivity,
     sensWheelFlash,
@@ -1967,8 +2105,11 @@ export function ScientificCanvas({
     measurements,
     activeDragLine,
     liveCalSnap,
+    hoverCalSnap,
     manualCalLine,
     roi,
+    trainingRois,
+    activeTrainingRoiId,
     activeDragRoi,
     showLowConfHighlight,
     visibleLowConfSegments,
@@ -1983,6 +2124,9 @@ export function ScientificCanvas({
     viewHeight,
     lang,
     darkMode,
+    classificationEnabled,
+    neighborColorMap,
+    objectById,
   ]);
 
   // Register PNG snapshot callback for HTML Report export
@@ -2111,7 +2255,7 @@ export function ScientificCanvas({
       return;
     }
 
-    if (toolMode === 'roi') {
+    if (toolMode === 'roi' || toolMode === 'train_roi') {
       const cx = Math.max(0, Math.min(specimen.width, ix));
       const cy = Math.max(0, Math.min(maxY, iy));
       setActiveDragRoi({ p1: [cx, cy], p2: [cx, cy] });
@@ -2188,6 +2332,26 @@ export function ScientificCanvas({
       return;
     }
 
+    if (toolMode === 'erase_stroke') {
+      if (e.button !== 0 || !inBounds) return;
+      const hitTol = Math.max(8, 12 / zoom);
+      for (let i = strokes.length - 1; i >= 0; i--) {
+        const st = strokes[i];
+        if (st.polygon && st.polygon.length >= 3 && pointInPolygon(ix, iy, st.polygon, st.holes)) {
+          onDeleteStroke(st.id);
+          setHoveredEraseStrokeId(null);
+          return;
+        }
+        const tol = Math.max(hitTol, st.radius + 4 / zoom);
+        if (st.points.some(([sx, sy]) => Math.hypot(ix - sx, iy - sy) <= tol)) {
+          onDeleteStroke(st.id);
+          setHoveredEraseStrokeId(null);
+          return;
+        }
+      }
+      return;
+    }
+
     if (toolMode === 'brush') {
       if (!inBounds) return;
       const st: AnnotationStroke = {
@@ -2195,6 +2359,7 @@ export function ScientificCanvas({
         classId: brushClassId,
         radius: brushRadius,
         points: [[ix, iy]],
+        source: 'brush',
       };
       activeStrokeRef.current = st;
       setLiveStroke(st);
@@ -2206,7 +2371,13 @@ export function ScientificCanvas({
       // Allow tracing directly over the info bar / scale bar across the entire uncropped frame
       const cx = Math.max(0, Math.min(viewWidth, ix));
       const cy = Math.max(0, Math.min(viewHeight, iy));
-      setActiveDragLine({ p1: [cx, cy], p2: [cx, cy] });
+      const startSnap = !e.altKey
+        ? snapSinglePointToScaleBarEdge(calibrationGray, viewWidth, viewHeight, [cx, cy])
+        : { snapped: false, point: [cx, cy] as [number, number] };
+      const p1: [number, number] = startSnap.snapped ? startSnap.point : [cx, cy];
+      calStartSnappedRef.current = startSnap.snapped;
+      setHoverCalSnap(null);
+      setActiveDragLine({ p1, p2: p1 });
       setLiveCalSnap(null);
       setIsDragging(true);
       return;
@@ -2270,6 +2441,20 @@ export function ScientificCanvas({
         return;
       }
 
+      // Live pre-drag magnetic start-endpoint detection in calibrate_line mode
+      if (!isDragging && toolMode === 'calibrate_line') {
+        const cx = Math.max(0, Math.min(viewWidth, ix));
+        const cy = Math.max(0, Math.min(viewHeight, iy));
+        if (e.altKey) {
+          if (hoverCalSnap) setHoverCalSnap(null);
+        } else {
+          const edge = snapSinglePointToScaleBarEdge(calibrationGray, viewWidth, viewHeight, [cx, cy]);
+          setHoverCalSnap(edge.snapped ? { point: edge.point } : null);
+        }
+      } else if (hoverCalSnap) {
+        setHoverCalSnap(null);
+      }
+
       // Live SAM hover boundary preview for Smart Click GT & Smart Click Measure (throttled ~45ms)
       if (!isDragging && (toolMode === 'smart_gt' || toolMode === 'measure_object')) {
         const maxYBound =
@@ -2288,6 +2473,27 @@ export function ScientificCanvas({
             recomputeHoverSegAt(ix, iy, samSensitivityRef.current);
           }
         }
+      }
+
+      // Hover hit-test annotation strokes in erase_stroke mode
+      if (!isDragging && toolMode === 'erase_stroke' && strokes.length > 0) {
+        const hitTol = Math.max(8, 12 / zoom);
+        let hitStrokeId: string | null = null;
+        for (let i = strokes.length - 1; i >= 0; i--) {
+          const st = strokes[i];
+          if (st.polygon && st.polygon.length >= 3 && pointInPolygon(ix, iy, st.polygon, st.holes)) {
+            hitStrokeId = st.id;
+            break;
+          }
+          const tol = Math.max(hitTol, st.radius + 4 / zoom);
+          if (st.points.some(([sx, sy]) => Math.hypot(ix - sx, iy - sy) <= tol)) {
+            hitStrokeId = st.id;
+            break;
+          }
+        }
+        if (hitStrokeId !== hoveredEraseStrokeId) setHoveredEraseStrokeId(hitStrokeId);
+      } else if (hoveredEraseStrokeId !== null) {
+        setHoveredEraseStrokeId(null);
       }
 
       // Hover hit-test subtle red low-confidence boxes in pan mode
@@ -2316,7 +2522,7 @@ export function ScientificCanvas({
       }
 
       if (isDragging) {
-        if (toolMode === 'roi' && activeDragRoi) {
+        if ((toolMode === 'roi' || toolMode === 'train_roi') && activeDragRoi) {
           const maxY = specimen.calibration.cropRows && specimen.calibration.cropRows < specimen.height
             ? specimen.calibration.cropRows
             : specimen.height;
@@ -2348,7 +2554,7 @@ export function ScientificCanvas({
             p2: [cx, cy],
           };
           setActiveDragLine(nextLine);
-          if (!e.altKey && Math.hypot(cx - nextLine.p1[0], cy - nextLine.p1[1]) >= 10) {
+          if (!e.altKey && Math.hypot(cx - nextLine.p1[0], cy - nextLine.p1[1]) >= 8) {
             const snap = snapManualLineToScaleBar(
               calibrationGray,
               viewWidth,
@@ -2356,7 +2562,17 @@ export function ScientificCanvas({
               nextLine.p1,
               nextLine.p2
             );
-            setLiveCalSnap(snap.snapped ? { p1: snap.p1, p2: snap.p2, lengthPx: snap.lengthPx } : null);
+            setLiveCalSnap(
+              snap.snapped
+                ? {
+                    p1: snap.p1,
+                    p2: snap.p2,
+                    lengthPx: snap.lengthPx,
+                    startSnapped: snap.startSnapped ?? calStartSnappedRef.current,
+                    endSnapped: snap.endSnapped,
+                  }
+                : null
+            );
           } else {
             setLiveCalSnap(null);
           }
@@ -2387,7 +2603,7 @@ export function ScientificCanvas({
       return;
     }
 
-    if (toolMode === 'roi' && activeDragRoi) {
+    if ((toolMode === 'roi' || toolMode === 'train_roi') && activeDragRoi) {
       const maxY = specimen.calibration.cropRows && specimen.calibration.cropRows < specimen.height
         ? specimen.calibration.cropRows
         : specimen.height;
@@ -2398,8 +2614,12 @@ export function ScientificCanvas({
       const w = x1 - x0;
       const h = y1 - y0;
       if (w >= 16 && h >= 16) {
-        onChangeRoi({ x: x0, y: y0, width: w, height: h });
-        onChangeToolMode('pan');
+        if (toolMode === 'train_roi') {
+          onAddTrainingRoi?.({ x: x0, y: y0, width: w, height: h });
+        } else {
+          onChangeRoi({ x: x0, y: y0, width: w, height: h });
+          onChangeToolMode('pan');
+        }
       }
       setActiveDragRoi(null);
       setIsDragging(false);
@@ -2407,7 +2627,8 @@ export function ScientificCanvas({
     }
 
     if (toolMode === 'brush' && activeStrokeRef.current) {
-      onAddStroke(activeStrokeRef.current);
+      const finalized = tryConvertStrokeToClosedPolygon(activeStrokeRef.current, brushAutoFill);
+      onAddStroke(finalized);
       activeStrokeRef.current = null;
       setLiveStroke(null);
       setIsDragging(false);
@@ -2425,10 +2646,12 @@ export function ScientificCanvas({
           p1: snap.p1,
           p2: snap.p2,
           lengthPx: snap.lengthPx,
-          snapped: snap.snapped,
+          snapped: snap.snapped || calStartSnappedRef.current,
         });
         onChangeToolMode('pan');
       }
+      calStartSnappedRef.current = false;
+      setHoverCalSnap(null);
       setActiveDragLine(null);
       setLiveCalSnap(null);
       setIsDragging(false);
@@ -2552,18 +2775,25 @@ export function ScientificCanvas({
     setIsDragging(false);
   };
 
-  const tools: Array<{ id: ToolMode; icon: typeof MousePointer2; labelKey: string }> = [
-    { id: 'pan', icon: MousePointer2, labelKey: 'tool_pan' },
-    { id: 'calibrate_line', icon: MoveHorizontal, labelKey: 'tool_calibrate_line' },
-    { id: 'roi', icon: Crop, labelKey: 'tool_roi' },
-    { id: 'measure_line', icon: Ruler, labelKey: 'tool_line' },
-    { id: 'measure_profile', icon: Activity, labelKey: 'tool_profile' },
-    { id: 'measure_object', icon: ScanSearch, labelKey: 'tool_measure_object' },
-    { id: 'boundary_refine', icon: Sparkles, labelKey: 'tool_boundary_refine' },
-    { id: 'smart_gt', icon: Wand2, labelKey: 'tool_smart_gt' },
-    { id: 'brush', icon: Brush, labelKey: 'tool_brush' },
-    { id: 'prompt_pos', icon: PlusCircle, labelKey: 'tool_prompt_pos' },
-    { id: 'prompt_neg', icon: MinusCircle, labelKey: 'tool_prompt_neg' },
+  const toolGroups: Array<Array<{ id: ToolMode; icon: typeof MousePointer2; labelKey: string }>> = [
+    [{ id: 'pan', icon: MousePointer2, labelKey: 'tool_pan' }],
+    [
+      { id: 'calibrate_line', icon: MoveHorizontal, labelKey: 'tool_calibrate_line' },
+      { id: 'roi', icon: Crop, labelKey: 'tool_roi' },
+    ],
+    [
+      { id: 'measure_line', icon: Ruler, labelKey: 'tool_line' },
+      { id: 'measure_profile', icon: Activity, labelKey: 'tool_profile' },
+      { id: 'measure_object', icon: ScanSearch, labelKey: 'tool_measure_object' },
+    ],
+    [
+      { id: 'smart_gt', icon: Wand2, labelKey: 'tool_smart_gt' },
+      { id: 'prompt_pos', icon: PlusCircle, labelKey: 'tool_prompt_pos' },
+      { id: 'prompt_neg', icon: MinusCircle, labelKey: 'tool_prompt_neg' },
+      { id: 'brush', icon: Brush, labelKey: 'tool_brush' },
+      { id: 'erase_stroke', icon: Eraser, labelKey: 'tool_erase_stroke' },
+      { id: 'boundary_refine', icon: Sparkles, labelKey: 'tool_boundary_refine' },
+    ],
   ];
 
   // Right-click on canvas to quickly delete the nearest manual measurement, prompt, or GT annotation
@@ -2645,97 +2875,780 @@ export function ScientificCanvas({
         : 'cursor-grab'
       : 'cursor-crosshair';
 
-  const isUnrecognized = activeRecipe.id === UNRECOGNIZED_MANUAL_RECIPE_ID;
   const importRep = specimen.importReport;
-  const isUnrecognizedFallbackSeg =
-    Boolean(importRep && !importRep.recognized) &&
-    activeRecipe.id === DEFAULT_INTENSITY_RECIPE_ID;
+  const lutModified = Math.abs(contrast - 1) > 0.01 || Math.abs(brightness) > 0.5;
 
   return (
     <div className="relative flex-1 min-h-0 bg-[#EEF2F6] dark:bg-[#070A12] flex flex-col overflow-hidden select-none">
+      {/* Docked Napari-style Display & Active-Tool Toolbar (never floats over image pixels) */}
+      {!(effectiveCompareStagesOn && result && result.stepPreviews.length > 0) && (
+        <div className="h-9 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0E17] px-2.5 flex items-center justify-between gap-2 z-20 relative">
+          {/* Left: Contextual Active-Tool Micro-Controls (strictly non-duplicative) */}
+          <div className="flex items-center gap-2 min-w-0 overflow-x-auto text-[11px]">
+            {toolMode === 'smart_gt' || toolMode === 'measure_object' ? (
+              <>
+                <span className="font-semibold text-blue-700 dark:text-cyan-300 flex items-center gap-1 whitespace-nowrap shrink-0">
+                  {toolMode === 'smart_gt' ? (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <ScanSearch className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {toolMode === 'smart_gt'
+                      ? lang === 'zh'
+                        ? 'SAM 点选'
+                        : 'SAM Click'
+                      : lang === 'zh'
+                      ? '单颗粒测算'
+                      : 'Click Measure'}
+                  </span>
+                </span>
+                <label
+                  className={`flex items-center gap-1.5 font-mono border-l border-slate-200 dark:border-slate-800 pl-2 shrink-0 ${
+                    sensWheelFlash
+                      ? 'text-amber-600 dark:text-amber-300 font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                  title={
+                    lang === 'zh'
+                      ? '滚轮微调边界松紧，Ctrl+滚轮缩放画布'
+                      : 'Scroll wheel adjusts boundary sensitivity; Ctrl+Wheel zooms'
+                  }
+                >
+                  <span className="tabular-nums">
+                    {lang === 'zh' ? '敏感度' : 'Sens'} {samSensitivity.toFixed(2)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={2.4}
+                    step={0.05}
+                    value={samSensitivity}
+                    onChange={(e) => updateSamSensitivity(Number(e.target.value), null, false)}
+                    className="w-16 accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                  {Math.abs(samSensitivity - 1.0) > 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => updateSamSensitivity(1.0, null, true)}
+                      className="px-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] hover:border-blue-500 dark:hover:border-cyan-400 cursor-pointer"
+                    >
+                      1.0
+                    </button>
+                  )}
+                </label>
+                {toolMode === 'smart_gt' && strokes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteStroke(strokes[strokes.length - 1].id)}
+                    className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
+                  </button>
+                )}
+                {toolMode === 'measure_object' && measurements.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMeasurement(measurements[measurements.length - 1].id)}
+                    className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
+                  </button>
+                )}
+              </>
+            ) : toolMode === 'prompt_pos' || toolMode === 'prompt_neg' ? (
+              <>
+                <span className="text-emerald-700 dark:text-emerald-400 font-mono font-semibold whitespace-nowrap shrink-0">
+                  SAM · {prompts.length} {lang === 'zh' ? '提示点' : 'pts'}
+                </span>
+                <label className="flex items-center gap-1.5 font-mono text-slate-600 dark:text-slate-400 border-l border-slate-200 dark:border-slate-800 pl-2 shrink-0">
+                  <span>{samSensitivity.toFixed(1)}</span>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.6}
+                    step={0.1}
+                    value={samSensitivity}
+                    onChange={(e) => setSamSensitivity(Number(e.target.value))}
+                    className="w-14 accent-emerald-600 dark:accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+                {promptContours.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      for (const seg of promptContours) {
+                        onAddStroke({
+                          id: `sam_gt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                          classId: brushClassId,
+                          radius: 4,
+                          points: [[seg.cx, seg.cy]],
+                          polygon: seg.points,
+                          holes: seg.holes.length > 0 ? seg.holes : undefined,
+                          areaPx: seg.areaPx,
+                          source: 'sam_click',
+                        });
+                      }
+                      onClearPrompts();
+                    }}
+                    className="h-6 px-2 rounded border border-blue-500/60 dark:border-cyan-500/60 bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-200 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {lang === 'zh' ? '转为分割标注' : 'Save Mask'}
+                  </button>
+                )}
+                {prompts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onDeletePrompt(prompts[prompts.length - 1].id)}
+                    className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
+                  </button>
+                )}
+              </>
+            ) : toolMode === 'brush' ? (
+              <>
+                <span className="font-semibold text-blue-700 dark:text-cyan-300 flex items-center gap-1 whitespace-nowrap shrink-0">
+                  <Brush className="w-3.5 h-3.5" />
+                  <span>{lang === 'zh' ? '手工画笔' : 'Brush'}</span>
+                </span>
+                <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                  R={brushRadius}px · {lang === 'zh' ? (BRUSH_CLASS_COLORS[brushClassId]?.zh ?? '') : (BRUSH_CLASS_COLORS[brushClassId]?.en ?? '')}
+                </span>
+                <label className="flex items-center gap-1 border-l border-slate-200 dark:border-slate-800 pl-2 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={brushAutoFill}
+                    onChange={(e) => setBrushAutoFill(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-600 accent-blue-600 dark:accent-cyan-400 w-3 h-3 cursor-pointer"
+                  />
+                  <span>{lang === 'zh' ? '闭合自动填充' : 'Auto-Fill Loop'}</span>
+                </label>
+                {strokes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteStroke(strokes[strokes.length - 1].id)}
+                    className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>{lang === 'zh' ? '撤销上一笔' : 'Undo'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    activeStrokeRef.current = null;
+                    setLiveStroke(null);
+                    setIsDragging(false);
+                    onChangeToolMode('pan');
+                  }}
+                  title={lang === 'zh' ? '按 Esc 退出手工勾画' : 'Press Esc to exit drawing'}
+                  className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-300 font-mono text-[10.5px] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {lang === 'zh' ? '退出 (Esc)' : 'Exit (Esc)'}
+                </button>
+              </>
+            ) : toolMode === 'erase_stroke' ? (
+              <>
+                <span className="font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1 whitespace-nowrap shrink-0">
+                  <Eraser className="w-3.5 h-3.5" />
+                  <span>{lang === 'zh' ? '删除边界' : 'Erase Contour'}</span>
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 truncate">
+                  {lang === 'zh'
+                    ? '单击画布上的误检轮廓或标注即可删除'
+                    : 'Click any imported contour or annotation on canvas to delete it'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeToolMode('pan')}
+                  className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-400 font-mono text-[10.5px] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {lang === 'zh' ? '退出 (Esc)' : 'Exit (Esc)'}
+                </button>
+              </>
+            ) : toolMode === 'boundary_refine' ? (
+              <>
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1 whitespace-nowrap shrink-0">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{lang === 'zh' ? '边界精修' : 'Refine'}</span>
+                </span>
+                <label className="flex items-center gap-1 font-mono text-slate-600 dark:text-slate-400 border-l border-slate-200 dark:border-slate-800 pl-2 shrink-0">
+                  <span>{samSensitivity.toFixed(1)}</span>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.6}
+                    step={0.1}
+                    value={samSensitivity}
+                    onChange={(e) => setSamSensitivity(Number(e.target.value))}
+                    className="w-14 accent-emerald-600 dark:accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+                {activeRefineProposal ? (
+                  <div className="flex items-center gap-1.5 border-l border-slate-200 dark:border-slate-800 pl-2 shrink-0">
+                    <span className="font-mono text-slate-800 dark:text-slate-200 tabular-nums">
+                      #{activeRefineProposal.objectId} ({activeRefineProposal.areaDeltaPct >= 0 ? '+' : ''}
+                      {activeRefineProposal.areaDeltaPct.toFixed(1)}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmBoundaryRefine(activeRefineProposal)}
+                      className="h-6 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{lang === 'zh' ? '确认' : 'Apply'}</span>
+                    </button>
+                    {lockedRefineProposal && (
+                      <button
+                        type="button"
+                        onClick={() => setLockedRefineProposal(null)}
+                        className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-slate-500 dark:text-slate-400 truncate">
+                    {lang === 'zh' ? '悬停目标预览，单击锁定' : 'Hover object, click to lock'}
+                  </span>
+                )}
+              </>
+            ) : toolMode === 'calibrate_line' ? (
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-medium truncate">
+                <MoveHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {lang === 'zh'
+                    ? '沿比例尺拖拽描线，松开后在右侧输入物理长度'
+                    : 'Drag along scale bar, then enter physical length on right'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeToolMode('pan')}
+                  className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ) : toolMode === 'train_roi' ? (
+              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-medium truncate">
+                <Crop className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {lang === 'zh'
+                    ? `拖拽框选训练 ROI（已框选 ${trainingRois.length} 个）`
+                    : `Drag to draw training ROI (${trainingRois.length} drawn)`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeToolMode('pan')}
+                  className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ) : toolMode === 'roi' || roi ? (
+              <div className="flex items-center gap-1.5 font-mono text-blue-700 dark:text-cyan-300 shrink-0">
+                <Crop className="w-3.5 h-3.5 shrink-0" />
+                {roi ? (
+                  <>
+                    <span className="font-semibold tabular-nums">
+                      ROI {roi.width}×{roi.height} px
+                    </span>
+                    {segmentedResultsRoi && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeRoi(segmentedResultsRoi);
+                          if (toolMode === 'roi') onChangeToolMode('pan');
+                        }}
+                        className="h-6 px-1.5 rounded border border-blue-500/50 dark:border-cyan-500/50 bg-blue-50 dark:bg-cyan-500/15 font-sans text-[10.5px] font-medium cursor-pointer"
+                      >
+                        {lang === 'zh' ? '聚焦结果' : 'Focus'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeRoi(null);
+                        if (toolMode === 'roi') onChangeToolMode('pan');
+                      }}
+                      className="h-6 px-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-rose-500 font-sans text-[10.5px] cursor-pointer"
+                    >
+                      {lang === 'zh' ? '清除' : 'Clear'}
+                    </button>
+                  </>
+                ) : (
+                  <span className="font-sans">
+                    {lang === 'zh' ? '在图像上拖拽框选分析 ROI' : 'Drag on canvas to set analysis ROI'}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-slate-600 dark:text-slate-400 font-mono truncate">
+                <span className="text-slate-800 dark:text-slate-200 font-medium truncate">
+                  {isRawSource
+                    ? lang === 'zh'
+                      ? '0. 原始图像'
+                      : '0. Original'
+                    : activePreview
+                    ? `${result ? result.stepPreviews.findIndex((p) => p.stepId === activePreview.stepId) + 1 : 1}. ${
+                        lang === 'zh' ? activePreview.labelZh : activePreview.labelEn
+                      }`
+                    : result
+                    ? lang === 'zh'
+                      ? '实时叠加视图'
+                      : 'Live Overlay'
+                    : lang === 'zh'
+                    ? '原图预览（未执行分割）'
+                    : 'Raw Preview'}
+                </span>
+                {!result && onRunActiveWorkflow && (
+                  <button
+                    type="button"
+                    onClick={onRunActiveWorkflow}
+                    className="h-6 px-2 rounded bg-blue-600 hover:bg-blue-700 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-slate-950 font-sans font-semibold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{lang === 'zh' ? '执行分析' : 'Run Analysis'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
-      {/* Unrecognized Image Guidance Strip (only shown after user actually ran analysis) */}
-      {result && (isUnrecognized || isUnrecognizedFallbackSeg) && (
-        <div className="shrink-0 border-b border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-amber-900 dark:text-amber-200 z-20">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">
-              {isUnrecognizedFallbackSeg
-                ? lang === 'zh'
-                  ? '当前运行「通用灰度阈值分割」；可在右侧微调阈值，或使用手工标注/测量工具。'
-                  : 'Running default Intensity-Based Segmentation. Tune threshold in Parameters or annotate/measure manually.'
-                : lang === 'zh'
-                ? '当前为纯手工标注/测量模式，请使用下方快捷工具或从上方下拉菜单选择工作流。'
-                : 'Manual annotation/measurement mode active. Use the quick tools or choose a workflow above.'}
-            </span>
-          </div>
+          {/* Right: Napari-style Unified Layer & Display Controls + Wheel Mode + Zoom */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onChangeToolMode('measure_line')}
-              className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                toolMode === 'measure_line'
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold'
-                  : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-950/60 text-amber-900 dark:text-amber-100 hover:bg-amber-100/80 dark:hover:bg-slate-900'
+            {specimen.fluoRgba && (
+              <button
+                type="button"
+                onClick={() => setShowFluo((v) => !v)}
+                className={`h-6.5 px-2 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                  showFluo
+                    ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-500 dark:hover:border-cyan-400'
+                }`}
+              >
+                {t('canvas_fluo_channel', lang)}
+              </button>
+            )}
+
+            {totalManualItems > 0 && (
+              <button
+                ref={marksBtnRef}
+                type="button"
+                onClick={() => {
+                  setShowMarksPanel((v) => !v);
+                  setShowOverlayPanel(false);
+                }}
+                className={`h-6.5 px-2 rounded border text-[11px] font-mono font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                  showMarksPanel
+                    ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400'
+                }`}
+              >
+                <Layers className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                <span>{totalManualItems}</span>
+              </button>
+            )}
+
+            {/* Unified Napari Layer & LUT Display Control (Zero Duplicate Sliders!) */}
+            <div
+              className={`h-6.5 rounded border flex items-center overflow-hidden text-[11px] ${
+                showOverlayPanel || lutModified
+                  ? 'border-blue-600 dark:border-cyan-500/70 bg-blue-50 dark:bg-cyan-500/15 text-blue-800 dark:text-cyan-200'
+                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200'
               }`}
             >
-              <Ruler className="w-3 h-3" />
-              <span>{lang === 'zh' ? '手动测距' : 'Ruler'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeToolMode('measure_profile')}
-              className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                toolMode === 'measure_profile'
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold'
-                  : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-950/60 text-amber-900 dark:text-amber-100 hover:bg-amber-100/80 dark:hover:bg-slate-900'
-              }`}
-            >
-              <Activity className="w-3 h-3" />
-              <span>{lang === 'zh' ? '线剖面' : 'Profile'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeToolMode('measure_object')}
-              className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                toolMode === 'measure_object'
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold'
-                  : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-950/60 text-amber-900 dark:text-amber-100 hover:bg-amber-100/80 dark:hover:bg-slate-900'
-              }`}
-            >
-              <ScanSearch className="w-3 h-3" />
-              <span>{lang === 'zh' ? '点选测物体' : 'Click Measure'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeToolMode('smart_gt')}
-              className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                toolMode === 'smart_gt'
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold'
-                  : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-950/60 text-amber-900 dark:text-amber-100 hover:bg-amber-100/80 dark:hover:bg-slate-900'
-              }`}
-            >
-              <Wand2 className="w-3 h-3" />
-              <span>{lang === 'zh' ? '点选标注 GT' : 'Click GT'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeToolMode('brush')}
-              className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                toolMode === 'brush'
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 font-semibold'
-                  : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-950/60 text-amber-900 dark:text-amber-100 hover:bg-amber-100/80 dark:hover:bg-slate-900'
-              }`}
-            >
-              <Brush className="w-3 h-3" />
-              <span>{lang === 'zh' ? '画笔标注' : 'Brush'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowOverlay((v) => !v)}
+                title={lang === 'zh' ? '显示 / 隐藏分割图层 (H)' : 'Toggle overlay visibility (H)'}
+                className="h-full px-2 hover:bg-blue-100/70 dark:hover:bg-slate-800 font-medium flex items-center gap-1 cursor-pointer"
+              >
+                {showOverlay ? (
+                  <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                )}
+                <span>{lang === 'zh' ? '图层显示' : 'Display'}</span>
+              </button>
+              <span className="w-px h-3.5 bg-slate-300 dark:bg-slate-700" />
+              <button
+                ref={overlayBtnRef}
+                type="button"
+                onClick={() => {
+                  setShowOverlayPanel((v) => !v);
+                  setShowMarksPanel(false);
+                }}
+                title={
+                  lang === 'zh'
+                    ? '统一图层与显示设置（轮廓、填充、文字、遮挡、透明度、对比度/亮度 LUT）'
+                    : 'Unified layer & contrast controls (contours, fill, labels, occluded, opacity, LUT)'
+                }
+                className="h-full px-1.5 hover:bg-blue-100/70 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3 h-3 mr-0.5 text-slate-500 dark:text-slate-400" />
+                <ChevronDown className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+              </button>
+            </div>
+
+            {/* Wheel Mode Toggle (cleanly docked — zero collision!) */}
+            {onToggleWheelThresholdMode && (
+              <button
+                type="button"
+                onClick={onToggleWheelThresholdMode}
+                title={
+                  lang === 'zh'
+                    ? '切换滚轮模式：画布缩放 / 调阈值 (T)'
+                    : 'Toggle wheel mode: Zoom / Threshold (T)'
+                }
+                className={`h-6.5 px-2 rounded border text-[11px] font-mono whitespace-nowrap transition-colors cursor-pointer ${
+                  wheelThresholdMode
+                    ? 'border-blue-600 dark:border-cyan-400 bg-blue-50 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-200 font-semibold'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-blue-500 dark:hover:border-cyan-400'
+                }`}
+              >
+                {wheelThresholdMode
+                  ? lang === 'zh'
+                    ? '滚轮:阈值'
+                    : 'Wheel:Thr'
+                  : lang === 'zh'
+                  ? '滚轮:缩放'
+                  : 'Wheel:Zoom'}
+              </button>
+            )}
+
+            {/* Compact Zoom Controls */}
+            <div className="h-6.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center overflow-hidden text-[11px] font-mono text-slate-800 dark:text-slate-200">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Number(Math.max(0.25, z / 1.2).toFixed(3)))}
+                title={lang === 'zh' ? '缩小' : 'Zoom out'}
+                className="h-full px-1.5 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ZoomOut className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={fitToView}
+                title={t('canvas_fit', lang)}
+                className="h-full px-1.5 border-x border-slate-200 dark:border-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-1 tabular-nums cursor-pointer"
+              >
+                <Maximize2 className="w-2.5 h-2.5 opacity-70" />
+                <span>{Math.round(zoom * 100)}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Number(Math.min(8, z * 1.2).toFixed(3)))}
+                title={lang === 'zh' ? '放大' : 'Zoom in'}
+                className="h-full px-1.5 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ZoomIn className="w-3 h-3" />
+              </button>
+            </div>
           </div>
+
+          {/* Manual Measurements & Marks Popover */}
+          {showMarksPanel && totalManualItems > 0 && (
+            <div
+              ref={marksPopoverRef}
+              className="absolute right-2.5 top-10 z-30 w-68 max-h-80 overflow-y-auto p-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white/98 dark:bg-[#0B0E17]/98 shadow-xl text-[11px] text-slate-800 dark:text-slate-200 space-y-2.5"
+            >
+              <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {lang === 'zh' ? '画布标记管理' : 'Canvas Marks'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearMeasurements();
+                    onClearPrompts();
+                    onClearStrokes();
+                    setShowMarksPanel(false);
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{lang === 'zh' ? '全部清空' : 'Clear All'}</span>
+                </button>
+              </div>
+              {measurements.length > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-amber-700 dark:text-amber-400 font-semibold">
+                    <span>{lang === 'zh' ? `手动测量 (${measurements.length})` : `Measurements (${measurements.length})`}</span>
+                    <button type="button" onClick={onClearMeasurements} className="text-slate-500 hover:text-rose-500 cursor-pointer">
+                      {lang === 'zh' ? '清空' : 'Clear'}
+                    </button>
+                  </div>
+                  {measurements.map((m, idx) => (
+                    <div key={m.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800/70 font-mono">
+                      <span className="truncate text-slate-700 dark:text-slate-300 tabular-nums">
+                        {m.kind === 'object' && m.objectMetrics
+                          ? `#${idx + 1} ${m.objectMetrics.lengthPhys.toFixed(1)}×${m.objectMetrics.widthPhys.toFixed(1)} ${m.unit}`
+                          : `#${idx + 1} ${m.lengthPhys.toFixed(1)} ${m.unit}`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteMeasurement(m.id)}
+                        className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {prompts.length > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-emerald-700 dark:text-emerald-400 font-semibold">
+                    <span>{lang === 'zh' ? `SAM 提示点 (${prompts.length})` : `SAM Prompts (${prompts.length})`}</span>
+                    <button type="button" onClick={onClearPrompts} className="text-slate-500 hover:text-rose-500 cursor-pointer">
+                      {lang === 'zh' ? '清空' : 'Clear'}
+                    </button>
+                  </div>
+                  {prompts.map((p, idx) => (
+                    <div key={p.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800/70 font-mono">
+                      <span className="truncate text-slate-700 dark:text-slate-300">
+                        #{idx + 1} {p.positive ? '(+)' : '(-)'} ({p.x.toFixed(0)}, {p.y.toFixed(0)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePrompt(p.id)}
+                        className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {strokes.length > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-blue-700 dark:text-cyan-400 font-semibold">
+                    <span>{lang === 'zh' ? `分割标注 (${strokes.length})` : `Masks (${strokes.length})`}</span>
+                    <button type="button" onClick={onClearStrokes} className="text-slate-500 hover:text-rose-500 cursor-pointer">
+                      {lang === 'zh' ? '清空' : 'Clear'}
+                    </button>
+                  </div>
+                  {strokes.map((st, idx) => {
+                    const meta = BRUSH_CLASS_COLORS[st.classId] ?? BRUSH_CLASS_COLORS[1];
+                    return (
+                      <div key={st.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800/70 font-mono">
+                        <span className="flex items-center gap-1.5 truncate text-slate-700 dark:text-slate-300">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
+                          <span>#{idx + 1} {lang === 'zh' ? meta.zh : meta.en}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteStroke(st.id)}
+                          className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Unified Napari Layer & LUT Display Popover */}
+          {showOverlayPanel && (
+            <div
+              ref={overlayPopoverRef}
+              className="absolute right-2.5 top-10 z-30 w-68 p-3 rounded-md border border-slate-300 dark:border-slate-700 bg-white/98 dark:bg-[#0B0E17]/98 text-[11px] text-slate-800 dark:text-slate-200 space-y-2.5 shadow-xl"
+            >
+              <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                <span className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
+                  <span>{lang === 'zh' ? '图层与图像显示' : 'Layers & Display'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContrast(1);
+                    setBrightness(0);
+                    setOverlayOpacity(0.9);
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500 dark:hover:border-cyan-400 flex items-center gap-1 text-[10.5px] cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{lang === 'zh' ? '重置' : 'Reset'}</span>
+                </button>
+              </div>
+
+              {/* Layer Visibility & Rendering Switches */}
+              <div className="space-y-1.5">
+                <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                  <span>{lang === 'zh' ? '分割边框' : 'Contours'}</span>
+                  <input
+                    type="checkbox"
+                    checked={showOverlay}
+                    onChange={(e) => setShowOverlay(e.target.checked)}
+                    className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                  <span className="flex items-center gap-1">
+                    <Type className="w-3 h-3 text-slate-400" />
+                    <span>{lang === 'zh' ? '目标编号文字' : 'Object Labels'}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={showOverlayLabels}
+                    onChange={(e) => setShowOverlayLabels(e.target.checked)}
+                    className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                  <span>{lang === 'zh' ? '半透明掩膜填充' : 'Mask Fill'}</span>
+                  <input
+                    type="checkbox"
+                    checked={showOverlayFill}
+                    onChange={(e) => setShowOverlayFill(e.target.checked)}
+                    className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                {visibleLowConfSegments.length > 0 && !isRawSource && !isCropPreview && (
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span>
+                      {lang === 'zh'
+                        ? `低置信框标 (${visibleLowConfSegments.length})`
+                        : `Low-Conf Boxes (${visibleLowConfSegments.length})`}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={showLowConfHighlight}
+                      onChange={onToggleLowConfHighlight}
+                      className="accent-rose-500 cursor-pointer"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Contour Style */}
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {lang === 'zh' ? '轮廓模式' : 'Contour Style'}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['exact', 'smooth'] as const).map((style) => (
+                    <button
+                      key={style}
+                      type="button"
+                      onClick={() => setContourStyle(style)}
+                      className={`h-6 rounded border text-[10.5px] cursor-pointer transition-colors ${
+                        contourStyle === style
+                          ? 'border-blue-600 dark:border-cyan-400 bg-blue-50 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-200 font-semibold'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {style === 'exact'
+                        ? lang === 'zh'
+                          ? '严格像素边界'
+                          : 'Exact Pixel'
+                        : lang === 'zh'
+                        ? '轻微平滑'
+                        : 'Light Smooth'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Occluded Particles Display (Single Source of Truth!) */}
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
+                  <span>{lang === 'zh' ? '被遮挡颗粒显示' : 'Occluded Particles'}</span>
+                  {occludedCount > 0 && (
+                    <span className="font-mono text-purple-600 dark:text-purple-300">
+                      {occludedCount}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'highlight' as OccludedDisplayMode, zh: '异色', en: 'Distinct' },
+                      { id: 'normal' as OccludedDisplayMode, zh: '同色', en: 'Same' },
+                      { id: 'hide' as OccludedDisplayMode, zh: '隐藏', en: 'Hide' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeOccludedDisplayMode(opt.id)}
+                      className={`h-6 rounded border text-[10.5px] cursor-pointer transition-colors ${
+                        occludedDisplayMode === opt.id
+                          ? 'border-purple-500 bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-200 font-semibold'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {lang === 'zh' ? opt.zh : opt.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Single Overlay Opacity + Image LUT Contrast/Brightness */}
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                    <span>{t('canvas_opacity', lang)}</span>
+                    <span>{Math.round(overlayOpacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={overlayOpacity}
+                    onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                    className="w-full accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                    <span>{lang === 'zh' ? '对比度 (LUT)' : 'Contrast (LUT)'}</span>
+                    <span>{contrast.toFixed(2)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.4}
+                    step={0.05}
+                    value={contrast}
+                    onChange={(e) => setContrast(Number(e.target.value))}
+                    className="w-full accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                    <span>{lang === 'zh' ? '亮度偏移' : 'Brightness'}</span>
+                    <span>{brightness > 0 ? `+${brightness}` : brightness}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-80}
+                    max={80}
+                    step={2}
+                    value={brightness}
+                    onChange={(e) => setBrightness(Number(e.target.value))}
+                    className="w-full accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Interactive Image Stage Container (HUD overlays positioned cleanly inside this stage) */}
-      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+      {/* Stage Body: Docked QuPath Left Tool Rail + Clean Canvas Viewport */}
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
         {effectiveCompareStagesOn && result && result.stepPreviews.length > 0 ? (
           <WorkflowStageCompareView
             specimen={specimen}
@@ -2752,1492 +3665,244 @@ export function ScientificCanvas({
           />
         ) : (
           <>
-        {/* Left vertical laboratory tool rail */}
-        <div className="absolute left-3 top-3 z-20 flex flex-col gap-1 p-1 rounded-lg border border-slate-300 dark:border-slate-700/90 bg-white/95 dark:bg-[#0B0E17]/92 shadow-md dark:shadow-lg backdrop-blur">
-        {tools.map((tool) => {
-          const Icon = tool.icon;
-          const active = toolMode === tool.id;
-          return (
-            <button
-              key={tool.id}
-              type="button"
-              title={t(tool.labelKey, lang)}
-              onClick={() => onChangeToolMode(tool.id)}
-              className={`w-8 h-8 rounded-md flex items-center justify-center border transition-colors cursor-pointer ${
-                active
-                  ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 shadow-xs'
-                  : 'border-transparent text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-blue-50/80 dark:hover:bg-slate-800 hover:text-blue-700 dark:hover:text-white'
-              }`}
+            {/* QuPath-style Docked Left Tool Rail (zero overlap over specimen pixels) */}
+            <aside
+              aria-label={lang === 'zh' ? '画布工具栏' : 'Canvas tools'}
+              className="w-10 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0E17] py-2 flex flex-col items-center gap-1 overflow-y-auto z-10"
             >
-              <Icon className="w-4 h-4" />
-            </button>
-          );
-        })}
-      </div>
+              {toolGroups.map((group, gIdx) => (
+                <div key={gIdx} className="flex flex-col items-center gap-1 w-full px-1">
+                  {gIdx > 0 && (
+                    <span
+                      className="w-5 h-px bg-slate-200 dark:bg-slate-800 my-0.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {group.map((tool) => {
+                    const Icon = tool.icon;
+                    const active = toolMode === tool.id;
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        title={t(tool.labelKey, lang)}
+                        aria-label={t(tool.labelKey, lang)}
+                        onClick={() => onChangeToolMode(tool.id)}
+                        className={`w-7.5 h-7.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-blue-600 dark:border-cyan-400 bg-blue-600 dark:bg-cyan-500 text-white dark:text-slate-950 shadow-2xs'
+                            : 'border-transparent text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </aside>
 
-      {/* Contextual Brush / Prompt bar when active */}
-      {toolMode === 'brush' && (
-        <div className="absolute left-14 top-3 z-20 flex items-center gap-3 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[12px] text-slate-800 dark:text-slate-200">
-          <div className="flex items-center gap-1.5">
-            {[1, 2, 3].map((cid) => {
-              const info = BRUSH_CLASS_COLORS[cid];
-              const active = brushClassId === cid;
-              return (
-                <button
-                  key={cid}
-                  type="button"
-                  onClick={() => onChangeBrushClassId(cid)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1.5 border transition-colors cursor-pointer ${
-                    active
-                      ? 'border-blue-600 dark:border-white/70 bg-blue-50 dark:bg-slate-800 text-blue-800 dark:text-white'
-                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: info.color }}
-                  />
-                  <span>{lang === 'zh' ? info.zh : info.en}</span>
-                </button>
-              );
-            })}
-          </div>
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono">
-            <span>R={brushRadius}</span>
-            <input
-              type="range"
-              min={3}
-              max={24}
-              value={brushRadius}
-              onChange={(e) => onChangeBrushRadius(Number(e.target.value))}
-              className="w-16 accent-blue-600 dark:accent-cyan-400 cursor-pointer"
-            />
-          </label>
-          {strokes.length > 0 && (
-            <div className="flex items-center gap-2 border-l border-slate-300 dark:border-slate-700 pl-2">
-              <button
-                type="button"
-                onClick={() => onDeleteStroke(strokes[strokes.length - 1].id)}
-                title={lang === 'zh' ? '撤销上一笔' : 'Undo last stroke'}
-                className="text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-cyan-300 flex items-center gap-1 text-[11px] cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearStrokes}
-                title={lang === 'zh' ? '清空全部画笔' : 'Clear all strokes'}
-                className="text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 text-[11px] cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{strokes.length}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Contextual SAM Boundary Refine bar */}
-      {toolMode === 'boundary_refine' && (
-        <div className="absolute left-14 top-3 z-20 flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg border border-emerald-500/70 bg-white/95 dark:bg-[#0B0E17]/95 backdrop-blur text-[11.5px] text-slate-800 dark:text-slate-200 shadow-lg">
-          <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-semibold whitespace-nowrap">
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>{lang === 'zh' ? 'SAM 边界精修' : 'Boundary Refine'}</span>
-          </span>
-
-          <label
-            className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono border-l border-slate-300 dark:border-slate-700 pl-2"
-            title={
-              lang === 'zh'
-                ? '调节 SAM 边界贴合敏感度（小=收紧，大=扩展）'
-                : 'Adjust SAM boundary sensitivity (lower = tighter, higher = wider)'
-            }
-          >
-            <span className="whitespace-nowrap">
-              {lang === 'zh' ? '敏感度' : 'Sens'} {samSensitivity.toFixed(1)}
-            </span>
-            <input
-              type="range"
-              min={0.5}
-              max={1.6}
-              step={0.1}
-              value={samSensitivity}
-              onChange={(e) => setSamSensitivity(Number(e.target.value))}
-              className="w-16 accent-emerald-600 dark:accent-emerald-400 cursor-pointer"
-            />
-          </label>
-
-          {!result ? (
-            <span className="text-[11px] text-amber-700 dark:text-amber-300 border-l border-slate-300 dark:border-slate-700 pl-2 whitespace-nowrap">
-              {lang === 'zh' ? '请先执行分割流程以生成目标轮廓' : 'Run segmentation first to refine segments'}
-            </span>
-          ) : activeRefineProposal ? (
-            <>
-              <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums border-l border-slate-300 dark:border-slate-700 pl-2 whitespace-nowrap">
-                <span className="text-slate-900 dark:text-white font-semibold">#{activeRefineProposal.objectId}</span>
-                <span className="text-slate-700 dark:text-slate-300">
-                  {activeRefineProposal.metrics.areaPhys.toFixed(1)} {activeRefineProposal.metrics.areaUnit}
-                  <span
-                    className={`ml-1 ${
-                      Math.abs(activeRefineProposal.areaDeltaPct) <= 15
-                        ? 'text-blue-600 dark:text-cyan-300'
-                        : 'text-amber-600 dark:text-amber-300'
-                    }`}
-                  >
-                    ({activeRefineProposal.areaDeltaPct >= 0 ? '+' : ''}
-                    {activeRefineProposal.areaDeltaPct.toFixed(1)}%)
-                  </span>
-                </span>
-                <span className="text-emerald-700 dark:text-emerald-300">
-                  {lang === 'zh' ? '边缘' : 'Edge'}{' '}
-                  {activeRefineProposal.edgeGainPct >= 0 ? '+' : ''}
-                  {activeRefineProposal.edgeGainPct.toFixed(0)}%
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 border-l border-slate-300 dark:border-slate-700 pl-2">
-                <button
-                  type="button"
-                  onClick={() => handleConfirmBoundaryRefine(activeRefineProposal)}
-                  className="h-6 px-2.5 rounded bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>{lang === 'zh' ? '确认应用' : 'Confirm & Apply'}</span>
-                </button>
-                {lockedRefineProposal && (
-                  <button
-                    type="button"
-                    onClick={() => setLockedRefineProposal(null)}
-                    className="h-6 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-500 text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                  >
-                    <X className="w-3 h-3 shrink-0" />
-                    <span>{lang === 'zh' ? '取消' : 'Cancel'}</span>
-                  </button>
-                )}
-              </div>
-            </>
-          ) : (
-            <span className="text-[11px] text-slate-600 dark:text-slate-400 border-l border-slate-300 dark:border-slate-700 pl-2 whitespace-nowrap">
-              {lang === 'zh'
-                ? '悬停任意分割目标预览精修（橙虚=原边界 · 绿实=精修），单击锁定确认'
-                : 'Hover any segment to preview (amber dashed = original, emerald = SAM), click to lock & apply'}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Contextual Smart Click GT (SAM) bar */}
-      {toolMode === 'smart_gt' && (
-        <div className="absolute left-14 top-3 z-20 flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg border border-blue-500/60 dark:border-cyan-500/50 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[11.5px] text-slate-800 dark:text-slate-200">
-          <span className="flex items-center gap-1.5 text-blue-700 dark:text-cyan-300 font-semibold whitespace-nowrap">
-            <Wand2 className="w-3.5 h-3.5 shrink-0" />
-            <span>{lang === 'zh' ? 'SAM 点选 GT' : 'Smart Click GT'}</span>
-          </span>
-          <div className="flex items-center gap-1">
-            {[1, 2, 3].map((cid) => {
-              const info = BRUSH_CLASS_COLORS[cid];
-              const active = brushClassId === cid;
-              return (
-                <button
-                  key={cid}
-                  type="button"
-                  onClick={() => onChangeBrushClassId(cid)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? 'border-blue-600 dark:border-white/70 bg-blue-600 dark:bg-slate-800 text-white shadow-xs'
-                      : 'border-slate-300 dark:border-slate-700/70 bg-slate-50 dark:bg-transparent text-slate-700 dark:text-slate-300 hover:border-slate-400 dark:hover:text-white'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: info.color }}
-                  />
-                  <span>{lang === 'zh' ? info.zh : info.en}</span>
-                </button>
-              );
-            })}
-          </div>
-          <label
-            className={`flex items-center gap-1.5 text-[11px] font-mono border-l border-slate-300 dark:border-slate-700 pl-2 transition-colors ${
-              sensWheelFlash
-                ? 'text-amber-600 dark:text-amber-300 font-semibold'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-            title={
-              lang === 'zh'
-                ? '滚轮上下滚动或按住中键上下拖动可实时扩缩边界（中键单击重置 1.0，Ctrl+滚轮缩放画布）'
-                : 'Scroll wheel or middle-drag vertically to expand/shrink boundary (middle-click resets 1.0; Ctrl+wheel zooms)'
-            }
-          >
-            <span className="whitespace-nowrap tabular-nums">
-              {lang === 'zh' ? '阈值' : 'Sens'} {samSensitivity.toFixed(2)}
-            </span>
-            <input
-              type="range"
-              min={0.3}
-              max={2.4}
-              step={0.05}
-              value={samSensitivity}
-              onChange={(e) => updateSamSensitivity(Number(e.target.value), null, false)}
-              className="w-16 accent-blue-600 dark:accent-cyan-400 cursor-pointer"
-            />
-            {Math.abs(samSensitivity - 1.0) > 0.01 && (
-              <button
-                type="button"
-                onClick={() => updateSamSensitivity(1.0, null, true)}
-                className="px-1 py-0.2 rounded border border-slate-300 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300 hover:border-blue-500 dark:hover:border-cyan-400 cursor-pointer"
-                title={lang === 'zh' ? '重置默认阈值 1.0' : 'Reset threshold to 1.0'}
-              >
-                1.0
-              </button>
-            )}
-          </label>
-          <span className="hidden xl:inline text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            {lang === 'zh' ? '滚轮扩缩边界 · Ctrl+滚轮缩放' : 'Wheel: Expand/Shrink · Ctrl+Wheel: Zoom'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('brush')}
-            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-slate-500 hover:bg-blue-50 dark:hover:bg-slate-800 text-[10.5px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer shadow-2xs"
-          >
-            <Brush className="w-3 h-3" />
-            <span>{lang === 'zh' ? '切换画笔' : 'Brush'}</span>
-          </button>
-          {strokes.length > 0 && (
-            <div className="flex items-center gap-1.5 border-l border-slate-300 dark:border-slate-700 pl-2">
-              <button
-                type="button"
-                onClick={() => onDeleteStroke(strokes[strokes.length - 1].id)}
-                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-blue-700 dark:hover:text-cyan-300 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearStrokes}
-                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 text-[11px] font-mono cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{strokes.length}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Contextual Smart Click Measure bar */}
-      {toolMode === 'measure_object' && (() => {
-        const latestObjMeas = [...measurements].reverse().find((m) => m.kind === 'object' && m.objectMetrics);
-        return (
-          <div className="absolute left-14 top-3 z-20 flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg border border-emerald-500/60 dark:border-emerald-500/55 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[11px] text-slate-800 dark:text-slate-200">
-            <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-semibold whitespace-nowrap">
-              <ScanSearch className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'zh' ? '点击物体自动测长宽/面积' : 'Click Object to Measure'}</span>
-            </span>
-            <label
-              className={`flex items-center gap-1.5 text-[11px] font-mono border-l border-slate-300 dark:border-slate-700 pl-2 transition-colors ${
-                sensWheelFlash
-                  ? 'text-amber-600 dark:text-amber-300 font-semibold'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-              title={
-                lang === 'zh'
-                  ? '滚轮上下滚动或按住中键上下拖动可实时扩缩边界（中键单击重置 1.0，Ctrl+滚轮缩放画布）'
-                  : 'Scroll wheel or middle-drag vertically to expand/shrink boundary (middle-click resets 1.0; Ctrl+wheel zooms)'
-              }
-            >
-              <span className="whitespace-nowrap tabular-nums">
-                {lang === 'zh' ? '阈值' : 'Sens'} {samSensitivity.toFixed(2)}
-              </span>
-              <input
-                type="range"
-                min={0.3}
-                max={2.4}
-                step={0.05}
-                value={samSensitivity}
-                onChange={(e) => updateSamSensitivity(Number(e.target.value), null, false)}
-                className="w-16 accent-emerald-600 dark:accent-emerald-400 cursor-pointer"
-              />
-              {Math.abs(samSensitivity - 1.0) > 0.01 && (
-                <button
-                  type="button"
-                  onClick={() => updateSamSensitivity(1.0, null, true)}
-                  className="px-1 py-0.2 rounded border border-slate-300 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300 hover:border-emerald-500 dark:hover:border-emerald-400 cursor-pointer"
-                  title={lang === 'zh' ? '重置默认阈值 1.0' : 'Reset threshold to 1.0'}
-                >
-                  1.0
-                </button>
-              )}
-            </label>
-            <span className="hidden xl:inline text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              {lang === 'zh' ? '滚轮扩缩边界 · Ctrl+滚轮缩放' : 'Wheel: Expand/Shrink · Ctrl+Wheel: Zoom'}
-            </span>
-            {latestObjMeas?.objectMetrics && (
-              <>
-                <span className="font-mono tabular-nums text-emerald-800 dark:text-emerald-200 font-medium border-l border-slate-300 dark:border-slate-700 pl-2 whitespace-nowrap">
-                  L {latestObjMeas.objectMetrics.lengthPhys.toFixed(1)} × W {latestObjMeas.objectMetrics.widthPhys.toFixed(1)} {latestObjMeas.unit} · A {latestObjMeas.objectMetrics.areaPhys.toFixed(1)} {latestObjMeas.objectMetrics.areaUnit}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const om = latestObjMeas.objectMetrics!;
-                    onAddStroke({
-                      id: `sam_gt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                      classId: brushClassId,
-                      radius: 4,
-                      points: [[om.cx, om.cy]],
-                      polygon: om.polygon,
-                      holes: om.holes,
-                      areaPx: om.areaPx,
-                      source: 'sam_click',
-                    });
-                  }}
-                  className="px-2 py-0.5 rounded border border-blue-500/70 dark:border-cyan-500/60 bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/30 text-blue-700 dark:text-cyan-200 text-[10.5px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer shadow-2xs"
-                >
-                  <Wand2 className="w-3 h-3" />
-                  <span>{lang === 'zh' ? '加入 GT 标注' : 'Save as GT'}</span>
-                </button>
-              </>
-            )}
-            {measurements.length > 0 && (
-              <div className="flex items-center gap-1.5 border-l border-slate-300 dark:border-slate-700 pl-2">
-                <button
-                  type="button"
-                  onClick={() => onDeleteMeasurement(measurements[measurements.length - 1].id)}
-                  className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-blue-700 dark:hover:text-cyan-300 flex items-center gap-1 font-medium whitespace-nowrap cursor-pointer"
-                >
-                  <Undo2 className="w-3.5 h-3.5" />
-                  <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClearMeasurements}
-                  className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 font-mono cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{measurements.length}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {(toolMode === 'prompt_pos' || toolMode === 'prompt_neg') && (
-        <div className="absolute left-14 top-3 z-20 flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[11.5px] text-slate-800 dark:text-slate-200">
-          <span className="text-emerald-700 dark:text-emerald-400 font-mono font-semibold text-[11px] whitespace-nowrap">
-            MobileSAM · {prompts.length} {lang === 'zh' ? '提示点' : 'prompts'} · {promptContours.length}{' '}
-            {lang === 'zh' ? '轮廓' : 'masks'}
-          </span>
-          <label className="flex items-center gap-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 font-mono border-l border-slate-300 dark:border-slate-700 pl-2">
-            <span>{samSensitivity.toFixed(1)}</span>
-            <input
-              type="range"
-              min={0.5}
-              max={1.6}
-              step={0.1}
-              value={samSensitivity}
-              onChange={(e) => setSamSensitivity(Number(e.target.value))}
-              className="w-14 accent-emerald-600 dark:accent-emerald-400 cursor-pointer"
-            />
-          </label>
-          {promptContours.length > 0 && (
-            <div className="flex items-center gap-1.5 border-l border-slate-300 dark:border-slate-700 pl-2">
-              <button
-                type="button"
-                onClick={() => {
-                  for (const seg of promptContours) {
-                    onAddStroke({
-                      id: `sam_gt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                      classId: brushClassId,
-                      radius: 4,
-                      points: [[seg.cx, seg.cy]],
-                      polygon: seg.points,
-                      holes: seg.holes.length > 0 ? seg.holes : undefined,
-                      areaPx: seg.areaPx,
-                      source: 'sam_click',
-                    });
-                  }
-                  onClearPrompts();
-                }}
-                className="px-2 py-0.5 rounded border border-blue-500/70 dark:border-cyan-500/60 bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/30 text-blue-700 dark:text-cyan-200 text-[10.5px] font-semibold whitespace-nowrap cursor-pointer shadow-2xs"
-              >
-                {lang === 'zh' ? '转为 GT 标注' : 'Save as GT'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  for (const seg of promptContours) {
-                    onAddMeasurement({
-                      id: `m_obj_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                      kind: 'object',
-                      p1: seg.metrics.majorAxis[0],
-                      p2: seg.metrics.majorAxis[1],
-                      lengthPhys: seg.metrics.lengthPhys,
-                      unit: specimen.calibration.spaceUnit,
-                      objectMetrics: seg.metrics,
-                    });
-                  }
-                  onClearPrompts();
-                }}
-                className="px-2 py-0.5 rounded border border-emerald-500/70 dark:border-emerald-500/60 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-200 text-[10.5px] font-semibold whitespace-nowrap cursor-pointer shadow-2xs"
-              >
-                {lang === 'zh' ? '转为对象测量' : 'Measure'}
-              </button>
-            </div>
-          )}
-          {prompts.length > 0 && (
-            <div className="flex items-center gap-1.5 border-l border-slate-300 dark:border-slate-700 pl-2">
-              <button
-                type="button"
-                onClick={() => onDeletePrompt(prompts[prompts.length - 1].id)}
-                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-blue-700 dark:hover:text-cyan-300 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearPrompts}
-                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{lang === 'zh' ? '清除' : 'Clear'}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {toolMode === 'calibrate_line' && (
-        <div className="absolute left-14 top-3 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-emerald-500/70 dark:border-emerald-500/60 bg-white/95 dark:bg-[#0B0E17]/95 shadow-md backdrop-blur text-[11px] font-mono text-emerald-800 dark:text-emerald-200">
-          <MoveHorizontal className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span className="font-medium">
-            {lang === 'zh'
-              ? '请沿信息栏中的比例尺 (Scale Bar) 拖拽描线，松开后在右侧输入实际物理长度（近水平自动吸附）'
-              : 'Drag along the scale bar inside the info bar (auto-snaps horizontally), then enter its printed physical length on the right'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('pan')}
-            className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {(toolMode === 'measure_line' || toolMode === 'measure_profile') && measurements.length > 0 && (
-        <div className="absolute left-14 top-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[11px] text-slate-800 dark:text-slate-200 font-mono">
-          <span className="font-medium">
-            {measurements.length} {lang === 'zh' ? '条手动测量' : 'measurements'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onDeleteMeasurement(measurements[measurements.length - 1].id)}
-            className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-blue-700 dark:hover:text-cyan-300 flex items-center gap-1 font-sans font-medium cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span>{lang === 'zh' ? '撤销' : 'Undo'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClearMeasurements}
-            className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 font-sans font-medium cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>{lang === 'zh' ? '清除' : 'Clear'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* Contextual ROI Draw / Active ROI Status Bar */}
-      {(toolMode === 'roi' || (roi && toolMode === 'pan')) && (
-        <div className="absolute left-14 top-3 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-blue-500/60 dark:border-cyan-500/50 bg-white/95 dark:bg-[#0B0E17]/94 shadow-md backdrop-blur text-[11px] font-mono text-slate-800 dark:text-slate-200">
-          <Crop className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
-          {toolMode === 'roi' && !roi ? (
-            <>
-              <span className="text-blue-700 dark:text-cyan-300 font-medium">
-                {lang === 'zh'
-                  ? '在图像上按住鼠标左键拖拽框选 ROI（参数计算与模型训练将仅在 ROI 内执行）'
-                  : 'Drag on image to draw ROI (parameters & training run strictly inside ROI)'}
-              </span>
-              {segmentedResultsRoi && (
-                <>
-                  <span className="w-px h-3.5 bg-slate-300 dark:bg-slate-700 shrink-0" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeRoi(segmentedResultsRoi);
-                      onChangeToolMode('pan');
-                    }}
-                    title={
-                      lang === 'zh'
-                        ? `自动框选全部检测目标外接矩形并留出 10% 边距 (${segmentedResultsRoi.width}×${segmentedResultsRoi.height} px)`
-                        : `Set ROI to bounding box of all detected objects with 10% padding (${segmentedResultsRoi.width}×${segmentedResultsRoi.height} px)`
-                    }
-                    className="h-5 px-2 rounded border border-blue-500/70 dark:border-cyan-500/60 bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/30 text-blue-700 dark:text-cyan-200 text-[10.5px] font-sans font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-2xs"
-                  >
-                    <Crosshair className="w-3 h-3 text-blue-600 dark:text-cyan-300 shrink-0" />
-                    <span>{lang === 'zh' ? '聚焦结果' : 'Focus on Results'}</span>
-                  </button>
-                </>
-              )}
-            </>
-          ) : roi ? (
-            <>
-              <span className="text-blue-700 dark:text-cyan-300 font-semibold tabular-nums whitespace-nowrap">
-                ROI {roi.width}×{roi.height} px
-                {' · '}
-                {(roi.width * specimen.calibration.pixelSize).toFixed(1)}×
-                {(roi.height * specimen.calibration.pixelSize).toFixed(1)}{' '}
-                {specimen.calibration.spaceUnit}
-                {' · '}
-                {Math.max(
-                  1,
-                  Math.round(
-                    ((roi.width * roi.height) /
-                      Math.max(1, specimen.width * (specimen.calibration.cropRows ?? specimen.height))) *
-                      100
-                  )
-                )}
-                %
-              </span>
-              <span className="w-px h-3.5 bg-slate-300 dark:bg-slate-700 shrink-0" />
-              {segmentedResultsRoi && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeRoi(segmentedResultsRoi);
-                    if (toolMode === 'roi') onChangeToolMode('pan');
-                  }}
-                  title={
-                    lang === 'zh'
-                      ? `自动框选全部检测目标外接矩形并留出 10% 边距 (${segmentedResultsRoi.width}×${segmentedResultsRoi.height} px)`
-                      : `Set ROI to bounding box of all detected objects with 10% padding (${segmentedResultsRoi.width}×${segmentedResultsRoi.height} px)`
-                  }
-                  className="px-2 py-0.5 rounded border border-blue-500/60 dark:border-cyan-500/50 bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/30 text-blue-700 dark:text-cyan-200 font-sans font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Crosshair className="w-3 h-3 shrink-0" />
-                  <span>{lang === 'zh' ? '聚焦结果' : 'Focus on Results'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onChangeToolMode('roi')}
-                className={`px-1.5 py-0.5 rounded border font-sans text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${
-                  toolMode === 'roi'
-                    ? 'border-blue-600 dark:border-cyan-500 bg-blue-600 dark:bg-cyan-500/20 text-white dark:text-cyan-300 font-semibold'
-                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-blue-700 dark:hover:text-cyan-300'
-                }`}
-              >
-                {lang === 'zh' ? '重画' : 'Redraw'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeRoi(null);
-                  if (toolMode === 'roi') onChangeToolMode('pan');
-                }}
-                className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 font-sans font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <X className="w-3 h-3 shrink-0" />
-                <span>{lang === 'zh' ? '清除 ROI' : 'Clear ROI'}</span>
-              </button>
-            </>
-          ) : null}
-        </div>
-      )}
-
-      {/* Top-right HUD: Channel, Marks Manager, Overlay, LUT, Zoom */}
-      <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
-        {totalManualItems > 0 && (
-          <button
-            ref={marksBtnRef}
-            type="button"
-            onClick={() => {
-              setShowMarksPanel((v) => !v);
-              setShowLutPanel(false);
-              setShowOverlayPanel(false);
-            }}
-            className={`h-7 px-2.5 rounded-md border text-[11px] font-mono font-medium shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
-              showMarksPanel
-                ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
-                : 'border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-800 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:bg-blue-50/70 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span>
-              {lang === 'zh' ? `测量/标记 (${totalManualItems})` : `Marks (${totalManualItems})`}
-            </span>
-          </button>
-        )}
-        {specimen.fluoRgba && (
-          <button
-            type="button"
-            onClick={() => setShowFluo((v) => !v)}
-            className={`h-7 px-2.5 rounded-md border text-[11px] font-medium shadow-xs transition-colors cursor-pointer ${
-              showFluo
-                ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
-                : 'border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-700 dark:text-slate-300 hover:border-blue-500 dark:hover:border-cyan-400 hover:text-slate-950 dark:hover:text-white'
-            }`}
-          >
-            {t('canvas_fluo_channel', lang)}
-          </button>
-        )}
-        {/* Contour boundary rendering mode: Exact Pixel Boundary vs Lightly Smoothed Contour */}
-        <div
-          role="group"
-          aria-label={lang === 'zh' ? '分割边界显示模式' : 'Segmentation contour mode'}
-          className="h-7 rounded-md border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 shadow-xs flex items-center overflow-hidden text-[11px]"
-        >
-          <button
-            type="button"
-            onClick={() => setContourStyle('exact')}
-            title={
-              lang === 'zh'
-                ? '严格沿阈值前景像素外沿绘制（0px 偏差，保留凹形与内部孔洞）'
-                : 'Trace exact pixel-grid edges of thresholded mask (0 px error, preserves concavities & holes)'
-            }
-            className={`h-full px-2 transition-colors cursor-pointer ${
-              contourStyle === 'exact'
-                ? 'bg-blue-600/15 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-300 font-semibold'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
-            }`}
-          >
-            {lang === 'zh' ? '严格像素边界' : 'Exact Pixel'}
-          </button>
-          <span className="w-px h-3.5 bg-slate-300 dark:bg-slate-700" />
-          <button
-            type="button"
-            onClick={() => setContourStyle('smooth')}
-            title={
-              lang === 'zh'
-                ? '基于真实像素边界执行轻微保形平滑（<0.6px 偏差，消除斜边锯齿）'
-                : 'Corner-preserving light Taubin smoothing on exact pixel edges (<0.6 px deviation)'
-            }
-            className={`h-full px-2 transition-colors cursor-pointer ${
-              contourStyle === 'smooth'
-                ? 'bg-blue-600/15 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-300 font-semibold'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
-            }`}
-          >
-            {lang === 'zh' ? '轻微平滑轮廓' : 'Light Smooth'}
-          </button>
-        </div>
-
-        {visibleLowConfSegments.length > 0 && !isRawSource && !isCropPreview && (
-          <button
-            type="button"
-            onClick={onToggleLowConfHighlight}
-            title={
-              lang === 'zh'
-                ? '自动红框标出低对比/低置信片段（点击红框可触发手动纠偏）'
-                : 'Auto-highlight low-contrast / low-confidence segments (click box to manually correct)'
-            }
-            className={`h-7 px-2 rounded-md border text-[11px] font-mono shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
-              showLowConfHighlight
-                ? 'border-rose-500/70 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                : 'border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${showLowConfHighlight ? 'bg-rose-500 dark:bg-rose-400' : 'bg-slate-400 dark:bg-slate-600'}`} />
-            <span>
-              {lang === 'zh'
-                ? `低置信 ${visibleLowConfSegments.length}`
-                : `Low Conf ${visibleLowConfSegments.length}`}
-            </span>
-          </button>
-        )}
-        {/* Overlay split control: quick eye toggle + options menu (labels, fill, occluded particles) */}
-        <div
-          className={`h-7 rounded-md border shadow-xs flex items-center overflow-hidden text-[11px] ${
-            showOverlayPanel
-              ? 'border-blue-600 dark:border-cyan-500/70 bg-blue-50 dark:bg-cyan-500/15 text-blue-800 dark:text-cyan-200'
-              : 'border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-800 dark:text-slate-200'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setShowOverlay((v) => !v)}
-            title={lang === 'zh' ? '显示/隐藏分割叠加层' : 'Toggle segmentation overlay'}
-            className="h-full px-2 hover:bg-blue-50 dark:hover:bg-slate-800/80 font-medium flex items-center gap-1.5 cursor-pointer"
-          >
-            {showOverlay ? (
-              <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-            ) : (
-              <EyeOff className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-            )}
-            <span>{t('canvas_layers', lang)}</span>
-            {showOverlayLabels && (
-              <span className="px-1 rounded bg-blue-600/15 dark:bg-cyan-500/20 text-blue-700 dark:text-cyan-300 font-mono text-[9.5px]">
-                Aa
-              </span>
-            )}
-          </button>
-          <span className="w-px h-3.5 bg-slate-300 dark:bg-slate-700" />
-          <button
-            ref={overlayBtnRef}
-            type="button"
-            onClick={() => {
-              setShowOverlayPanel((v) => !v);
-              setShowLutPanel(false);
-              setShowMarksPanel(false);
-            }}
-            title={
-              lang === 'zh'
-                ? '叠加层显示选项（文字标注、填充、被遮挡颗粒）'
-                : 'Overlay options (labels, fill, occluded particles)'
-            }
-            className="h-full px-1.5 hover:bg-blue-50 dark:hover:bg-slate-800/80 flex items-center justify-center cursor-pointer"
-          >
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          </button>
-        </div>
-        <button
-          ref={lutBtnRef}
-          type="button"
-          onClick={() => {
-            setShowLutPanel((v) => !v);
-            setShowMarksPanel(false);
-            setShowOverlayPanel(false);
-          }}
-          className={`h-7 px-2.5 rounded-md border text-[11px] font-medium shadow-xs flex items-center gap-1.5 cursor-pointer ${
-            showLutPanel
-              ? 'border-blue-600 dark:border-cyan-500/70 bg-blue-50 dark:bg-cyan-500/15 text-blue-800 dark:text-cyan-300'
-              : 'border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-800 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:bg-blue-50/70 dark:hover:bg-slate-800'
-          }`}
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span>LUT</span>
-        </button>
-        <button
-          type="button"
-          onClick={fitToView}
-          className="h-7 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B0E17]/92 text-slate-800 dark:text-slate-200 hover:border-blue-500 dark:hover:border-cyan-400 hover:bg-blue-50/70 dark:hover:bg-slate-800 shadow-xs text-[11px] font-mono font-medium flex items-center gap-1 cursor-pointer"
-          title={t('canvas_fit', lang)}
-        >
-          <Maximize2 className="w-3 h-3" />
-          <span>{Math.round(zoom * 100)}%</span>
-        </button>
-      </div>
-
-      {/* Expandable Manual Measurements & Marks Delete Popover */}
-      {showMarksPanel && totalManualItems > 0 && (
-        <div
-          ref={marksPopoverRef}
-          className="absolute right-3 top-12 z-20 w-68 max-h-80 overflow-y-auto p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/97 dark:bg-[#0B0E17]/95 shadow-xl backdrop-blur text-[11px] text-slate-800 dark:text-slate-200 space-y-2.5"
-        >
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              {lang === 'zh' ? '手动测量与标记管理' : 'Manual Marks & Measurements'}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                onClearMeasurements();
-                onClearPrompts();
-                onClearStrokes();
-                setShowMarksPanel(false);
+            {/* Main High-DPI Canvas Viewport */}
+            <div
+              ref={containerRef}
+              className={`relative flex-1 min-h-0 w-full ${cursorClass}`}
+              onWheel={handleWheel}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              onContextMenu={handleContextMenu}
+              onMouseLeave={() => {
+                setCursorInfo(null);
+                setHoverSegPreview(null);
+                setHoverCalSnap(null);
+                lastHoverImgPtRef.current = null;
+                middleSensDragRef.current = null;
+                setHoveredRefineProposal(null);
+                if (isDragging && toolMode === 'pan') {
+                  setIsDragging(false);
+                  dragStartRef.current = null;
+                }
               }}
-              className="px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-500/20 font-medium flex items-center gap-1 cursor-pointer"
             >
-              <Trash2 className="w-3 h-3" />
-              <span>{lang === 'zh' ? '全部清空' : 'Clear All'}</span>
-            </button>
-          </div>
-          <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-            {lang === 'zh' ? '提示：也可直接在画布上右键点击某条测量或标记删除' : 'Tip: Right-click any mark on the canvas to remove it'}
-          </div>
+              <canvas ref={canvasRef} className="block w-full h-full" />
 
-          {measurements.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] font-mono uppercase text-amber-700 dark:text-amber-400 font-semibold">
-                <span>{lang === 'zh' ? `手动测量 (${measurements.length})` : `Measurements (${measurements.length})`}</span>
-                <button type="button" onClick={onClearMeasurements} className="text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">
-                  {lang === 'zh' ? '清空' : 'Clear'}
-                </button>
-              </div>
-              {measurements.map((m, idx) => (
-                <div key={m.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/80 dark:border-slate-800/70 font-mono">
-                  <span className="truncate text-slate-700 dark:text-slate-300 tabular-nums">
-                    {m.kind === 'object' && m.objectMetrics
-                      ? `#${idx + 1} ${lang === 'zh' ? '对象' : 'Obj'} ${m.objectMetrics.lengthPhys.toFixed(1)}×${m.objectMetrics.widthPhys.toFixed(1)} ${m.unit} · ${m.objectMetrics.areaPhys.toFixed(1)} ${m.objectMetrics.areaUnit}`
-                      : `#${idx + 1} ${m.kind === 'profile' ? (lang === 'zh' ? '剖面' : 'Profile') : (lang === 'zh' ? '标尺' : 'Ruler')} · ${m.lengthPhys.toFixed(1)} ${m.unit}`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteMeasurement(m.id)}
-                    title={lang === 'zh' ? '删除此测量' : 'Delete measurement'}
-                    className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {prompts.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] font-mono uppercase text-emerald-700 dark:text-emerald-400 font-semibold">
-                <span>{lang === 'zh' ? `提示点标记 (${prompts.length})` : `SAM Prompts (${prompts.length})`}</span>
-                <button type="button" onClick={onClearPrompts} className="text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">
-                  {lang === 'zh' ? '清空' : 'Clear'}
-                </button>
-              </div>
-              {prompts.map((p, idx) => (
-                <div key={p.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/80 dark:border-slate-800/70 font-mono">
-                  <span className="truncate text-slate-700 dark:text-slate-300">
-                    #{idx + 1} {p.positive ? '(+) FG' : '(-) BG'} · ({p.x.toFixed(0)}, {p.y.toFixed(0)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onDeletePrompt(p.id)}
-                    title={lang === 'zh' ? '删除此提示点' : 'Delete prompt'}
-                    className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {strokes.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] font-mono uppercase text-blue-700 dark:text-cyan-400 font-semibold">
-                <span>{lang === 'zh' ? `画笔标注 (${strokes.length})` : `Brush Strokes (${strokes.length})`}</span>
-                <button type="button" onClick={onClearStrokes} className="text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">
-                  {lang === 'zh' ? '清空' : 'Clear'}
-                </button>
-              </div>
-              {strokes.map((st, idx) => {
-                const meta = BRUSH_CLASS_COLORS[st.classId] ?? BRUSH_CLASS_COLORS[1];
-                const isSam = st.source === 'sam_click' || Boolean(st.polygon);
-                return (
-                  <div key={st.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/80 dark:border-slate-800/70 font-mono">
-                    <span className="flex items-center gap-1.5 truncate text-slate-700 dark:text-slate-300 tabular-nums">
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
-                      <span>
-                        #{idx + 1} {isSam ? 'SAM ' : ''}{lang === 'zh' ? meta.zh : meta.en}
-                        {isSam && st.areaPx ? ` (${st.areaPx}px)` : ` (${st.points.length}pts)`}
-                      </span>
+              {/* Compact Classification Color Legend (only when Classification & QC is enabled) */}
+              {classificationEnabled &&
+                showOverlay &&
+                !peekOriginal &&
+                result &&
+                !isRawSource &&
+                !isCropPreview &&
+                classLegend.length > 0 && (
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2.5 py-1.5 rounded border border-slate-300/90 dark:border-slate-700/90 bg-white/92 dark:bg-[#0B0E17]/90 text-[10.5px] font-mono text-slate-800 dark:text-slate-100 shadow-sm max-w-[75%]">
+                    <span className="text-[10px] font-sans font-semibold text-slate-500 dark:text-slate-400">
+                      {lang === 'zh' ? '分类图例' : 'Classes'}
                     </span>
+                    {classLegend.map((item) => (
+                      <span key={item.key} className="inline-flex items-center gap-1 whitespace-nowrap">
+                        <span
+                          className="w-2.5 h-2.5 rounded-[2px] border border-white/50 shrink-0"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span className="font-sans">{lang === 'zh' ? item.labelZh : item.labelEn}</span>
+                        <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                          {item.count}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+              {/* Transient HUD Feedback Toast (centered top) */}
+              {(hudMessage || peekOriginal) && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded border border-slate-700/80 bg-slate-950/88 text-slate-100 font-mono text-[11.5px] font-semibold shadow-lg tabular-nums">
+                  {peekOriginal
+                    ? lang === 'zh'
+                      ? '透视纯原图（松开 \\ 恢复）'
+                      : 'Peeking Original (Release \\)'
+                    : hudMessage}
+                </div>
+              )}
+
+              {/* Inline Manual Correction Bar when a low-confidence box is clicked */}
+              {activeCorrectionSeg && !isRawSource && !isCropPreview && (
+                <div
+                  ref={correctionBarRef}
+                  className="absolute left-1/2 -translate-x-1/2 bottom-3 z-30 max-w-[92%] flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-md border border-rose-400 dark:border-rose-500/60 bg-white/97 dark:bg-[#0D0B14]/96 text-[11px] text-slate-900 dark:text-slate-100 shadow-lg"
+                >
+                  <div className="flex items-center gap-1.5 font-mono text-rose-700 dark:text-rose-300 pr-2 border-r border-slate-200 dark:border-slate-800">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="font-semibold">
+                      {lang === 'zh' ? activeCorrectionSeg.labelZh : activeCorrectionSeg.labelEn}
+                    </span>
+                    <span className="text-[10px] opacity-80 tabular-nums">
+                      ΔI={activeCorrectionSeg.localContrast}
+                    </span>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    {activeCorrectionSeg.objectId !== undefined && (() => {
+                      const targetObj = result?.objects.find((o) => o.id === activeCorrectionSeg.objectId);
+                      const isExcl = Boolean(targetObj?.excluded);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAddCorrection({
+                              specimenId: specimen.id,
+                              objectId: activeCorrectionSeg.objectId!,
+                              field: 'excluded',
+                              oldValue: isExcl,
+                              newValue: !isExcl,
+                            });
+                            onTriggerLowConfCorrection(null);
+                          }}
+                          className="h-6 px-2 rounded bg-rose-50 dark:bg-rose-500/20 border border-rose-400 dark:border-rose-500/50 text-rose-700 dark:text-rose-200 font-semibold cursor-pointer"
+                        >
+                          {isExcl ? (lang === 'zh' ? '恢复' : 'Restore') : lang === 'zh' ? '排除误检' : 'Exclude'}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
-                      onClick={() => onDeleteStroke(st.id)}
-                      title={lang === 'zh' ? '删除此标注' : 'Delete annotation'}
-                      className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
+                      onClick={() => {
+                        const pad = 16;
+                        const maxY = specimen.calibration.cropRows ?? specimen.height;
+                        const rx = Math.max(0, activeCorrectionSeg.bbox.x - pad);
+                        const ry = Math.max(0, activeCorrectionSeg.bbox.y - pad);
+                        const rw = Math.min(specimen.width - rx, activeCorrectionSeg.bbox.width + pad * 2);
+                        const rh = Math.min(maxY - ry, activeCorrectionSeg.bbox.height + pad * 2);
+                        if (rw >= 20 && rh >= 20) onChangeRoi({ x: rx, y: ry, width: rw, height: rh });
+                        onTriggerLowConfCorrection(null);
+                      }}
+                      className="h-6 px-2 rounded bg-blue-50 dark:bg-cyan-500/15 border border-blue-400 dark:border-cyan-500/45 text-blue-700 dark:text-cyan-200 font-semibold cursor-pointer"
+                    >
+                      {lang === 'zh' ? '局部 ROI 重算' : 'Focus ROI'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDismissLowConfSegment(activeCorrectionSeg.id)}
+                      className="h-6 px-2 rounded border border-emerald-500/60 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{lang === 'zh' ? '确认无误' : 'OK'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTriggerLowConfCorrection(null)}
+                      className="h-6 w-6 rounded border border-slate-300 dark:border-slate-700 text-slate-500 flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Expandable Overlay Options Popover (Labels, Region Fill, Occluded Particles Display) */}
-      {showOverlayPanel && (
-        <div
-          ref={overlayPopoverRef}
-          className="absolute right-3 top-12 z-20 w-64 p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/97 dark:bg-[#0B0E17]/96 backdrop-blur text-[11px] text-slate-800 dark:text-slate-200 space-y-2.5 shadow-xl"
-        >
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
-            <span className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400" />
-              <span>{lang === 'zh' ? '叠加层显示选项 (Overlay)' : 'Overlay Display Options'}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowOverlayPanel(false)}
-              className="text-slate-400 dark:text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer select-none">
-              <span className="text-slate-700 dark:text-slate-300 font-medium">
-                {lang === 'zh' ? '显示分割物体边框' : 'Show Segment Contours'}
-              </span>
-              <input
-                type="checkbox"
-                checked={showOverlay}
-                onChange={(e) => setShowOverlay(e.target.checked)}
-                className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
-              />
-            </label>
-
-            <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer select-none">
-              <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
-                <Type className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-                <span>{lang === 'zh' ? '显示物体文字标注' : 'Show Object Text Labels'}</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={showOverlayLabels}
-                onChange={(e) => setShowOverlayLabels(e.target.checked)}
-                className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
-              />
-            </label>
-
-            <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer select-none">
-              <span className="text-slate-700 dark:text-slate-300 font-medium">
-                {lang === 'zh' ? '显示内部半透明填充' : 'Show Translucent Fill'}
-              </span>
-              <input
-                type="checkbox"
-                checked={showOverlayFill}
-                onChange={(e) => setShowOverlayFill(e.target.checked)}
-                className="accent-blue-600 dark:accent-cyan-400 cursor-pointer"
-              />
-            </label>
-          </div>
-
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-800 dark:text-slate-300 font-semibold">
-                {lang === 'zh' ? '被上层遮挡颗粒显示' : 'Occluded Particles'}
-              </span>
-              {occludedCount > 0 && (
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-medium">
-                  {lang === 'zh' ? `检出 ${occludedCount} 个` : `${occludedCount} found`}
-                </span>
+                </div>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-1">
-              {(
-                [
-                  {
-                    id: 'highlight' as OccludedDisplayMode,
-                    zh: '异色边框',
-                    en: 'Distinct',
-                    swatch: '#C084FC',
-                  },
-                  {
-                    id: 'hide' as OccludedDisplayMode,
-                    zh: '不显示',
-                    en: 'Hide',
-                    swatch: null,
-                  },
-                  {
-                    id: 'normal' as OccludedDisplayMode,
-                    zh: '同色',
-                    en: 'Same',
-                    swatch: '#10B981',
-                  },
-                ] as const
-              ).map((opt) => {
-                const active = occludedDisplayMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeOccludedDisplayMode(opt.id)}
-                    className={`h-6 px-1.5 rounded border text-[10.5px] flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                      active
-                        ? 'border-purple-500 dark:border-purple-400/70 bg-purple-50 dark:bg-purple-500/20 text-purple-800 dark:text-purple-200 font-semibold shadow-2xs'
-                        : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 text-slate-600 dark:text-slate-400 hover:border-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {opt.swatch && (
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: opt.swatch }}
-                      />
-                    )}
-                    <span>{lang === 'zh' ? opt.zh : opt.en}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              {lang === 'zh'
-                ? '被上层物体压盖而仅露出局部区域的下层颗粒，可选择紫色虚线异色标出或直接隐藏。'
-                : 'Lower-layer particles partially blocked by upper objects can be highlighted in purple dashed borders or hidden.'}
-            </p>
-          </div>
-
-          <label className="block pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1">
-            <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400">
-              <span>{t('canvas_opacity', lang)}</span>
-              <span>{Math.round(overlayOpacity * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0.1}
-              max={1}
-              step={0.05}
-              value={overlayOpacity}
-              onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-              className="w-full accent-blue-600 dark:accent-cyan-400"
-            />
-          </label>
-        </div>
-      )}
-
-      {/* Expandable LUT / Overlay Opacity popover */}
-      {showLutPanel && (
-        <div
-          ref={lutPopoverRef}
-          className="absolute right-3 top-12 z-20 w-56 p-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/97 dark:bg-[#0B0E17]/95 shadow-xl backdrop-blur text-[11px] text-slate-800 dark:text-slate-200 space-y-2.5"
-        >
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">LUT & {t('canvas_layers', lang)}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setContrast(1);
-                setBrightness(0);
-                setOverlayOpacity(0.9);
-              }}
-              className="px-1.5 py-0.5 rounded border border-blue-300 dark:border-cyan-500/40 bg-blue-50 dark:bg-cyan-500/10 text-blue-700 dark:text-cyan-400 hover:bg-blue-100 dark:hover:bg-cyan-500/20 font-medium flex items-center gap-1 cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>{t('canvas_reset_lut', lang)}</span>
-            </button>
-          </div>
-          <label className="block space-y-1">
-            <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400">
-              <span>{lang === 'zh' ? '对比度' : 'Contrast'}</span>
-              <span>{contrast.toFixed(2)}×</span>
-            </div>
-            <input
-              type="range"
-              min={0.4}
-              max={2.4}
-              step={0.05}
-              value={contrast}
-              onChange={(e) => setContrast(Number(e.target.value))}
-              className="w-full accent-blue-600 dark:accent-cyan-400"
-            />
-          </label>
-          <label className="block space-y-1">
-            <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400">
-              <span>{lang === 'zh' ? '亮度偏移' : 'Brightness'}</span>
-              <span>{brightness > 0 ? `+${brightness}` : brightness}</span>
-            </div>
-            <input
-              type="range"
-              min={-80}
-              max={80}
-              step={2}
-              value={brightness}
-              onChange={(e) => setBrightness(Number(e.target.value))}
-              className="w-full accent-blue-600 dark:accent-cyan-400"
-            />
-          </label>
-          <label className="block space-y-1">
-            <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400">
-              <span>{t('canvas_opacity', lang)}</span>
-              <span>{Math.round(overlayOpacity * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0.1}
-              max={1}
-              step={0.05}
-              value={overlayOpacity}
-              onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-              className="w-full accent-blue-600 dark:accent-cyan-400"
-            />
-          </label>
-        </div>
-      )}
-
-      {/* Main High-DPI Canvas Viewport */}
-      <div
-        ref={containerRef}
-        className={`relative flex-1 min-h-0 w-full ${cursorClass}`}
-        onWheel={handleWheel}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onContextMenu={handleContextMenu}
-        onMouseLeave={() => {
-          setCursorInfo(null);
-          setHoverSegPreview(null);
-          lastHoverImgPtRef.current = null;
-          middleSensDragRef.current = null;
-          setHoveredRefineProposal(null);
-          if (isDragging && toolMode === 'pan') {
-            setIsDragging(false);
-            dragStartRef.current = null;
-          }
-        }}
-      >
-        <canvas ref={canvasRef} className="block w-full h-full" />
-
-        {/* Phase 3 Floating Wheel-Threshold Mode Pill & Translucent Parameter HUD */}
-        {wheelThresholdMode && (
-          <button
-            type="button"
-            onClick={onToggleWheelThresholdMode}
-            className="absolute top-3 right-3 z-20 h-7 px-2.5 rounded-md border border-cyan-400/70 bg-slate-950/85 text-cyan-200 text-[11.5px] font-mono font-semibold shadow-md cursor-pointer hover:bg-slate-900"
-            title={lang === 'zh' ? '点击或按 T 切回画布缩放模式（Ctrl+滚轮仍可缩放）' : 'Click or press T to return to Zoom mode (Ctrl+Wheel still zooms)'}
-          >
-            {lang === 'zh' ? '滚轮: 调阈值 (T)' : 'Wheel: Threshold (T)'}
-          </button>
-        )}
-
-        {(hudMessage || peekOriginal) && (
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-md border border-slate-700/80 bg-slate-950/85 text-slate-100 font-mono text-[12px] font-semibold shadow-lg tabular-nums">
-            {peekOriginal
-              ? lang === 'zh'
-                ? '透视纯原图（松开 \\ 恢复标注）'
-                : 'Peeking Raw Original (Release \\ to restore)'
-              : hudMessage}
-          </div>
-        )}
-      </div>
-
-      {/* Inline Manual Correction Bar when a subtle red low-confidence box is clicked */}
-      {activeCorrectionSeg && !isRawSource && !isCropPreview && (
-        <div
-          ref={correctionBarRef}
-          className="absolute left-1/2 -translate-x-1/2 bottom-12 z-30 max-w-[92%] flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-rose-400 dark:border-rose-500/60 bg-white/97 dark:bg-[#0D0B14]/95 backdrop-blur text-[11.5px] text-slate-900 dark:text-slate-100 shadow-lg"
-        >
-          <div className="flex items-center gap-1.5 font-mono text-rose-700 dark:text-rose-300 pr-2 border-r border-slate-200 dark:border-slate-800">
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-            <span className="font-semibold">
-              {lang === 'zh' ? activeCorrectionSeg.labelZh : activeCorrectionSeg.labelEn}
-            </span>
-            <span className="text-[10.5px] text-rose-600/80 dark:text-rose-300/80 tabular-nums">
-              ΔI={activeCorrectionSeg.localContrast}
-            </span>
-          </div>
-
-          <div className="flex items-center flex-wrap gap-1.5">
-            {activeCorrectionSeg.objectId !== undefined && (() => {
-              const targetObj = result?.objects.find((o) => o.id === activeCorrectionSeg.objectId);
-              const isExcl = Boolean(targetObj?.excluded);
-              return (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAddCorrection({
-                      specimenId: specimen.id,
-                      objectId: activeCorrectionSeg.objectId!,
-                      field: 'excluded',
-                      oldValue: isExcl,
-                      newValue: !isExcl,
-                    });
-                    onTriggerLowConfCorrection(null);
-                  }}
-                  className="h-6 px-2 rounded bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 border border-rose-400 dark:border-rose-500/50 text-rose-700 dark:text-rose-200 text-[11px] font-semibold cursor-pointer shadow-2xs"
-                >
-                  {isExcl
-                    ? lang === 'zh'
-                      ? '恢复目标'
-                      : 'Restore'
-                    : lang === 'zh'
-                    ? '排除误检'
-                    : 'Exclude'}
-                </button>
-              );
-            })()}
-
-            <button
-              type="button"
-              onClick={() => {
-                // Expand slightly around the low-contrast box and scope ROI for localized LCN + coherence enhancement
-                const pad = 16;
-                const maxY = specimen.calibration.cropRows ?? specimen.height;
-                const rx = Math.max(0, activeCorrectionSeg.bbox.x - pad);
-                const ry = Math.max(0, activeCorrectionSeg.bbox.y - pad);
-                const rw = Math.min(specimen.width - rx, activeCorrectionSeg.bbox.width + pad * 2);
-                const rh = Math.min(maxY - ry, activeCorrectionSeg.bbox.height + pad * 2);
-                if (rw >= 20 && rh >= 20) {
-                  onChangeRoi({ x: rx, y: ry, width: rw, height: rh });
-                }
-                onTriggerLowConfCorrection(null);
-              }}
-              className="h-6 px-2 rounded bg-blue-50 dark:bg-cyan-500/15 hover:bg-blue-100 dark:hover:bg-cyan-500/30 border border-blue-400 dark:border-cyan-500/45 text-blue-700 dark:text-cyan-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shadow-2xs"
-            >
-              <Crop className="w-3 h-3" />
-              <span>{lang === 'zh' ? '局部 ROI 重算增强' : 'Focus ROI Re-run'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onChangeToolMode('measure_profile');
-                onTriggerLowConfCorrection(null);
-              }}
-              className="h-6 px-2 rounded bg-violet-50 dark:bg-violet-500/15 hover:bg-violet-100 dark:hover:bg-violet-500/30 border border-violet-400 dark:border-violet-500/45 text-violet-700 dark:text-violet-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shadow-2xs"
-            >
-              <Activity className="w-3 h-3" />
-              <span>{lang === 'zh' ? '沿线手动数层' : 'Line Profile'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onChangeToolMode('brush');
-                onTriggerLowConfCorrection(null);
-              }}
-              className="h-6 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer shadow-2xs"
-            >
-              <Brush className="w-3 h-3 text-blue-600 dark:text-cyan-400" />
-              <span>{lang === 'zh' ? '画笔标注纠偏' : 'Brush Label'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onDismissLowConfSegment(activeCorrectionSeg.id)}
-              className="h-6 px-2 rounded border border-emerald-500/70 dark:border-emerald-500/45 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shadow-2xs"
-            >
-              <Check className="w-3 h-3" />
-              <span>{lang === 'zh' ? '确认无误' : 'Confirm OK'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onTriggerLowConfCorrection(null)}
-              title={lang === 'zh' ? '关闭纠偏条' : 'Close'}
-              className="h-6 w-6 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Semi-Auto Guided Confirmation Bar (Order: ① Calibrate -> ② Crop Info Bar -> ③ Run Workflow) */}
-      {!result && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-4 z-30 max-w-[95%] flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-amber-400 dark:border-amber-500/50 bg-white/97 dark:bg-[#0B0E17]/95 backdrop-blur text-[11.5px] text-slate-900 dark:text-slate-100 shadow-lg">
-          <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300 pr-2 border-r border-slate-200 dark:border-slate-800 shrink-0">
-            {lang === 'zh' ? '半自动待确认' : 'Semi-Auto Setup'}
-          </span>
-
-          {/* Step 1: Physical Calibration FIRST (while scale bar in info bar is still visible!) */}
-          {!specimen.calibration.confirmed ? (
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">①</span>
-              {onConfirmCalibration && (
-                <button
-                  type="button"
-                  onClick={onConfirmCalibration}
-                  className="h-6 px-2.5 rounded bg-amber-500 hover:bg-amber-600 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-semibold shadow-xs flex items-center gap-1 cursor-pointer"
-                >
-                  <span>
-                    {lang === 'zh'
-                      ? `确认标定 (${specimen.calibration.pixelSize} ${specimen.calibration.spaceUnit}/px)`
-                      : `Confirm ${specimen.calibration.pixelSize} ${specimen.calibration.spaceUnit}/px`}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeToolMode(toolMode === 'calibrate_line' ? 'pan' : 'calibrate_line')
-                }
-                className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors shadow-2xs ${
-                  toolMode === 'calibrate_line'
-                    ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-600 dark:bg-emerald-500 text-white dark:text-slate-950 font-semibold'
-                    : 'border-emerald-500/70 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-200'
-                }`}
-              >
-                <MoveHorizontal className="w-3 h-3" />
-                <span>{lang === 'zh' ? '手动描尺' : 'Trace Scale Bar'}</span>
-              </button>
-            </div>
-          ) : (
-            <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-mono font-medium text-[11px]">
-              <CheckCircle2 className="w-3 h-3" />
-              <span>
-                ① {specimen.calibration.pixelSize} {specimen.calibration.spaceUnit}/px
-              </span>
-            </span>
-          )}
-
-          <span className="text-slate-400 dark:text-slate-600">→</span>
-
-          {/* Step 2: Info Bar Crop SECOND (after reading/tracing scale bar) */}
-          {importRep?.cropStatus === 'pending' && onConfirmInfoBarCrop ? (
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">②</span>
-              {(pendingCropDraft?.cropPx ?? 0) > 0 && pendingCropDraft?.barPosition !== 'none' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onConfirmInfoBarCrop(pendingCropDraft!.cropPx, pendingCropDraft!.barPosition)
-                    }
-                    className={`h-6 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer shadow-2xs ${
-                      specimen.calibration.confirmed
-                        ? 'bg-amber-500 hover:bg-amber-600 dark:hover:bg-amber-400 text-white dark:text-slate-950'
-                        : 'border border-amber-500/70 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-200'
-                    }`}
-                  >
-                    <Scissors className="w-3 h-3" />
-                    <span>
-                      {lang === 'zh'
-                        ? `裁切信息栏 ${pendingCropDraft!.cropPx}px`
-                        : `Crop Bar ${pendingCropDraft!.cropPx}px`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onConfirmInfoBarCrop(0, 'none')}
-                    className="h-6 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
-                  >
-                    {lang === 'zh' ? '跳过' : 'Skip'}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onConfirmInfoBarCrop(0, 'none')}
-                  className="h-6 px-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
-                >
-                  {lang === 'zh' ? '确认无需裁切' : 'No Crop Needed'}
-                </button>
-              )}
-            </div>
-          ) : (
-            <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-mono font-medium text-[11px]">
-              <CheckCircle2 className="w-3 h-3" />
-              <span>
-                {importRep?.scaleBarCropped
-                  ? lang === 'zh'
-                    ? `② 已裁切 ${importRep.croppedBarPx}px`
-                    : `② Cropped ${importRep.croppedBarPx}px`
-                  : lang === 'zh'
-                  ? '② 原图视场'
-                  : '② Full FOV'}
-              </span>
-            </span>
-          )}
-
-          <span className="text-slate-400 dark:text-slate-600">→</span>
-
-          {/* Step 3: Explicit Workflow Execution */}
-          {onRunActiveWorkflow && (
-            <button
-              type="button"
-              onClick={onRunActiveWorkflow}
-              className="h-6 px-2.5 rounded bg-blue-600 hover:bg-blue-700 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-slate-950 text-[11px] font-semibold shadow-xs flex items-center gap-1 cursor-pointer"
-            >
-              <Play className="w-3 h-3 fill-current" />
-              <span>
-                {lang === 'zh'
-                  ? `③ 执行「${activeRecipe.isCustom ? activeRecipe.name : activeRecipe.nameZh}」`
-                  : `③ Run "${activeRecipe.isCustom ? activeRecipe.name : activeRecipe.nameEn}"`}
-              </span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Live Computation & Stage HUD (bottom-left inside stage, updates in real time on every parameter change) */}
-      {result && (
-        <div className="pointer-events-none absolute left-3 bottom-3 z-20 flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-800/90 bg-white/92 dark:bg-[#0B0E17]/88 shadow-sm backdrop-blur font-mono text-[11px] tabular-nums text-slate-800 dark:text-slate-200">
-          <span className="text-blue-600 dark:text-cyan-400">●</span>
-          <span>
-            {isRawSource
-              ? lang === 'zh'
-                ? '0. 原始图像（未裁切）'
-                : '0. Original Image'
-              : activePreview
-              ? `${result.stepPreviews.findIndex((p) => p.stepId === activePreview.stepId) + 1}. ${
-                  lang === 'zh' ? activePreview.labelZh : activePreview.labelEn
-                }`
-              : lang === 'zh'
-              ? '实时计算结果'
-              : 'Live Result'}
-          </span>
-          {!isRawSource && !isCropPreview && result.summary[0] && (
-            <>
-              <span className="text-slate-400 dark:text-slate-600">·</span>
-              <span className="text-slate-700 dark:text-slate-300">
-                {lang === 'zh' ? result.summary[0].labelZh : result.summary[0].labelEn}:{' '}
-                <strong className="text-blue-700 dark:text-cyan-300">{String(result.summary[0].value ?? '—')}</strong>
-                {result.summary[0].unit ? ` ${result.summary[0].unit}` : ''}
-              </span>
-            </>
-          )}
-          {!isRawSource && !isCropPreview && result.summary[1] && (
-            <>
-              <span className="text-slate-400 dark:text-slate-600 hidden sm:inline">·</span>
-              <span className="text-slate-600 dark:text-slate-400 hidden sm:inline">
-                {lang === 'zh' ? result.summary[1].labelZh : result.summary[1].labelEn}:{' '}
-                <strong className="text-slate-900 dark:text-slate-200">{String(result.summary[1].value ?? '—')}</strong>
-                {result.summary[1].unit ? ` ${result.summary[1].unit}` : ''}
-              </span>
-            </>
-          )}
-          <span className="text-slate-400 dark:text-slate-600">·</span>
-          <span className="text-slate-500">{result.durationMs.toFixed(1)} ms</span>
-        </div>
-      )}
           </>
         )}
       </div>
 
-      {/* Bottom Telemetry Strip */}
-      <div className="h-7 shrink-0 border-t border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0B0E17] px-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-        <div className="flex items-center gap-3 min-w-0 truncate">
-          <span className="text-slate-900 dark:text-slate-300 font-medium truncate">{specimen.name}</span>
-          <span>
-            {viewWidth}×{viewHeight} px
-          </span>
-          {roi && (
-            <span className="text-blue-700 dark:text-cyan-400">
-              ROI {roi.width}×{roi.height}
-            </span>
-          )}
+      {/* Napari-Style Bottom Telemetry Strip (Live KPIs + Cursor Coordinates & Intensity — Zero Repeated Filename) */}
+      <div className="h-6.5 shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0E17] px-3 flex items-center justify-between gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+        <div className="flex items-center gap-2.5 min-w-0 truncate">
           {importInspecting ? (
             <span className="flex items-center gap-1 text-blue-600 dark:text-cyan-400">
               <Loader2 className="w-3 h-3 animate-spin" />
-              <span>{lang === 'zh' ? '检测参考信息…' : 'Scanning…'}</span>
+              <span>{lang === 'zh' ? '识别中…' : 'Scanning…'}</span>
             </span>
-          ) : !result ? (
-            <span className="text-amber-600 dark:text-amber-400">
-              {lang === 'zh' ? '半自动 · 原始图像（未自动分析）' : 'Semi-Auto · Raw Image (Not Executed)'}
-            </span>
-          ) : isRawSource ? (
-            <span className="text-amber-600 dark:text-amber-400">
-              0. {t('canvas_source', lang)}
-            </span>
-          ) : activePreview ? (
-            <span className="text-blue-700 dark:text-cyan-400">
-              {t('canvas_step_preview', lang)}: {lang === 'zh' ? activePreview.labelZh : activePreview.labelEn}
-              {activePreview.probMap ? ' (ProbMap)' : ''}
-            </span>
+          ) : result ? (
+            <>
+              <span className="text-slate-900 dark:text-slate-200 font-medium">
+                {result.summary[0]
+                  ? `${lang === 'zh' ? result.summary[0].labelZh : result.summary[0].labelEn}: ${String(result.summary[0].value ?? '—')}${result.summary[0].unit ? ` ${result.summary[0].unit}` : ''}`
+                  : lang === 'zh'
+                  ? '分析完成'
+                  : 'Done'}
+              </span>
+              {result.summary[1] && (
+                <>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="hidden sm:inline">
+                    {lang === 'zh' ? result.summary[1].labelZh : result.summary[1].labelEn}:{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {String(result.summary[1].value ?? '—')}
+                    </strong>
+                    {result.summary[1].unit ? ` ${result.summary[1].unit}` : ''}
+                  </span>
+                </>
+              )}
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="text-slate-500">{result.durationMs.toFixed(0)} ms</span>
+            </>
           ) : (
-            <span className="text-emerald-700 dark:text-emerald-400">
-              {lang === 'zh' ? '实时叠加结果' : 'Live Overlay Result'}
+            <span className="text-amber-600 dark:text-amber-400">
+              {lang === 'zh' ? '待执行分割' : 'Ready to segment'}
             </span>
           )}
           {importRep?.scaleBarCropped && (
-            <span className="text-slate-500 dark:text-slate-400 hidden lg:inline">
-              · {lang === 'zh' ? `已裁切 ${importRep.croppedBarPx}px` : `Cropped ${importRep.croppedBarPx}px`}
+            <span className="text-slate-400 hidden lg:inline">
+              · {lang === 'zh' ? `已裁 ${importRep.croppedBarPx}px` : `Crop ${importRep.croppedBarPx}px`}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           {cursorInfo ? (
             <span className="flex items-center gap-1.5 text-slate-900 dark:text-slate-200">
               <Crosshair className="w-3 h-3 text-blue-600 dark:text-cyan-400" />
               <span>
+                [{Math.round(cursorInfo.x)}, {Math.round(cursorInfo.y)}] px
+              </span>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <span>
                 ({(cursorInfo.x * specimen.calibration.pixelSize).toFixed(1)},{' '}
                 {(cursorInfo.y * specimen.calibration.pixelSize).toFixed(1)}) {specimen.calibration.spaceUnit}
               </span>
-              <span className="text-slate-400 dark:text-slate-500">·</span>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
               <span>I={cursorInfo.intensity.toFixed(0)}</span>
             </span>
           ) : (
             <span className="text-slate-500">
-              {specimen.calibration.pixelSize} {specimen.calibration.spaceUnit}/px
+              {viewWidth}×{viewHeight} px · {specimen.calibration.pixelSize} {specimen.calibration.spaceUnit}/px
             </span>
           )}
         </div>

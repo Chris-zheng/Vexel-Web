@@ -1,4 +1,5 @@
 import type {
+  AnnotationStroke,
   DetectionObject,
   Lang,
   OverlayShape,
@@ -6,6 +7,7 @@ import type {
   RunResult,
   Specimen,
   SummaryMetric,
+  TrainingRoiBox,
   UnifiedRecipe,
 } from '../types/vexel';
 
@@ -161,12 +163,13 @@ export function mapRecipeToPythonSem(recipe: UnifiedRecipe): {
           },
         });
         break;
+      case 'sem.multiscale_fusion':
       case 'preprocess.multiscale_fusion':
         processingSteps.push({
           op: 'multiscale_fusion',
           enabled: true,
           params: {
-            blend: Number(step.params.strength ?? step.params.blend ?? 0.65),
+            blend: Number(step.params.fusionStrength ?? step.params.strength ?? step.params.blend ?? 0.65),
             denoise: Number(step.params.denoiseSigma ?? step.params.denoise ?? 0.8),
           },
         });
@@ -424,4 +427,447 @@ export async function runPythonSemMeasure(
       ],
     },
   };
+}
+
+// ============================================================================
+// Phase 2 Deep Learning HTTP Bridge (`vexel.server.dl_api`)
+// ============================================================================
+
+export type PythonUnetArch = 'unet_xs' | 'unet_s' | 'unet_m';
+
+export interface PythonDlEnvironmentInfo {
+  device?: string;
+  torch_available?: boolean;
+  torch_version?: string | null;
+  cuda_available?: boolean;
+  mps_available?: boolean;
+  gpu_name?: string | null;
+  gpu_vram_gb?: number | null;
+  onnxruntime_available?: boolean;
+  onnxruntime_providers?: string[];
+  [key: string]: unknown;
+}
+
+export interface PythonDlCapabilities {
+  engine: string;
+  version: string;
+  phase: number;
+  environment: PythonDlEnvironmentInfo;
+  can_train_roi: boolean;
+  can_infer_onnx: boolean;
+  can_prompt_sam: boolean;
+  active_train_job_id: string | null;
+  installed_models: Array<{
+    ref: string;
+    id: string;
+    version: string;
+    heads: string[];
+    sha256: string;
+    description: string;
+    has_checkpoint: boolean;
+  }>;
+  prompt_models: Array<{ ref: string; version: string; description: string }>;
+  allowlist: {
+    archs: PythonUnetArch[];
+    lora_ranks: number[];
+    devices: string[];
+    epochs_range: [number, number];
+    patch_sizes: number[];
+    max_rois: number;
+  };
+}
+
+export interface PythonRoiAnnotationPayload {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  polygons: Array<Array<[number, number]>>;
+  note: string;
+}
+
+export interface PythonRoiTrainEpochPoint {
+  epoch: number;
+  total_epochs: number;
+  train_loss: number;
+  val_loss: number;
+  val_f1: number;
+  val_mean_iou: number;
+  elapsed_sec: number;
+  lr: number;
+}
+
+export interface PythonRoiTrainResultSummary {
+  model_ref: string;
+  device: string;
+  arch: PythonUnetArch;
+  parameters_m: number;
+  trainable_parameters_m: number;
+  epochs_run: number;
+  best_epoch: number;
+  best_val_loss: number;
+  scores: {
+    f1?: number;
+    precision?: number;
+    recall?: number;
+    mean_iou?: number;
+    merged?: number;
+    split?: number;
+    count_error?: number;
+    diameter_error?: number;
+  };
+  elapsed_sec: number;
+  peak_rss_mb: number;
+  peak_vram_mb: number;
+  onnx_bytes: number;
+  onnx_sha256: string;
+  stopped: string;
+  registered: boolean;
+  split_notes?: string[];
+}
+
+export interface PythonRoiTrainJob {
+  job_id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  created_at: number;
+  config: {
+    model_id: string;
+    version: string;
+    arch: PythonUnetArch;
+    epochs: number;
+    patch_size: number;
+    freeze_encoder: boolean;
+    lora_rank: number;
+    roi_count: number;
+    total_instances: number;
+  };
+  progress: Partial<PythonRoiTrainEpochPoint>;
+  history: PythonRoiTrainEpochPoint[];
+  result: PythonRoiTrainResultSummary | null;
+  onnx_ready: boolean;
+  onnx_sha256: string | null;
+  onnx_download_url: string | null;
+  error: string | null;
+}
+
+export interface PythonSamPredictResult {
+  engine: string;
+  model_ref: string;
+  crop: [number, number, number, number];
+  predicted_iou: number;
+  area_px: number;
+  polygons: Array<Array<[number, number]>>;
+  latency_ms: number;
+}
+
+export interface PythonInstanceInferResult {
+  engine: string;
+  version: string;
+  model_ref: string;
+  sha256: string;
+  image: { width: number; height: number; sha256: string };
+  unit: string;
+  summary: Array<{ key: string; label: string; value: number | string | null; unit: string; kind: string }>;
+  objects: Array<{
+    id: number;
+    x_px: number;
+    y_px: number;
+    area_px: number;
+    area: number;
+    diameter: number;
+    circularity: number;
+    unit: string;
+  }>;
+  shapes: Array<{
+    kind: string;
+    points: Array<[number, number]>;
+    color: string;
+    anchor?: [number, number];
+    label?: string;
+    object_id?: number;
+  }>;
+  timing: {
+    inference_ms: number;
+    postprocess_ms: number;
+    total_ms: number;
+  };
+}
+
+function buildDlHeaders(apiToken?: string, includeJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  const trimmed = apiToken?.trim();
+  if (trimmed) headers['Authorization'] = `Bearer ${trimmed}`;
+  return headers;
+}
+
+/**
+ * Convert frontend TrainingRoiBox[] + AnnotationStroke[] into the Python Phase 2
+ * `/api/v1/dl/train/roi` payload (`RoiAnnotationPayload`: `{ id, x, y, width, height, polygons, note }`).
+ * Excludes background strokes (`classId === 2`) and enforces `width/height >= 32`.
+ */
+export function buildRoiPolygonsPayload(
+  rois: TrainingRoiBox[],
+  strokes: AnnotationStroke[]
+): PythonRoiAnnotationPayload[] {
+  const fgStrokes = strokes.filter((s) => s.classId !== 2 && s.points.length >= 3);
+  const items: PythonRoiAnnotationPayload[] = [];
+
+  for (const r of rois) {
+    const rw = Math.round(r.rect.width);
+    const rh = Math.round(r.rect.height);
+    if (rw < 32 || rh < 32) continue;
+    const x0 = Math.max(0, Math.round(r.rect.x));
+    const y0 = Math.max(0, Math.round(r.rect.y));
+    const x1 = x0 + rw;
+    const y1 = y0 + rh;
+    const polygons: Array<Array<[number, number]>> = [];
+
+    for (const s of fgStrokes) {
+      let inside = false;
+      for (const [px, py] of s.points) {
+        if (px >= x0 && px <= x1 && py >= y0 && py <= y1) {
+          inside = true;
+          break;
+        }
+      }
+      if (!inside) continue;
+      const poly: Array<[number, number]> = s.points.map(([px, py]) => [
+        Math.round(px * 100) / 100,
+        Math.round(py * 100) / 100,
+      ]);
+      if (poly.length >= 3) {
+        polygons.push(poly);
+      }
+    }
+
+    items.push({
+      id: (r.id || `roi_${items.length + 1}`).slice(0, 64),
+      x: x0,
+      y: y0,
+      width: rw,
+      height: rh,
+      polygons,
+      note: (r.label || '').slice(0, 160),
+    });
+  }
+
+  return items;
+}
+
+/** Query Phase 2 DL hardware & model capabilities (`GET /api/v1/dl/capabilities`). */
+export async function fetchPythonDlCapabilities(
+  baseUrl: string,
+  apiToken?: string
+): Promise<{ ok: boolean; data?: PythonDlCapabilities; error?: string }> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (!clean) return { ok: false, error: 'Missing Python engine URL' };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`${clean}/api/v1/dl/capabilities`, {
+      method: 'GET',
+      headers: buildDlHeaders(apiToken, false),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      const txt = await res.text();
+      return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 160)}` };
+    }
+    const data = (await res.json()) as PythonDlCapabilities;
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Run real SAM 2.1 interactive click-to-outline on the Python DL engine (`POST /api/v1/dl/sam/predict`). */
+export async function predictPythonSam(
+  baseUrl: string,
+  specimen: Specimen,
+  prompts: Array<{ x: number; y: number; label: 0 | 1 }>,
+  options: {
+    workingGray?: Float32Array;
+    view?: [number, number, number, number];
+    threshold?: number;
+    modelRef?: string | null;
+    apiToken?: string;
+  } = {}
+): Promise<PythonSamPredictResult> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const pixels = options.workingGray ?? specimen.gray;
+  const payload: Record<string, unknown> = {
+    pixels: float32ToBase64(pixels),
+    width: specimen.width,
+    height: specimen.height,
+    points: prompts.map((p) => [p.x, p.y]),
+    labels: prompts.map((p) => p.label),
+    threshold: options.threshold ?? 0.0,
+  };
+  if (options.view) payload.view = options.view;
+  if (options.modelRef) payload.model_ref = options.modelRef;
+
+  const res = await fetch(`${clean}/api/v1/dl/sam/predict`, {
+    method: 'POST',
+    headers: buildDlHeaders(options.apiToken, true),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python SAM HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as PythonSamPredictResult;
+}
+
+/** Submit an asynchronous Multi-ROI few-shot U-Net training job (`POST /api/v1/dl/train/roi`). */
+export async function submitPythonRoiTrainJob(
+  baseUrl: string,
+  specimen: Specimen,
+  rois: TrainingRoiBox[],
+  strokes: AnnotationStroke[],
+  options: {
+    workingGray?: Float32Array;
+    modelId?: string;
+    version?: string;
+    arch?: PythonUnetArch;
+    epochs?: number;
+    lr?: number;
+    freezeEncoder?: boolean;
+    loraRank?: number;
+    baseModelRef?: string | null;
+    registerModel?: boolean;
+    apiToken?: string;
+  } = {}
+): Promise<PythonRoiTrainJob> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const roiAnnotations = buildRoiPolygonsPayload(rois, strokes);
+  const annotatedRois = roiAnnotations.filter((r) => r.polygons.length > 0);
+  if (annotatedRois.length === 0) {
+    throw new Error('At least one ROI (>=32x32 px) with annotated particle polygons is required.');
+  }
+
+  const pixels = options.workingGray ?? specimen.gray;
+  const payload = {
+    pixels: float32ToBase64(pixels),
+    width: specimen.width,
+    height: specimen.height,
+    crop_rows: specimen.calibration.cropRows ?? null,
+    rois: roiAnnotations,
+    model_id: options.modelId ?? 'sem-roi-unet',
+    version: options.version ?? '1.0',
+    arch: options.arch ?? 'unet_xs',
+    epochs: options.epochs ?? 28,
+    lr: options.lr ?? 2e-3,
+    freeze_encoder: options.freezeEncoder ?? true,
+    lora_rank: options.loraRank ?? 8,
+    base_model_ref: options.baseModelRef ?? null,
+    register_model: options.registerModel ?? true,
+  };
+
+  const res = await fetch(`${clean}/api/v1/dl/train/roi`, {
+    method: 'POST',
+    headers: buildDlHeaders(options.apiToken, true),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python train submit HTTP ${res.status}: ${txt.slice(0, 220)}`);
+  }
+  return (await res.json()) as PythonRoiTrainJob;
+}
+
+/** Poll status & epoch telemetry of a Python Multi-ROI training job (`GET /api/v1/dl/train/jobs/{jobId}`). */
+export async function getPythonRoiTrainJob(
+  baseUrl: string,
+  jobId: string,
+  apiToken?: string
+): Promise<PythonRoiTrainJob> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${clean}/api/v1/dl/train/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'GET',
+    headers: buildDlHeaders(apiToken, false),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python job status HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as PythonRoiTrainJob;
+}
+
+/** Cooperatively cancel an in-flight Python training job (`POST /api/v1/dl/train/jobs/{jobId}/cancel`). */
+export async function cancelPythonRoiTrainJob(
+  baseUrl: string,
+  jobId: string,
+  apiToken?: string
+): Promise<void> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  await fetch(`${clean}/api/v1/dl/train/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    headers: buildDlHeaders(apiToken, false),
+  });
+}
+
+/** Download the exported `.onnx` model binary produced by a completed Python training job. */
+export async function downloadPythonTrainedOnnx(
+  baseUrl: string,
+  jobId: string,
+  apiToken?: string
+): Promise<{ bytes: ArrayBuffer; sha256Header: string | null }> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${clean}/api/v1/dl/train/jobs/${encodeURIComponent(jobId)}/onnx`, {
+    method: 'GET',
+    headers: buildDlHeaders(apiToken, false),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python ONNX download HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  const sha256Header = res.headers.get('X-Vexel-Sha256');
+  const bytes = await res.arrayBuffer();
+  return { bytes, sha256Header };
+}
+
+/** Execute server-side tiled ONNX instance inference (`POST /api/v1/dl/infer/instances`). */
+export async function runPythonInstanceInference(
+  baseUrl: string,
+  specimen: Specimen,
+  modelRef: string,
+  options: {
+    workingGray?: Float32Array;
+    tileSize?: number;
+    overlap?: number;
+    fgThreshold?: number;
+    seedThreshold?: number;
+    minArea?: number;
+    apiToken?: string;
+  } = {}
+): Promise<PythonInstanceInferResult> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const pixels = options.workingGray ?? specimen.gray;
+  const payload = {
+    pixels: float32ToBase64(pixels),
+    width: specimen.width,
+    height: specimen.height,
+    crop_rows: specimen.calibration.cropRows ?? null,
+    pixel_size: specimen.calibration.confirmed ? specimen.calibration.pixelSize : null,
+    unit: specimen.calibration.spaceUnit,
+    model_ref: modelRef,
+    tile_size: options.tileSize ?? 512,
+    overlap: options.overlap ?? 48,
+    fg_threshold: options.fgThreshold ?? 0.5,
+    seed_threshold: options.seedThreshold ?? 0.55,
+    min_area: options.minArea ?? 12,
+  };
+  const res = await fetch(`${clean}/api/v1/dl/infer/instances`, {
+    method: 'POST',
+    headers: buildDlHeaders(options.apiToken, true),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python instance infer HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as PythonInstanceInferResult;
 }

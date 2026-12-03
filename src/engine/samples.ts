@@ -1628,6 +1628,8 @@ export function applyVisionInspectionToSpecimen(
 
 export interface ScaleBarSnapResult {
   snapped: boolean;
+  startSnapped?: boolean;
+  endSnapped?: boolean;
   p1: [number, number];
   p2: [number, number];
   lengthPx: number;
@@ -1635,10 +1637,284 @@ export interface ScaleBarSnapResult {
   confidence?: number;
 }
 
+export interface ScaleBarPointSnapResult {
+  snapped: boolean;
+  point: [number, number];
+  polarity?: 'bright' | 'dark';
+  axis?: 'horizontal' | 'vertical';
+  side?: 'left' | 'right' | 'top' | 'bottom';
+  confidence?: number;
+}
+
+/**
+ * Magnetically detects a single scale-bar endpoint (left/right tip of a horizontal bar or
+ * top/bottom tip of a vertical bar) within a compact local search window around `pt`.
+ * Enables live hover lock on the start endpoint before dragging as well as independent
+ * dual-endpoint snapping on ticked or interrupted scale bars.
+ */
+export function snapSinglePointToScaleBarEdge(
+  gray: Float32Array,
+  width: number,
+  height: number,
+  pt: [number, number],
+  options: { radius?: number; preferAxis?: 'horizontal' | 'vertical' } = {}
+): ScaleBarPointSnapResult {
+  const radius = Math.max(8, Math.min(24, options.radius ?? 14));
+  if (width < 16 || height < 16) {
+    return { snapped: false, point: pt };
+  }
+  const px = Math.max(0, Math.min(width - 1, pt[0]));
+  const py = Math.max(0, Math.min(height - 1, pt[1]));
+
+  const scanAxis = (axis: 'horizontal' | 'vertical'): ScaleBarPointSnapResult | null => {
+    const isH = axis === 'horizontal';
+    const uLen = isH ? width : height;
+    const vLen = isH ? height : width;
+    const u0Pt = isH ? px : py;
+    const v0Pt = isH ? py : px;
+
+    const getUV = (u: number, v: number): number => {
+      const cu = Math.max(0, Math.min(uLen - 1, u));
+      const cv = Math.max(0, Math.min(vLen - 1, v));
+      return isH ? gray[cv * width + cu] : gray[cu * width + cv];
+    };
+
+    const uWinMin = Math.max(1, Math.floor(u0Pt - radius - 12));
+    const uWinMax = Math.min(uLen - 2, Math.ceil(u0Pt + radius + 12));
+    const vWinMin = Math.max(1, Math.floor(v0Pt - radius));
+    const vWinMax = Math.min(vLen - 2, Math.ceil(v0Pt + radius));
+
+    if (uWinMax - uWinMin < 10 || vWinMax - vWinMin < 3) return null;
+
+    const samples: number[] = [];
+    for (let v = vWinMin; v <= vWinMax; v++) {
+      for (let u = uWinMin; u <= uWinMax; u += 2) {
+        samples.push(getUV(u, v));
+      }
+    }
+    if (samples.length < 16) return null;
+    samples.sort((a, b) => a - b);
+    const q = (p: number) =>
+      samples[Math.max(0, Math.min(samples.length - 1, Math.floor(p * (samples.length - 1))))];
+    const p02 = q(0.02);
+    const p50 = q(0.5);
+    const p98 = q(0.98);
+    const dyn = p98 - p02;
+    if (dyn < 36) return null;
+
+    interface TipCand {
+      v: number;
+      edgeU: number;
+      side: 'start' | 'end'; // 'start' = bar extends +u (left tip); 'end' = bar extends -u (right tip)
+      polarity: 'bright' | 'dark';
+      step: number;
+      vertContrast: number;
+      score: number;
+    }
+
+    const tips: TipCand[] = [];
+
+    for (const polarity of ['bright', 'dark'] as const) {
+      const isBright = polarity === 'bright';
+      const thresh = isBright
+        ? Math.max(p50 + dyn * 0.3, p98 - Math.min(35, dyn * 0.28))
+        : Math.min(p50 - dyn * 0.3, p02 + Math.min(35, dyn * 0.28));
+
+      for (let v = vWinMin; v <= vWinMax; v++) {
+        let runStart = -1;
+        for (let u = uWinMin; u <= uWinMax + 1; u++) {
+          const hit = u <= uWinMax && (isBright ? getUV(u, v) >= thresh : getUV(u, v) <= thresh);
+          if (hit && runStart === -1) {
+            runStart = u;
+          } else if (!hit && runStart !== -1) {
+            const runEnd = u - 1;
+            const len = runEnd - runStart + 1;
+            if (len >= 6) {
+              const checkTip = (edgeU: number, side: 'start' | 'end') => {
+                // Must genuinely terminate inside window (not clipped by window boundary)
+                if (side === 'start' && runStart <= uWinMin) return;
+                if (side === 'end' && runEnd >= uWinMax) return;
+                const du = Math.abs(edgeU - u0Pt);
+                if (du > radius) return;
+
+                const dirIn = side === 'start' ? 1 : -1;
+                let inSum = 0;
+                let inCnt = 0;
+                let outSum = 0;
+                let outCnt = 0;
+                const probeLen = Math.min(10, Math.max(5, len - 1));
+                for (let k = 1; k <= probeLen; k++) {
+                  const iu = edgeU + dirIn * k;
+                  if (iu >= 0 && iu < uLen) {
+                    inSum += getUV(iu, v);
+                    inCnt++;
+                  }
+                }
+                for (let k = 2; k <= 5; k++) {
+                  const ou = edgeU - dirIn * k;
+                  if (ou >= 0 && ou < uLen) {
+                    outSum += getUV(ou, v);
+                    outCnt++;
+                  }
+                }
+                if (inCnt < 4 || outCnt < 2) return;
+                const inMean = inSum / inCnt;
+                const outMean = outSum / outCnt;
+                const step = isBright ? inMean - outMean : outMean - inMean;
+                if (step < 32) return;
+
+                // Verify bar has vertical contrast above or below its body (not a solid region edge)
+                let vertContrast = 0;
+                for (const dv of [-5, -3, 3, 5]) {
+                  const vv = v + dv;
+                  if (vv < 0 || vv >= vLen) continue;
+                  let bSum = 0;
+                  let bCnt = 0;
+                  for (let k = 2; k <= Math.min(10, len); k += 2) {
+                    const iu = edgeU + dirIn * k;
+                    if (iu >= 0 && iu < uLen) {
+                      bSum += getUV(iu, vv);
+                      bCnt++;
+                    }
+                  }
+                  if (bCnt > 0) {
+                    const diff = isBright ? inMean - bSum / bCnt : bSum / bCnt - inMean;
+                    if (diff > vertContrast) vertContrast = diff;
+                  }
+                }
+                if (vertContrast < 26) return;
+
+                const distFit = Math.exp(-(du * du + (v - v0Pt) * (v - v0Pt)) / (radius * radius * 0.75));
+                const score = (step / 255) * 0.45 + (vertContrast / 255) * 0.25 + distFit * 0.3;
+                tips.push({ v, edgeU, side, polarity, step, vertContrast, score });
+              };
+
+              checkTip(runStart, 'start');
+              checkTip(runEnd, 'end');
+            }
+            runStart = -1;
+          }
+        }
+      }
+    }
+
+    if (tips.length === 0) return null;
+
+    // Group vertically adjacent tip candidates (bar thickness 1..18 px)
+    let bestGroup: TipCand[] = [];
+    let bestScore = -1;
+    const used = new Uint8Array(tips.length);
+    for (let i = 0; i < tips.length; i++) {
+      if (used[i]) continue;
+      const seed = tips[i];
+      const grp: TipCand[] = [seed];
+      used[i] = 1;
+      for (let j = i + 1; j < tips.length; j++) {
+        if (used[j]) continue;
+        const o = tips[j];
+        if (
+          o.polarity === seed.polarity &&
+          o.side === seed.side &&
+          Math.abs(o.edgeU - seed.edgeU) <= 2 &&
+          Math.abs(o.v - seed.v) <= 16
+        ) {
+          grp.push(o);
+          used[j] = 1;
+        }
+      }
+      const thickness = grp.length;
+      if (thickness > 18) continue;
+      const meanScore = grp.reduce((a, b) => a + b.score, 0) / thickness;
+      const thickBonus = Math.min(1.3, 0.92 + Math.min(thickness, 8) * 0.055);
+      const total = meanScore * thickBonus;
+      if (total > bestScore) {
+        bestScore = total;
+        bestGroup = grp;
+      }
+    }
+
+    if (bestGroup.length === 0 || bestScore < 0.28) return null;
+
+    const polarity = bestGroup[0].polarity;
+    const side = bestGroup[0].side;
+    const isBright = polarity === 'bright';
+    const vMin = Math.min(...bestGroup.map((g) => g.v));
+    const vMax = Math.max(...bestGroup.map((g) => g.v));
+    const vCenter = (vMin + vMax) * 0.5;
+    const uMed = Math.round(bestGroup.reduce((a, b) => a + b.edgeU, 0) / bestGroup.length);
+
+    // 1D averaged profile across bar thickness rows for sub-pixel 50% crossing
+    const profU0 = Math.max(0, uMed - 6);
+    const profU1 = Math.min(uLen - 1, uMed + 6);
+    const profLen = profU1 - profU0 + 1;
+    const prof = new Float32Array(profLen);
+    const rowCount = vMax - vMin + 1;
+    for (let u = profU0; u <= profU1; u++) {
+      let s = 0;
+      for (let v = vMin; v <= vMax; v++) s += getUV(u, v);
+      prof[u - profU0] = s / rowCount;
+    }
+
+    let subU = side === 'start' ? uMed - 0.5 : uMed + 0.5;
+    if (side === 'start') {
+      const bg = (prof[0] + prof[Math.min(1, profLen - 1)] + prof[Math.min(2, profLen - 1)]) / 3;
+      const bar =
+        (prof[profLen - 1] + prof[Math.max(0, profLen - 2)] + prof[Math.max(0, profLen - 3)]) / 3;
+      const mid = (bg + bar) * 0.5;
+      for (let k = 0; k < profLen - 1; k++) {
+        const a = prof[k];
+        const b = prof[k + 1];
+        if (isBright ? a <= mid && b >= mid && b > a : a >= mid && b <= mid && a > b) {
+          subU = profU0 + k + (mid - a) / (b - a);
+          break;
+        }
+      }
+    } else {
+      const bar = (prof[0] + prof[Math.min(1, profLen - 1)] + prof[Math.min(2, profLen - 1)]) / 3;
+      const bg =
+        (prof[profLen - 1] + prof[Math.max(0, profLen - 2)] + prof[Math.max(0, profLen - 3)]) / 3;
+      const mid = (bg + bar) * 0.5;
+      for (let k = profLen - 1; k > 0; k--) {
+        const a = prof[k - 1];
+        const b = prof[k];
+        if (isBright ? a >= mid && b <= mid && a > b : a <= mid && b >= mid && b > a) {
+          subU = profU0 + (k - 1) + (mid - a) / (b - a);
+          break;
+        }
+      }
+    }
+
+    const snappedPt: [number, number] = isH
+      ? [Number(subU.toFixed(2)), Number(vCenter.toFixed(2))]
+      : [Number(vCenter.toFixed(2)), Number(subU.toFixed(2))];
+
+    return {
+      snapped: true,
+      point: snappedPt,
+      polarity,
+      axis,
+      side: isH ? (side === 'start' ? 'left' : 'right') : side === 'start' ? 'top' : 'bottom',
+      confidence: Number(Math.min(0.99, bestScore).toFixed(2)),
+    };
+  };
+
+  if (options.preferAxis) {
+    return scanAxis(options.preferAxis) ?? { snapped: false, point: pt };
+  }
+  const hRes = scanAxis('horizontal');
+  const vRes = scanAxis('vertical');
+  if (hRes && vRes) {
+    return (hRes.confidence ?? 0) >= (vRes.confidence ?? 0) ? hRes : vRes;
+  }
+  return hRes ?? vRes ?? { snapped: false, point: pt };
+}
+
 /**
  * Magnetically snaps a user's rough manual calibration stroke (`p1 -> p2`) onto the exact
  * sub-pixel start and end edges of the nearest high-contrast scale bar inside a local corridor.
  * Supports bright-on-dark, dark-on-bright, haloed bars, and end-tick bars (both horizontal & vertical).
+ * If the full-bar corridor check does not match (e.g., interrupted/ticked bars or partial drag),
+ * symmetrically refines BOTH `p1` and `p2` independently via `snapSinglePointToScaleBarEdge`.
  */
 export function snapManualLineToScaleBar(
   gray: Float32Array,
@@ -1651,10 +1927,53 @@ export function snapManualLineToScaleBar(
   const dy = p2[1] - p1[1];
   const userLen = Math.hypot(dx, dy);
   if (userLen < 8 || width < 16 || height < 16) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return { snapped: false, startSnapped: false, endSnapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
   }
 
   const isHorizontal = Math.abs(dx) >= Math.abs(dy);
+
+  // Symmetric dual-endpoint fallback when full-bar corridor fails (e.g., ticked/interrupted bar or partial drag)
+  const fallbackEndpointSnap = (): ScaleBarSnapResult => {
+    const axis = isHorizontal ? 'horizontal' : 'vertical';
+    const s1 = snapSinglePointToScaleBarEdge(gray, width, height, p1, { preferAxis: axis });
+    const s2 = snapSinglePointToScaleBarEdge(gray, width, height, p2, { preferAxis: axis });
+    if (!s1.snapped && !s2.snapped) {
+      return {
+        snapped: false,
+        startSnapped: false,
+        endSnapped: false,
+        p1,
+        p2,
+        lengthPx: Number(userLen.toFixed(1)),
+      };
+    }
+    let outP1: [number, number] = s1.snapped ? s1.point : p1;
+    let outP2: [number, number] = s2.snapped ? s2.point : p2;
+    // Align centerline when both ends snapped on the same horizontal/vertical bar
+    if (s1.snapped && s2.snapped) {
+      if (isHorizontal && Math.abs(outP1[1] - outP2[1]) <= 6) {
+        const midY = Number(((outP1[1] + outP2[1]) * 0.5).toFixed(2));
+        outP1 = [outP1[0], midY];
+        outP2 = [outP2[0], midY];
+      } else if (!isHorizontal && Math.abs(outP1[0] - outP2[0]) <= 6) {
+        const midX = Number(((outP1[0] + outP2[0]) * 0.5).toFixed(2));
+        outP1 = [midX, outP1[1]];
+        outP2 = [midX, outP2[1]];
+      }
+    }
+    const len = Math.hypot(outP2[0] - outP1[0], outP2[1] - outP1[1]);
+    return {
+      snapped: true,
+      startSnapped: s1.snapped,
+      endSnapped: s2.snapped,
+      p1: outP1,
+      p2: outP2,
+      lengthPx: Number(len.toFixed(1)),
+      polarity: s1.polarity ?? s2.polarity,
+      confidence: Number(Math.max(s1.confidence ?? 0, s2.confidence ?? 0).toFixed(2)),
+    };
+  };
+
   // Work in axis-aligned coordinates: u = along bar, v = perpendicular to bar
   const uLenImg = isHorizontal ? width : height;
   const vLenImg = isHorizontal ? height : width;
@@ -1682,7 +2001,7 @@ export function snapManualLineToScaleBar(
   const vEnd = Math.min(vLenImg - 2, Math.ceil(vMidUser + vPad));
 
   if (uEnd - uStart < 10 || vEnd - vStart < 3) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
 
   // Compute local intensity percentiles inside the search corridor for adaptive thresholding
@@ -1694,16 +2013,16 @@ export function snapManualLineToScaleBar(
   }
   corridorSamples.sort((a, b) => a - b);
   if (corridorSamples.length < 16) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
   const q = (p: number) =>
     corridorSamples[Math.max(0, Math.min(corridorSamples.length - 1, Math.floor(p * (corridorSamples.length - 1))))];
-  const p10 = q(0.1);
+  const p02 = q(0.02);
   const p50 = q(0.5);
-  const p90 = q(0.9);
-  const dyn = p90 - p10;
+  const p98 = q(0.98);
+  const dyn = p98 - p02;
   if (dyn < 38) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
 
   interface RunCand {
@@ -1724,8 +2043,8 @@ export function snapManualLineToScaleBar(
   const scanPolarity = (polarity: 'bright' | 'dark') => {
     const isBright = polarity === 'bright';
     const thresh = isBright
-      ? Math.max(p50 + dyn * 0.32, p90 - Math.min(35, dyn * 0.25))
-      : Math.min(p50 - dyn * 0.32, p10 + Math.min(35, dyn * 0.25));
+      ? Math.max(p50 + dyn * 0.32, p98 - Math.min(35, dyn * 0.25))
+      : Math.min(p50 - dyn * 0.32, p02 + Math.min(35, dyn * 0.25));
 
     for (let v = vStart; v <= vEnd; v++) {
       let runStart = -1;
@@ -1824,7 +2143,7 @@ export function snapManualLineToScaleBar(
   scanPolarity('dark');
 
   if (cands.length === 0) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
 
   // Group vertically adjacent matching runs of the same polarity (bar thickness 1..18 px)
@@ -1862,7 +2181,7 @@ export function snapManualLineToScaleBar(
   }
 
   if (bestGroup.length === 0 || bestGroupScore < 0.24) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
 
   const polarity = bestGroup[0].polarity;
@@ -1925,7 +2244,7 @@ export function snapManualLineToScaleBar(
 
   const snappedSpan = subRight - subLeft;
   if (!Number.isFinite(snappedSpan) || snappedSpan < 6) {
-    return { snapped: false, p1, p2, lengthPx: Number(userLen.toFixed(1)) };
+    return fallbackEndpointSnap();
   }
 
   // Preserve original user drag direction (left->right vs right->left)
@@ -1942,6 +2261,8 @@ export function snapManualLineToScaleBar(
 
   return {
     snapped: true,
+    startSnapped: true,
+    endSnapped: true,
     p1: snappedP1,
     p2: snappedP2,
     lengthPx: Number(snappedSpan.toFixed(1)),
@@ -2027,6 +2348,90 @@ export function loadKidneySectionSpecimen(
         sha256,
         descriptionZh: '肾组织切片电镜图：含两个具暗色细胞膜边界的大圆形细胞及内部暗色细胞核，用于演示「先母区外边界 → 再域内受限子区分割 → 核/细胞面积占比」层级工作流。',
         descriptionEn: 'Kidney tissue section micrograph with two large circular membrane-bound cells and internal dark nuclei, demonstrating parent-to-subregion constrained segmentation and nucleus/cell area ratio metrology.',
+      });
+    };
+    img.onerror = () => reject(new Error(`Failed to load specimen image: ${imageUrl}`));
+    img.src = imageUrl;
+  });
+}
+
+/**
+ * Load the real negative-stain TEM Encapsulin nanocages micrograph (`/assets/aistudio/image_733e4fdf.png`)
+ * into a Vexel Specimen pre-tagged with the `encapsulin_nanocages` adaptive concentric-ring workflow.
+ */
+export function loadEncapsulinSpecimen(
+  imageUrl = '/assets/aistudio/image_733e4fdf.png'
+): Promise<Specimen> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (width < 8 || height < 8) {
+        reject(new Error('Invalid encapsulin specimen dimensions'));
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas 2D context unavailable'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const imgData = ctx.getImageData(0, 0, width, height);
+      const rgba = new Uint8ClampedArray(imgData.data);
+      const gray = new Float32Array(width * height);
+      for (let i = 0; i < width * height; i++) {
+        gray[i] = 0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2];
+      }
+      const sampleStr = Array.from(rgba.subarray(0, Math.min(2048, rgba.length))).join(',');
+      const sha256 = fastSha256Hex(`encapsulin_tem_${width}x${height}_${sampleStr}`);
+      resolve({
+        id: 'sample_encapsulin_nanocages',
+        name: 'encapsulin_nanocages_tem.png',
+        modality: 'sem',
+        subType: 'sem_particles',
+        width,
+        height,
+        frames: 1,
+        channels: 1,
+        rgba,
+        gray,
+        calibration: {
+          pixelSize: 1,
+          spaceUnit: 'px',
+          source: 'none',
+          confirmed: true,
+        },
+        importReport: {
+          recognized: true,
+          sceneType: 'sem_metrology',
+          sceneLabelZh: '负染 TEM · 封装蛋白 Encapsulin 同心环笼',
+          sceneLabelEn: 'Negative-Stain TEM · Encapsulin Nanocages',
+          confidence: 0.97,
+          source: 'local',
+          reasonZh: '检测到亮背底密集排布的近圆形 Encapsulin 封装蛋白（外暗影环 + 内层蛋白膜 + 深色包裹颗粒），匹配「封装蛋白 Encapsulin」跨图自适应同心环工作流。',
+          reasonEn: 'Detected densely packed circular Encapsulin nanocages on bright TEM background (dark outer rim + inner shell + dark cargo); matched to the adaptive Encapsulin concentric-ring workflow.',
+          hasDataBar: false,
+          barPosition: 'none',
+          croppedBarPx: 0,
+          originalWidth: width,
+          originalHeight: height,
+          scaleBarDetected: false,
+          scaleBarPx: null,
+          scaleBarValue: null,
+          scaleBarUnit: null,
+          scaleBarCropped: false,
+          suggestedRecipeId: 'encapsulin_nanocages',
+          fileFormat: 'PNG',
+          bitDepth: 8,
+        },
+        sha256,
+        descriptionZh: '负染 TEM 封装蛋白 Encapsulin 实拍图：含约 90 个不同尺寸与衬度的密集贴靠封装蛋白，用于运行并保存跨图自适应同心环分割工作流。',
+        descriptionEn: 'Negative-stain TEM Encapsulin nanocage micrograph (~90 tightly packed cages across mixed sizes and contrast) pre-matched to the cross-image adaptive concentric-ring workflow.',
       });
     };
     img.onerror = () => reject(new Error(`Failed to load specimen image: ${imageUrl}`));

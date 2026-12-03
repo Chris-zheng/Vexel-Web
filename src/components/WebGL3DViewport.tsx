@@ -7,40 +7,26 @@ import {
   Box,
   ChevronDown,
   ChevronUp,
-  Layers,
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
 import type {
   Lang,
-  OccludedDisplayMode,
-  RoiRect,
-  RunResult,
-  Specimen,
   VolumeAnalysisResult,
   VolumeStackDataset,
 } from '../types/vexel';
-import { computeSurfaceRoughness } from '../engine/volume3d';
 import { probeHardwareAcceleration } from '../engine/webgpuProbe';
 
-export type Viewport3DMode = 'volume3d' | 'surface25d';
+export type Viewport3DMode = 'volume3d';
 export type VolumeRenderStyle = 'mip' | 'alpha' | 'iso';
 export type VolumeColormap = 'cyan_bio' | 'gray' | 'viridis' | 'magma';
-export type SurfaceShadingMode = 'sem' | 'elevation' | 'wireframe';
 
 interface WebGL3DViewportProps {
   lang: Lang;
-  mode: Viewport3DMode;
-  onChangeMode?: (mode: Viewport3DMode) => void;
   volume: VolumeStackDataset | null;
   volumeAnalysis: VolumeAnalysisResult | null;
   selectedVolumeObjectId: number | null;
   onSelectVolumeObject: (id: number | null) => void;
-  specimen: Specimen;
-  runResult: RunResult | null;
-  roi: RoiRect | null;
-  selected2DObjectId?: number | null;
-  occludedDisplayMode?: OccludedDisplayMode;
 }
 
 const VOLUME_VERT = /* glsl */ `
@@ -318,42 +304,12 @@ void main() {
 }
 `;
 
-function elevationRgb(t: number): [number, number, number] {
-  const v = Math.max(0, Math.min(1, t));
-  const stops: Array<[number, number, number, number]> = [
-    [0.0, 0.05, 0.09, 0.19],
-    [0.25, 0.06, 0.45, 0.57],
-    [0.52, 0.08, 0.72, 0.51],
-    [0.78, 0.95, 0.62, 0.06],
-    [1.0, 0.99, 0.95, 0.78],
-  ];
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (v <= b[0]) {
-      const f = (v - a[0]) / Math.max(1e-6, b[0] - a[0]);
-      return [
-        a[1] + (b[1] - a[1]) * f,
-        a[2] + (b[2] - a[2]) * f,
-        a[3] + (b[3] - a[3]) * f,
-      ];
-    }
-  }
-  return [0.99, 0.95, 0.78];
-}
-
 export function WebGL3DViewport({
   lang,
-  mode,
-  onChangeMode,
   volume,
   volumeAnalysis,
   selectedVolumeObjectId,
   onSelectVolumeObject,
-  specimen,
-  runResult,
-  roi,
-  selected2DObjectId,
 }: WebGL3DViewportProps) {
   const mountRef = useRef<HTMLDivElement>(null);
 
@@ -371,14 +327,6 @@ export function WebGL3DViewport({
   const [sliceZ, setSliceZ] = useState(0.5);
   const [showSegMeshes, setShowSegMeshes] = useState(true);
   const [showLabelOverlay, setShowLabelOverlay] = useState(true);
-
-  // Surface 2.5D controls
-  const [surfaceShading, setSurfaceShading] = useState<SurfaceShadingMode>('sem');
-  const [zScale, setZScale] = useState(1.2);
-  const [surfaceClipX, setSurfaceClipX] = useState(1.0);
-  const [surfaceClipY, setSurfaceClipY] = useState(1.0);
-  const [show2DSegOverlay, setShow2DSegOverlay] = useState(true);
-  const [surfaceResolution, setSurfaceResolution] = useState<156 | 256 | 384>(156);
 
   // Dock & WebGL status
   const [dockOpen, setDockOpen] = useState(true);
@@ -405,7 +353,6 @@ export function WebGL3DViewport({
   const isInteractingRef = useRef(false);
 
   const volumeGroupRef = useRef<THREE.Group | null>(null);
-  const surfaceGroupRef = useRef<THREE.Group | null>(null);
   const segMeshesGroupRef = useRef<THREE.Group | null>(null);
   const volumeMatRef = useRef<THREE.ShaderMaterial | null>(null);
   const sliceMatsRef = useRef<THREE.ShaderMaterial[]>([]);
@@ -414,54 +361,16 @@ export function WebGL3DViewport({
   const labelTexRef = useRef<THREE.Data3DTexture | null>(null);
   const dummyLabelTexRef = useRef<THREE.Data3DTexture | null>(null);
   const boxSizeRef = useRef<THREE.Vector3>(new THREE.Vector3(2.2, 2.2, 1.4));
-  const surfaceClipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(-1, 0, 0), 2));
-  const surfaceClipPlaneYRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, 0, -1), 2));
-  const surfaceWorldDimsRef = useRef<{ w: number; h: number }>({ w: 2.4, h: 2.4 });
-
-  // Surface roughness calculation for 2.5D mode
-  const surfaceRoughness = useMemo(() => {
-    const fullW = specimen.width;
-    const fullH = specimen.calibration.cropRows ?? specimen.height;
-    const rx = roi ? Math.max(0, Math.min(fullW - 1, Math.round(roi.x))) : 0;
-    const ry = roi ? Math.max(0, Math.min(fullH - 1, Math.round(roi.y))) : 0;
-    const fovW = roi ? Math.max(16, Math.min(fullW - rx, Math.round(roi.width))) : fullW;
-    const fovH = roi ? Math.max(16, Math.min(fullH - ry, Math.round(roi.height))) : fullH;
-    const srcGray = runResult?.processedGray ?? specimen.gray;
-    const gw = 96;
-    const gh = Math.max(32, Math.round((gw * fovH) / Math.max(1, fovW)));
-    const vals = new Float32Array(gw * gh);
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (let y = 0; y < gh; y++) {
-      const sy = Math.min(fullH - 1, ry + Math.floor(((y + 0.5) / gh) * fovH));
-      for (let x = 0; x < gw; x++) {
-        const sx = Math.min(fullW - 1, rx + Math.floor(((x + 0.5) / gw) * fovW));
-        const v = srcGray[sy * fullW + sx] ?? 0;
-        vals[y * gw + x] = v;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
-      }
-    }
-    const span = Math.max(1, maxV - minV);
-    for (let i = 0; i < vals.length; i++) {
-      vals[i] = (vals[i] - minV) / span;
-    }
-    return computeSurfaceRoughness(vals, zScale * 10);
-  }, [specimen, runResult, roi, zScale]);
 
   const resetCamera = useCallback(() => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
-    if (mode === 'surface25d') {
-      cam.position.set(1.9, 1.85, 2.2);
-    } else {
-      cam.position.set(2.3, 1.7, 2.4);
-    }
+    cam.position.set(2.3, 1.7, 2.4);
     ctrl.target.set(0, 0, 0);
     ctrl.update();
     requestRenderRef.current();
-  }, [mode]);
+  }, []);
 
   // Initialize Three.js WebGL2 Scene ONCE
   useEffect(() => {
@@ -522,11 +431,9 @@ export function WebGL3DViewport({
     scene.add(grid);
 
     const volumeGroup = new THREE.Group();
-    const surfaceGroup = new THREE.Group();
     const segMeshesGroup = new THREE.Group();
     volumeGroup.add(segMeshesGroup);
     scene.add(volumeGroup);
-    scene.add(surfaceGroup);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -539,7 +446,6 @@ export function WebGL3DViewport({
     cameraRef.current = camera;
     controlsRef.current = controls;
     volumeGroupRef.current = volumeGroup;
-    surfaceGroupRef.current = surfaceGroup;
     segMeshesGroupRef.current = segMeshesGroup;
 
     // On-demand render loop (zero idle GPU usage)
@@ -676,12 +582,11 @@ export function WebGL3DViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Toggle visibility between Volume3D and Surface25D groups
+  // Keep Volume3D group visible
   useEffect(() => {
-    if (volumeGroupRef.current) volumeGroupRef.current.visible = mode === 'volume3d';
-    if (surfaceGroupRef.current) surfaceGroupRef.current.visible = mode === 'surface25d';
+    if (volumeGroupRef.current) volumeGroupRef.current.visible = true;
     requestRenderRef.current();
-  }, [mode]);
+  }, []);
 
   // Build / Update Volume3D Data3DTexture + Raymarching Cube + Tri-Planar Ortho-Slices
   useEffect(() => {
@@ -1027,237 +932,18 @@ export function WebGL3DViewport({
     requestRenderRef.current();
   }, [volume, volumeAnalysis, selectedVolumeObjectId, showSegMeshes]);
 
-  // Build High-Resolution 2.5D Displaced Surface Mesh from active 2D Specimen + optional 2D Segmentation Overlay
-  useEffect(() => {
-    const sGroup = surfaceGroupRef.current;
-    if (!sGroup) return;
-    while (sGroup.children.length > 0) {
-      const ch = sGroup.children.pop()!;
-      if (ch instanceof THREE.Mesh) {
-        ch.geometry.dispose();
-        if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
-        else ch.material.dispose();
-      }
-    }
-
-    const fullW = specimen.width;
-    const fullH = specimen.calibration.cropRows ?? specimen.height;
-    const rx = roi ? Math.max(0, Math.min(fullW - 1, Math.round(roi.x))) : 0;
-    const ry = roi ? Math.max(0, Math.min(fullH - 1, Math.round(roi.y))) : 0;
-    const fovW = roi ? Math.max(16, Math.min(fullW - rx, Math.round(roi.width))) : fullW;
-    const fovH = roi ? Math.max(16, Math.min(fullH - ry, Math.round(roi.height))) : fullH;
-
-    const segX = isSoftwareGl ? Math.min(156, surfaceResolution) : surfaceResolution;
-    const aspect = fovW / Math.max(1, fovH);
-    const segY = Math.max(40, Math.min(segX, Math.round(segX / Math.max(0.4, aspect))));
-    const worldW = aspect >= 1 ? 2.4 : 2.4 * aspect;
-    const worldH = aspect >= 1 ? 2.4 / aspect : 2.4;
-    surfaceWorldDimsRef.current = { w: worldW, h: worldH };
-
-    const geo = new THREE.PlaneGeometry(worldW, worldH, segX, segY);
-    geo.rotateX(-Math.PI / 2);
-
-    // Optional Canvas2D rasterization of 2D segmentation shapes onto the heightfield vertex grid
-    let segOverlayPixels: Uint8ClampedArray | null = null;
-    if (show2DSegOverlay && runResult && runResult.shapes.length > 0 && typeof document !== 'undefined') {
-      const cw = segX + 1;
-      const ch = segY + 1;
-      const ovCanvas = document.createElement('canvas');
-      ovCanvas.width = cw;
-      ovCanvas.height = ch;
-      const ctx = ovCanvas.getContext('2d');
-      if (ctx) {
-        ctx.clearRect(0, 0, cw, ch);
-        const sxScale = cw / Math.max(1, fovW);
-        const syScale = ch / Math.max(1, fovH);
-        for (const shape of runResult.shapes) {
-          if (shape.layer !== 'segmentation' && shape.layer !== 'edges') continue;
-          const isSel =
-            selected2DObjectId !== undefined &&
-            selected2DObjectId !== null &&
-            shape.objectId === selected2DObjectId;
-          const fillStyle = isSel
-            ? 'rgba(245, 158, 11, 0.88)'
-            : shape.fill || 'rgba(34, 211, 238, 0.42)';
-          const strokeStyle = isSel ? '#fde047' : shape.color || '#22d3ee';
-          ctx.fillStyle = fillStyle;
-          ctx.strokeStyle = strokeStyle;
-          ctx.lineWidth = isSel ? 2.2 : 1.1;
-
-          if (shape.kind === 'polygon' && shape.points.length >= 3) {
-            ctx.beginPath();
-            shape.points.forEach(([px, py], idx) => {
-              const cx = (px - rx) * sxScale;
-              const cy = (py - ry) * syScale;
-              if (idx === 0) ctx.moveTo(cx, cy);
-              else ctx.lineTo(cx, cy);
-            });
-            ctx.closePath();
-            if (shape.holes) {
-              for (const hole of shape.holes) {
-                if (hole.length < 3) continue;
-                hole.forEach(([hx, hy], idx) => {
-                  const cx = (hx - rx) * sxScale;
-                  const cy = (hy - ry) * syScale;
-                  if (idx === 0) ctx.moveTo(cx, cy);
-                  else ctx.lineTo(cx, cy);
-                });
-                ctx.closePath();
-              }
-            }
-            ctx.fill('evenodd');
-            ctx.stroke();
-          } else if (shape.kind === 'circle' && shape.points.length >= 2) {
-            const [cx0, cy0] = shape.points[0];
-            const [radX, radY] = shape.points[1];
-            ctx.beginPath();
-            ctx.ellipse(
-              (cx0 - rx) * sxScale,
-              (cy0 - ry) * syScale,
-              Math.max(1, Math.abs(radX) * sxScale),
-              Math.max(1, Math.abs(radY) * syScale),
-              0,
-              0,
-              Math.PI * 2
-            );
-            ctx.fill();
-            ctx.stroke();
-          } else if (shape.kind === 'box' && shape.points.length >= 2) {
-            const [x0, y0] = shape.points[0];
-            const [x1, y1] = shape.points[1];
-            const bx0 = (Math.min(x0, x1) - rx) * sxScale;
-            const by0 = (Math.min(y0, y1) - ry) * syScale;
-            const bw = Math.abs(x1 - x0) * sxScale;
-            const bh = Math.abs(y1 - y0) * syScale;
-            ctx.fillRect(bx0, by0, bw, bh);
-            ctx.strokeRect(bx0, by0, bw, bh);
-          }
-        }
-        segOverlayPixels = ctx.getImageData(0, 0, cw, ch).data;
-      }
-    }
-
-    const srcGray = runResult?.processedGray ?? specimen.gray;
-    const pos = geo.attributes.position as THREE.BufferAttribute;
-    const cols = new Float32Array(pos.count * 3);
-    const rawVals = new Float32Array(pos.count);
-
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (let i = 0; i < pos.count; i++) {
-      const gx = i % (segX + 1);
-      const gy = Math.floor(i / (segX + 1));
-      const sx = Math.min(fullW - 1, rx + Math.floor((gx / segX) * (fovW - 1)));
-      const sy = Math.min(fullH - 1, ry + Math.floor((gy / segY) * (fovH - 1)));
-      const v = srcGray[sy * fullW + sx] ?? 0;
-      rawVals[i] = v;
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-    const span = Math.max(12, maxV - minV);
-    const zAmp = 0.55 * zScale;
-
-    for (let i = 0; i < pos.count; i++) {
-      const hNorm = Math.max(0, Math.min(1, (rawVals[i] - minV) / span));
-      pos.setY(i, (hNorm - 0.35) * zAmp);
-      let r: number;
-      let g: number;
-      let b: number;
-      if (surfaceShading === 'elevation') {
-        [r, g, b] = elevationRgb(hNorm);
-      } else {
-        const luma = 0.18 + hNorm * 0.78;
-        r = luma * 0.94;
-        g = luma * 0.98;
-        b = Math.min(1, luma * 1.04);
-      }
-      if (segOverlayPixels) {
-        const oi = i * 4;
-        const oa = (segOverlayPixels[oi + 3] ?? 0) / 255;
-        if (oa > 0.02) {
-          const blend = Math.min(0.82, oa * 0.85);
-          r = r * (1 - blend) + (segOverlayPixels[oi] / 255) * blend;
-          g = g * (1 - blend) + (segOverlayPixels[oi + 1] / 255) * blend;
-          b = b * (1 - blend) + (segOverlayPixels[oi + 2] / 255) * blend;
-        }
-      }
-      cols[i * 3] = r;
-      cols[i * 3 + 1] = g;
-      cols[i * 3 + 2] = b;
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    geo.computeVertexNormals();
-
-    surfaceClipPlaneRef.current.constant = (surfaceClipX - 0.5) * worldW * 1.02;
-    surfaceClipPlaneYRef.current.constant = (surfaceClipY - 0.5) * worldH * 1.02;
-
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: surfaceShading === 'sem' ? 0.38 : 0.45,
-      metalness: surfaceShading === 'sem' ? 0.35 : 0.08,
-      wireframe: surfaceShading === 'wireframe',
-      side: THREE.DoubleSide,
-      clippingPlanes: [surfaceClipPlaneRef.current, surfaceClipPlaneYRef.current],
-    });
-
-    const mesh = new THREE.Mesh(geo, mat);
-    sGroup.add(mesh);
-    requestRenderRef.current();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    specimen,
-    runResult,
-    roi,
-    selected2DObjectId,
-    surfaceShading,
-    zScale,
-    show2DSegOverlay,
-    surfaceResolution,
-    isSoftwareGl,
-  ]);
-
-  // Fast X/Y cross-section clip plane updates without rebuilding 2.5D mesh geometry
-  useEffect(() => {
-    const { w, h } = surfaceWorldDimsRef.current;
-    surfaceClipPlaneRef.current.constant = (surfaceClipX - 0.5) * w * 1.02;
-    surfaceClipPlaneYRef.current.constant = (surfaceClipY - 0.5) * h * 1.02;
-    requestRenderRef.current();
-  }, [surfaceClipX, surfaceClipY]);
-
   return (
     <div className="relative flex-1 min-w-0 min-h-[380px] bg-[#060911] flex flex-col overflow-hidden select-none">
-      {/* Top Floating Mode & Telemetry Strip (Opaque, Zero backdrop-filter) */}
+      {/* Top Bar */}
       <div className="h-11 px-3 border-b border-slate-800 bg-[#0A0F1C] flex items-center justify-between gap-3 shrink-0 z-10">
         <div className="flex items-center gap-2">
-          <div className="flex items-center rounded border border-slate-700 bg-[#060911] p-0.5 text-[11.5px]">
-            <button
-              type="button"
-              onClick={() => onChangeMode?.('volume3d')}
-              className={`h-7 px-2.5 rounded flex items-center gap-1.5 font-medium cursor-pointer transition-colors ${
-                mode === 'volume3d'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Box className="w-3.5 h-3.5" />
-              <span>{lang === 'zh' ? '真实 3D Z-Stack 体渲染' : '3D Z-Stack Volume'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeMode?.('surface25d')}
-              className={`h-7 px-2.5 rounded flex items-center gap-1.5 font-medium cursor-pointer transition-colors ${
-                mode === 'surface25d'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{lang === 'zh' ? '2D 伪 3D 表面重建' : '2.5D Surface Relief'}</span>
-            </button>
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+            <Box className="w-3.5 h-3.5" />
+            <span>{lang === 'zh' ? '3D Z-Stack 体渲染' : '3D Z-Stack Volume'}</span>
           </div>
           {isSoftwareGl && (
             <span className="text-[10.5px] font-mono text-amber-400">
-              {lang === 'zh' ? '软件 GL 自适应步长' : 'SoftGL Adaptive'}
+              {lang === 'zh' ? '软件 GL' : 'SoftGL'}
             </span>
           )}
           <span
@@ -1267,20 +953,15 @@ export function WebGL3DViewport({
                 : 'border-slate-700 bg-slate-900 text-slate-400'
             }`}
           >
-            {webgpuReady ? 'WebGL2 · WebGPU Ready' : 'WebGL2'}
+            {webgpuReady ? 'WebGL2 · WebGPU' : 'WebGL2'}
           </span>
         </div>
 
         <div className="flex items-center gap-2 font-mono text-[11px] text-slate-300">
-          {mode === 'volume3d' && volume ? (
+          {volume && (
             <span>
               {volume.width}×{volume.height}×{volume.depth} · XY {volume.voxelSizeXY} / Z{' '}
               {volume.voxelSizeZ} {volume.spaceUnit}
-            </span>
-          ) : (
-            <span>
-              Sa {surfaceRoughness.sa.toFixed(2)} · Sq {surfaceRoughness.sq.toFixed(2)} · Sz{' '}
-              {surfaceRoughness.sz.toFixed(2)}
             </span>
           )}
           <button
@@ -1308,20 +989,9 @@ export function WebGL3DViewport({
             </div>
           </div>
         )}
-
-        {/* Subtle Bottom-Left Interaction Hint */}
-        <div className="pointer-events-none absolute left-3 bottom-3 px-2 py-1 rounded bg-[#0A0F1C] border border-slate-800 font-mono text-[10px] text-slate-400">
-          {mode === 'volume3d'
-            ? lang === 'zh'
-              ? '左键旋转 · 滚轮缩放 · 右键平移 · 点击 3D 细胞壳体同步定位表格'
-              : 'LMB Orbit · Wheel Zoom · RMB Pan · Click 3D cell to inspect'
-            : lang === 'zh'
-            ? '左键旋转 · 滚轮缩放 · 拖动下方截面滑块观察 2.5D 剖面起伏'
-            : 'LMB Orbit · Wheel Zoom · Drag cross-section slider below'}
-        </div>
       </div>
 
-      {/* Collapsible Opaque Bottom Control Dock (Zero backdrop-filter over WebGL) */}
+      {/* Collapsible Bottom Control Dock */}
       <div className="border-t border-slate-800 bg-[#0A0F1C] text-slate-200 shrink-0">
         <button
           type="button"
@@ -1331,19 +1001,15 @@ export function WebGL3DViewport({
           <span className="flex items-center gap-1.5">
             <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
             <span>
-              {mode === 'volume3d'
-                ? lang === 'zh'
-                  ? 'WebGL2 体渲染参数与三平面正交切片控制'
-                  : 'WebGL2 Raymarch & Tri-Planar Ortho-Slicer Controls'
-                : lang === 'zh'
-                ? '2.5D 表面着色与截面剖切控制'
-                : '2.5D Surface Shading & Cross-Section Controls'}
+              {lang === 'zh'
+                ? '体渲染与正交切片控制'
+                : 'Volume & Ortho-Slice Controls'}
             </span>
           </span>
           {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
         </button>
 
-        {dockOpen && mode === 'volume3d' && (
+        {dockOpen && (
           <div className="px-3 pb-3 pt-1 grid grid-cols-2 xl:grid-cols-4 gap-3 text-[11px] font-mono border-t border-slate-800/80">
             {/* Render Mode & Colormap */}
             <div className="space-y-1.5">
@@ -1530,116 +1196,6 @@ export function WebGL3DViewport({
                 />
               </label>
             </div>
-          </div>
-        )}
-
-        {dockOpen && mode === 'surface25d' && (
-          <div className="px-3 pb-3 pt-1.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-[11px] font-mono border-t border-slate-800/80">
-            <div className="space-y-1.5">
-              <div className="text-[10px] text-slate-400">
-                {lang === 'zh' ? '表面材质着色' : 'Surface Shading'}
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { id: 'sem', zh: 'SEM 金属', en: 'SEM' },
-                    { id: 'elevation', zh: '高度色谱', en: 'Height' },
-                    { id: 'wireframe', zh: '拓扑网格', en: 'Mesh' },
-                  ] as const
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setSurfaceShading(s.id)}
-                    className={`h-6 rounded border text-[10.5px] cursor-pointer ${
-                      surfaceShading === s.id
-                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 font-semibold'
-                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {lang === 'zh' ? s.zh : s.en}
-                  </button>
-                ))}
-              </div>
-              <label className="flex items-center justify-between text-[10.5px] text-slate-300 cursor-pointer pt-0.5">
-                <span>{lang === 'zh' ? '叠加 2D 分割掩膜投影' : 'Project 2D Seg Overlay'}</span>
-                <input
-                  type="checkbox"
-                  checked={show2DSegOverlay}
-                  onChange={(e) => setShow2DSegOverlay(e.target.checked)}
-                  className="accent-cyan-400"
-                />
-              </label>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-[10px] text-slate-400">
-                {lang === 'zh' ? '表面网格精细度' : 'Mesh Resolution'}
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {([156, 256, 384] as const).map((res) => (
-                  <button
-                    key={res}
-                    type="button"
-                    onClick={() => setSurfaceResolution(res)}
-                    className={`h-6 rounded border text-[10.5px] cursor-pointer ${
-                      surfaceResolution === res
-                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 font-semibold'
-                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {res}²
-                  </button>
-                ))}
-              </div>
-              <label className="block space-y-0.5">
-                <div className="flex justify-between text-[10px] text-slate-400">
-                  <span>{lang === 'zh' ? 'Z 轴起伏倍率' : 'Z-Exaggeration'}</span>
-                  <span>{zScale.toFixed(1)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={2.6}
-                  step={0.1}
-                  value={zScale}
-                  onChange={(e) => setZScale(Number(e.target.value))}
-                  className="w-full accent-cyan-400"
-                />
-              </label>
-            </div>
-
-            <label className="space-y-1">
-              <div className="flex justify-between text-[10px] text-slate-400">
-                <span>{lang === 'zh' ? 'X 轴实时剖切截面' : 'X Cross-Section Clip'}</span>
-                <span>{Math.round(surfaceClipX * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0.12}
-                max={1.0}
-                step={0.01}
-                value={surfaceClipX}
-                onChange={(e) => setSurfaceClipX(Number(e.target.value))}
-                className="w-full accent-cyan-400"
-              />
-            </label>
-
-            <label className="space-y-1">
-              <div className="flex justify-between text-[10px] text-slate-400">
-                <span>{lang === 'zh' ? 'Y 轴实时剖切截面' : 'Y Cross-Section Clip'}</span>
-                <span>{Math.round(surfaceClipY * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0.12}
-                max={1.0}
-                step={0.01}
-                value={surfaceClipY}
-                onChange={(e) => setSurfaceClipY(Number(e.target.value))}
-                className="w-full accent-cyan-400"
-              />
-            </label>
           </div>
         )}
       </div>

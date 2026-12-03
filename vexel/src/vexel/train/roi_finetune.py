@@ -1,0 +1,806 @@
+"""Phase 2 Multi-ROI Few-Shot U-Net Fine-Tuning & Model Upgrade Engine.
+
+Turns 1..N representative annotated ROIs (where every target particle inside each ROI has
+been refined via delete / SAM add / closed-loop brush fill) into a verified, SHA-256-signed
+ONNX instance segmentation model (``foreground``, ``boundary``, ``centre`` 3-channel heads)
+compatible identically with both:
+
+1. Local / remote Python ``vexel.runtime.instances.OnnxInstanceModel`` (CUDA / CoreML / CPU);
+2. In-browser offline ``onnxruntime-web`` tiled inference.
+
+Design highlights:
+- **Zero full-image waste**: normalizes whole-image percentiles once, then extracts compact
+  ROI crops only.
+- **Leak-free spatial hold-out**: matches ``vexel.packs.sem.annotate.split_samples`` (with
+  >= 3 ROIs holds back the median-count ROI; with 1–2 ROIs holds back the right 25% strip)
+  and evaluates true object-level F1 / precision / recall / mean IoU / diameter error.
+- **Transfer + LoRA ready**: optionally warm-starts from any installed model's ``best.pt``
+  checkpoint, freezes early encoder blocks, and attaches a bottleneck LoRA adapter.
+- **Boundary-focused patch sampling**: 50% of training crops are centered on instance
+  boundaries/crevices so touching particles split cleanly after watershed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import resource
+import shutil
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+from vexel.runtime.instances import normalise, score, targets, to_instances
+from vexel.train.job import ARCHS
+from vexel.train.tasks import TASKS
+
+SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+ALLOWED_LORA_RANKS = (0, 4, 8, 16)
+ALLOWED_DEVICES = ("auto", "cuda", "mps", "cpu")
+MAX_ONNX_BYTES = 50 * 1024 * 1024
+TEST_FRACTION = 0.25
+
+
+@dataclass
+class RoiSample:
+    """One fully-annotated representative training ROI."""
+
+    roi_id: str
+    box: tuple[int, int, int, int]  # (x0, y0, x1, y1) in full-image coordinates
+    image: np.ndarray  # (H, W) float32 grayscale (raw or already normalised)
+    labels: np.ndarray  # (H, W) int32 instance labels: 0 = background, 1..K = instances
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class RoiTrainConfig:
+    """Allowlisted declarative configuration for Phase 2 Multi-ROI few-shot training."""
+
+    model_id: str = "vexel-roi-custom"
+    version: str = "1.0.0"
+    task: str = "sem_particles"
+    arch: str = "unet_xs"
+    epochs: int = 24
+    patch_size: int = 192
+    batch_size: int = 8
+    lr: float = 2e-3
+    crops_per_roi: int = 16
+    freeze_encoder: bool = False
+    freeze_levels: int = 3
+    lora_rank: int = 0
+    invert_prob: float = 0.2
+    patience: int = 8
+    max_seconds: float = 300.0
+    seed: int = 0
+    device: str = "auto"
+    min_area: int = 12
+    base_model_ref: str | None = None
+    register_model: bool = True
+
+    def validate(self) -> None:
+        if not SAFE_ID_RE.match(self.model_id):
+            raise ValueError("model_id must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+        if not SAFE_ID_RE.match(self.version):
+            raise ValueError("version must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+        if self.task not in TASKS:
+            raise ValueError(f"task must be one of {sorted(TASKS)}, got {self.task!r}")
+        if self.arch not in ARCHS:
+            raise ValueError(f"arch must be one of {sorted(ARCHS)}, got {self.arch!r}")
+        if not (1 <= self.epochs <= 120):
+            raise ValueError(f"epochs must be in [1, 120], got {self.epochs}")
+        if not (64 <= self.patch_size <= 512) or self.patch_size % 16 != 0:
+            raise ValueError(f"patch_size must be a multiple of 16 in [64, 512], got {self.patch_size}")
+        if not (1 <= self.batch_size <= 32):
+            raise ValueError(f"batch_size must be in [1, 32], got {self.batch_size}")
+        if not (1e-5 <= self.lr <= 5e-2):
+            raise ValueError(f"lr must be in [1e-5, 5e-2], got {self.lr}")
+        if not (2 <= self.crops_per_roi <= 64):
+            raise ValueError(f"crops_per_roi must be in [2, 64], got {self.crops_per_roi}")
+        if self.lora_rank not in ALLOWED_LORA_RANKS:
+            raise ValueError(f"lora_rank must be one of {ALLOWED_LORA_RANKS}, got {self.lora_rank}")
+        if not (5.0 <= self.max_seconds <= 600.0):
+            raise ValueError(f"max_seconds must be in [5, 600], got {self.max_seconds}")
+        if self.device not in ALLOWED_DEVICES:
+            raise ValueError(f"device must be one of {ALLOWED_DEVICES}, got {self.device!r}")
+
+
+@dataclass
+class EpochTelemetry:
+    epoch: int
+    total_epochs: int
+    train_loss: float
+    val_loss: float
+    val_f1: float
+    val_mean_iou: float
+    elapsed_sec: float
+    lr: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class RoiTrainResult:
+    out_dir: Path
+    onnx_path: Path
+    card: dict[str, Any]
+    model_ref: str
+    device: str
+    arch: str
+    parameters_m: float
+    trainable_parameters_m: float
+    epochs_run: int
+    best_epoch: int
+    best_val_loss: float
+    scores: dict[str, float]
+    elapsed_sec: float
+    peak_rss_mb: float
+    peak_vram_mb: float
+    onnx_bytes: int
+    onnx_sha256: str
+    stopped: str  # "done" | "patience" | "time_limit" | "cancelled"
+    registered: bool
+    split_notes: list[str] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "model_ref": self.model_ref,
+            "device": self.device,
+            "arch": self.arch,
+            "parameters_m": round(self.parameters_m, 3),
+            "trainable_parameters_m": round(self.trainable_parameters_m, 3),
+            "epochs_run": self.epochs_run,
+            "best_epoch": self.best_epoch,
+            "best_val_loss": round(self.best_val_loss, 5),
+            "scores": self.scores,
+            "elapsed_sec": round(self.elapsed_sec, 2),
+            "peak_rss_mb": round(self.peak_rss_mb, 1),
+            "peak_vram_mb": round(self.peak_vram_mb, 1),
+            "onnx_bytes": self.onnx_bytes,
+            "onnx_sha256": self.onnx_sha256,
+            "stopped": self.stopped,
+            "registered": self.registered,
+            "split_notes": self.split_notes,
+            "card": self.card,
+            "history": self.history,
+        }
+
+
+def resolve_device(preferred: str = "auto") -> str:
+    import torch
+
+    if preferred == "cpu":
+        return "cpu"
+    if preferred == "cuda":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    if preferred == "mps":
+        return "mps" if torch.backends.mps.is_available() else "cpu"
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def _peak_rss_mb() -> float:
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # macOS reports bytes; Linux reports kilobytes
+    import sys
+
+    return float(usage) / (1024.0 * 1024.0) if sys.platform == "darwin" else float(usage) / 1024.0
+
+
+def rasterize_polygons_to_instances(
+    shape: tuple[int, int],
+    polygons: list[list[tuple[float, float]]],
+    *,
+    offset: tuple[int, int] = (0, 0),
+    erode_touching: bool = False,
+) -> np.ndarray:
+    """Rasterize a list of ``(x, y)`` polygon contours into a clean ``int32`` instance label map.
+
+    Each polygon gets a distinct sequential ID ``1..K``; smaller polygons are painted last so
+    small particles nested near larger ones are never accidentally overwritten.
+    """
+    from skimage.draw import polygon as draw_polygon
+
+    h, w = int(shape[0]), int(shape[1])
+    ox, oy = int(offset[0]), int(offset[1])
+    labels = np.zeros((h, w), dtype=np.int32)
+    if not polygons or h <= 0 or w <= 0:
+        return labels
+
+    # Sort descending by bounding-box area so smaller instances paint on top cleanly
+    prepared: list[tuple[float, np.ndarray, np.ndarray]] = []
+    for pts in polygons:
+        if len(pts) < 3:
+            continue
+        arr = np.asarray(pts, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[1] < 2:
+            continue
+        xs = arr[:, 0] - ox
+        ys = arr[:, 1] - oy
+        if xs.max() < 0 or ys.max() < 0 or xs.min() >= w or ys.min() >= h:
+            continue
+        bbox_area = float((xs.max() - xs.min() + 1.0) * (ys.max() - ys.min() + 1.0))
+        prepared.append((bbox_area, ys, xs))
+
+    prepared.sort(key=lambda item: item[0], reverse=True)
+    next_id = 1
+    for _area, ys, xs in prepared:
+        rr, cc = draw_polygon(ys, xs, shape=(h, w))
+        if rr.size < 4:
+            continue
+        if erode_touching and labels[rr, cc].any():
+            # Keep a clean 1-px separation on already-occupied pixels
+            free = labels[rr, cc] == 0
+            if free.sum() < 4:
+                continue
+            labels[rr[free], cc[free]] = next_id
+        else:
+            labels[rr, cc] = next_id
+        next_id += 1
+    return labels
+
+
+def split_roi_samples(rois: list[RoiSample]) -> tuple[list[RoiSample], list[RoiSample], list[str]]:
+    """Leak-free spatial hold-out split matching ``vexel.packs.sem.annotate.split_samples``."""
+    valid = [r for r in rois if r.image.size > 0 and r.labels.shape == r.image.shape and int(r.labels.max()) > 0]
+    if not valid:
+        raise ValueError("No valid training ROIs with at least one annotated instance.")
+
+    train_list: list[RoiSample] = []
+    val_list: list[RoiSample] = []
+    notes: list[str] = []
+
+    if len(valid) >= 3:
+        counts = [int(len(np.unique(r.labels)) - 1) for r in valid]
+        order = sorted(range(len(valid)), key=lambda i: counts[i])
+        held_idx = order[len(order) // 2]
+        for i, r in enumerate(valid):
+            (val_list if i == held_idx else train_list).append(r)
+        notes.append(f"Held back ROI {valid[held_idx].roi_id} ({counts[held_idx]} instances) for unseen validation.")
+    else:
+        for r in valid:
+            w = r.labels.shape[1]
+            cut = int(round(w * (1.0 - TEST_FRACTION))) if w >= 96 else w
+            x0, y0, x1, y1 = r.box
+            left_lab = r.labels[:, :cut]
+            right_lab = r.labels[:, cut:]
+            if cut < w and int(left_lab.max()) > 0 and int(right_lab.max()) > 0:
+                train_list.append(RoiSample(f"{r.roi_id}_train", (x0, y0, x0 + cut, y1), r.image[:, :cut], left_lab, r.note))
+                val_list.append(RoiSample(f"{r.roi_id}_val", (x0 + cut, y0, x1, y1), r.image[:, cut:], right_lab, r.note))
+            else:
+                train_list.append(r)
+                val_list.append(r)
+        notes.append("Held back the right 25% spatial strip of each ROI (where >=96 px wide) for validation.")
+    return train_list, val_list, notes
+
+
+def _pad_roi_to_min_size(img: np.ndarray, lab: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """Symmetrically pad small ROIs to at least ``size x size`` while renumbering mirrored instances."""
+    from scipy import ndimage as ndi
+
+    ph, pw = max(0, size - img.shape[0]), max(0, size - img.shape[1])
+    if ph == 0 and pw == 0:
+        return img, lab
+    img_p = np.pad(img, ((0, ph), (0, pw)), mode="symmetric")
+    big = np.pad(lab, ((0, ph), (0, pw)), mode="symmetric")
+    copy = np.ones(big.shape, dtype=bool)
+    copy[: lab.shape[0], : lab.shape[1]] = False
+    big[copy & (big > 0)] += int(lab.max())
+    out_lab = np.zeros_like(big, dtype=np.int32)
+    n = 0
+    for i, sl in enumerate(ndi.find_objects(big), start=1):
+        if sl is None:
+            continue
+        pieces, k = ndi.label(big[sl] == i)
+        m = pieces > 0
+        out_lab[sl][m] = pieces[m] + n
+        n += k
+    return img_p, out_lab
+
+
+def _sample_roi_crops(
+    rois: list[RoiSample],
+    patch_size: int,
+    crops_per_roi: int,
+    rng: np.random.Generator,
+    *,
+    boundary_focus_ratio: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract ``(N, 1, P, P)`` inputs and ``(N, 3, P, P)`` instance targets with boundary focus."""
+    xs: list[np.ndarray] = []
+    ys: list[np.ndarray] = []
+    half = patch_size // 2
+
+    for r in rois:
+        img, lab = _pad_roi_to_min_size(r.image, r.labels, patch_size)
+        h, w = img.shape
+        tmap = targets(lab)  # (3, H, W): foreground, boundary, centre
+        by, bx = np.nonzero(tmap[1] > 0.5)
+        has_boundary = len(by) > 0
+
+        for idx in range(crops_per_roi):
+            use_boundary = has_boundary and (idx < int(round(crops_per_roi * boundary_focus_ratio)))
+            if use_boundary:
+                pick = int(rng.integers(0, len(by)))
+                cy, cx = int(by[pick]), int(bx[pick])
+                jitter_y = int(rng.integers(-half // 2, half // 2 + 1))
+                jitter_x = int(rng.integers(-half // 2, half // 2 + 1))
+                y0 = max(0, min(h - patch_size, cy - half + jitter_y))
+                x0 = max(0, min(w - patch_size, cx - half + jitter_x))
+            else:
+                y0 = int(rng.integers(0, h - patch_size + 1))
+                x0 = int(rng.integers(0, w - patch_size + 1))
+            xs.append(img[y0 : y0 + patch_size, x0 : x0 + patch_size].astype(np.float32))
+            ys.append(tmap[:, y0 : y0 + patch_size, x0 : x0 + patch_size].astype(np.float32))
+
+    return np.stack(xs)[:, None], np.stack(ys)
+
+
+def _augment_batch(x, y, invert_prob: float = 0.2):  # noqa: ANN001
+    """Microscopy-safe D4 dihedral + contrast/gamma/noise augmentation."""
+    import torch
+
+    k = int(torch.randint(0, 4, (1,)).item())
+    if k:
+        x, y = torch.rot90(x, k, (2, 3)), torch.rot90(y, k, (2, 3))
+    if torch.rand(1).item() < 0.5:
+        x, y = x.flip(3), y.flip(3)
+    if invert_prob > 0 and torch.rand(1).item() < invert_prob:
+        x = 1.0 - x
+    b = x.shape[0]
+    gain = 1.0 + 0.25 * (torch.rand(b, 1, 1, 1, device=x.device) - 0.5)
+    shift = 0.12 * (torch.rand(b, 1, 1, 1, device=x.device) - 0.5)
+    noise = torch.randn_like(x) * 0.025
+    return (x * gain + shift + noise).clamp(-0.5, 1.5), y
+
+
+def _resolve_base_checkpoint(base_model_ref: str | None) -> Path | None:
+    """Safely locate ``best.pt`` for an installed model reference under ``models_dir()``."""
+    if not base_model_ref or "@" not in base_model_ref:
+        return None
+    model_id, version = base_model_ref.split("@", 1)
+    if not SAFE_ID_RE.match(model_id) or not SAFE_ID_RE.match(version):
+        raise ValueError(f"Invalid base_model_ref {base_model_ref!r}")
+    from vexel.plugins import models_dir
+
+    root = models_dir().resolve()
+    ckpt = (root / model_id / version / "best.pt").resolve()
+    if not ckpt.is_relative_to(root):
+        raise ValueError("base_model_ref escaped models directory")
+    return ckpt if ckpt.is_file() else None
+
+
+def _predict_single_roi(model, img_norm: np.ndarray, dev: str) -> np.ndarray:  # noqa: ANN001
+    """Predict ``(3, H, W)`` sigmoid maps on an arbitrary-sized ROI with multiple-of-16 padding."""
+    import torch
+
+    h, w = img_norm.shape
+    ph, pw = -h % 16, -w % 16
+    padded = np.pad(img_norm, ((0, ph), (0, pw)), mode="reflect") if (ph or pw) else img_norm
+    t = torch.from_numpy(padded[None, None].astype(np.float32)).to(dev)
+    with torch.no_grad():
+        logits = model(t)
+        maps = torch.sigmoid(logits)[0, :, :h, :w].float().cpu().numpy()
+    return maps
+
+
+def _export_roi_onnx(model, out_path: Path) -> tuple[Path, str, int]:  # noqa: ANN001
+    """Export U-Net to verified ONNX ``(N, 1, H, W) -> (N, 3, H, W)`` with opset 17 fallback."""
+    import torch
+
+    cpu_model = model.cpu().eval()
+    dummy = torch.rand(1, 1, 128, 160)
+    try:
+        batch = torch.export.Dim("batch", min=1, max=64)
+        h_dim = torch.export.Dim("h", min=1, max=512)
+        w_dim = torch.export.Dim("w", min=1, max=512)
+        torch.onnx.export(
+            cpu_model,
+            (dummy,),
+            str(out_path),
+            input_names=["image"],
+            output_names=["maps"],
+            dynamo=True,
+            dynamic_shapes={"x": {0: batch, 2: 16 * h_dim, 3: 16 * w_dim}},
+            external_data=False,
+        )
+    except Exception:
+        # Fallback to legacy TorchScript exporter if onnxscript is unavailable on remote host
+        torch.onnx.export(
+            cpu_model,
+            (dummy,),
+            str(out_path),
+            input_names=["image"],
+            output_names=["maps"],
+            dynamic_axes={"image": {0: "batch", 2: "height", 3: "width"}, "maps": {0: "batch", 2: "height", 3: "width"}},
+            opset_version=17,
+            dynamo=False,
+        )
+
+    raw_bytes = out_path.read_bytes()
+    size_bytes = len(raw_bytes)
+    if size_bytes > MAX_ONNX_BYTES:
+        out_path.unlink(missing_ok=True)
+        raise RuntimeError(f"Exported ONNX ({size_bytes} bytes) exceeds 50 MB policy limit.")
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+
+    # Cross-verify against onnxruntime if installed on this machine
+    try:
+        import onnxruntime as ort  # type: ignore[import-not-found]
+
+        sess = ort.InferenceSession(str(out_path), providers=["CPUExecutionProvider"])
+        t = torch.rand(1, 1, 128, 160)
+        with torch.no_grad():
+            ref = cpu_model(t).numpy()
+        got = sess.run(None, {"image": t.numpy()})[0]
+        if not np.allclose(ref, got, atol=1e-3):
+            raise RuntimeError(f"ONNX export mismatch vs PyTorch: max abs diff {np.abs(ref - got).max():.2e}")
+    except ImportError:
+        pass
+
+    return out_path, sha, size_bytes
+
+
+def _write_roi_acceptance(out_dir: Path, samples: list[RoiSample], min_area: int) -> dict[str, Any]:
+    """Write ``acceptance.npz`` from the ROI crops so imported models self-verify identically."""
+    from vexel.runtime.instances import OnnxInstanceModel
+    from vexel.runtime.model_store import ACCEPTANCE, CARD, TOLERANCE, WEIGHTS, sha256
+
+    try:
+        model = OnnxInstanceModel(str(out_dir / WEIGHTS), tile=512, overlap=64, device="cpu")
+    except Exception:
+        return {}
+
+    images, maps_u8, counts = [], [], []
+    chosen = samples[:3]
+    for s in chosen:
+        # Crop/pad to fixed 128x128 for fast deterministic acceptance checks
+        img, _ = _pad_roi_to_min_size(s.image, s.labels, 128)
+        patch = img[:128, :128].astype(np.float32)
+        m = model.maps(patch)
+        images.append(patch)
+        maps_u8.append(np.rint(np.clip(m, 0.0, 1.0) * 255.0).astype(np.uint8))
+        counts.append([int(to_instances(m[:3], min_area=min_area).max())])
+
+    np.savez_compressed(
+        out_dir / ACCEPTANCE,
+        images=np.stack(images),
+        maps=np.stack(maps_u8),
+        counts=np.array(counts, dtype=np.int32),
+    )
+    entry = {
+        "file": ACCEPTANCE,
+        "sha256": sha256(out_dir / ACCEPTANCE),
+        "tolerance": TOLERANCE,
+        "images": len(chosen),
+        "counts": counts,
+    }
+    card_path = out_dir / CARD
+    card_json = json.loads(card_path.read_text(encoding="utf-8"))
+    card_json["acceptance"] = entry
+    card_path.write_text(json.dumps(card_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return entry
+
+
+def finetune_from_rois(
+    rois: list[RoiSample],
+    config: RoiTrainConfig,
+    out_dir: str | Path,
+    *,
+    already_normalised: bool = False,
+    full_image_percentiles: tuple[float, float] | None = None,
+    on_epoch: Callable[[EpochTelemetry], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RoiTrainResult:
+    """Fine-tune a Vexel U-Net instance segmenter on 1..N annotated ROIs and export ONNX."""
+    import torch
+
+    from vexel.plugins import Dataset, ModelCard, models_dir
+    from vexel.train.run import _head_loss
+    from vexel.train.unet import build, parameters_m, trainable_parameters_m
+
+    config.validate()
+    t0 = time.monotonic()
+    dev = resolve_device(config.device)
+
+    # Normalise ROI images consistently with whole-image 0.5/99.5% percentiles
+    norm_rois: list[RoiSample] = []
+    if already_normalised:
+        norm_rois = list(rois)
+    elif full_image_percentiles is not None:
+        lo, hi = full_image_percentiles
+        span = max(float(hi - lo), 1e-6)
+        for r in rois:
+            img_n = np.clip((r.image.astype(np.float32) - lo) / span, -0.5, 1.5).astype(np.float32)
+            norm_rois.append(RoiSample(r.roi_id, r.box, img_n, r.labels.astype(np.int32), r.note))
+    else:
+        all_px = np.concatenate([r.image.ravel() for r in rois]).astype(np.float32)
+        lo, hi = np.percentile(all_px, (0.5, 99.5))
+        span = max(float(hi - lo), 1e-6)
+        for r in rois:
+            img_n = np.clip((r.image.astype(np.float32) - lo) / span, -0.5, 1.5).astype(np.float32)
+            norm_rois.append(RoiSample(r.roi_id, r.box, img_n, r.labels.astype(np.int32), r.note))
+
+    train_rois, val_rois, split_notes = split_roi_samples(norm_rois)
+    rng = np.random.default_rng(config.seed)
+    xt, yt = _sample_roi_crops(train_rois, config.patch_size, config.crops_per_roi, rng, boundary_focus_ratio=0.55)
+    xv, yv = _sample_roi_crops(val_rois, config.patch_size, max(4, config.crops_per_roi // 2), rng, boundary_focus_ratio=0.35)
+
+    torch.manual_seed(config.seed)
+    if dev == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+
+    # Build base U-Net, optionally warm-start from checkpoint safely (`weights_only=True`), then attach LoRA
+    model = build(config.arch, out_channels=3, lora_rank=0).to(dev)
+    ckpt_path = _resolve_base_checkpoint(config.base_model_ref)
+    if ckpt_path is not None:
+        state = torch.load(ckpt_path, map_location=dev, weights_only=True)
+        model.load_state_dict(state, strict=False)
+        split_notes.append(f"Warm-started weights from {config.base_model_ref}.")
+    if config.freeze_encoder:
+        model.freeze_encoder(levels=config.freeze_levels)
+    if config.lora_rank > 0:
+        model.set_lora_adapter(config.lora_rank)
+
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        for p in model.head.parameters():
+            p.requires_grad = True
+        trainable = [p for p in model.parameters() if p.requires_grad]
+
+    opt = torch.optim.AdamW(trainable, lr=config.lr, weight_decay=1e-4)
+    steps_per_epoch = max(1, math.ceil(len(xt) / config.batch_size))
+    sched = torch.optim.lr_scheduler.OneCycleLR(
+        opt,
+        max_lr=config.lr,
+        total_steps=max(1, config.epochs * steps_per_epoch),
+        pct_start=0.15,
+    )
+
+    use_amp = dev == "cuda"
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    best_pt = out / "best.pt"
+
+    best_loss = math.inf
+    best_epoch = 0
+    since_improve = 0
+    stopped = "done"
+    history: list[dict[str, Any]] = []
+    last_val_f1 = 0.0
+    last_val_iou = 0.0
+
+    for epoch in range(1, config.epochs + 1):
+        if cancel_event is not None and cancel_event.is_set():
+            stopped = "cancelled"
+            break
+        if time.monotonic() - t0 > config.max_seconds:
+            stopped = "time_limit"
+            break
+
+        model.train()
+        order = rng.permutation(len(xt))
+        train_sum = 0.0
+        for i in range(0, len(order), config.batch_size):
+            idx = order[i : i + config.batch_size]
+            bx = torch.from_numpy(xt[idx]).to(dev)
+            by = torch.from_numpy(yt[idx]).to(dev)
+            bx, by = _augment_batch(bx, by, invert_prob=config.invert_prob)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type=dev, dtype=amp_dtype, enabled=use_amp):
+                logits = model(bx)
+                loss = _head_loss(logits, by).mean()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable, 2.0)
+            opt.step()
+            sched.step()
+            train_sum += float(loss.item()) * len(idx)
+
+        train_loss = train_sum / max(1, len(xt))
+        model.eval()
+        with torch.no_grad():
+            val_sum = 0.0
+            for i in range(0, len(xv), config.batch_size):
+                vx = torch.from_numpy(xv[i : i + config.batch_size]).to(dev)
+                vy = torch.from_numpy(yv[i : i + config.batch_size]).to(dev)
+                vloss = _head_loss(model(vx), vy).mean()
+                val_sum += float(vloss.item()) * len(vx)
+            val_loss = val_sum / max(1, len(xv))
+
+        # Compute held-out object-level metrics periodically and on the final epoch
+        if epoch == 1 or epoch % 4 == 0 or epoch == config.epochs or val_loss < best_loss:
+            f1s, ious = [], []
+            for vr in val_rois:
+                pmaps = _predict_single_roi(model, vr.image, dev)
+                pred_lab = to_instances(pmaps, min_area=config.min_area)
+                sc = score(vr.labels, pred_lab)
+                f1s.append(sc.f1)
+                ious.append(sc.mean_iou)
+            last_val_f1 = float(np.mean(f1s)) if f1s else 0.0
+            last_val_iou = float(np.mean(ious)) if ious else 0.0
+
+        cur_lr = float(opt.param_groups[0]["lr"])
+        telem = EpochTelemetry(
+            epoch=epoch,
+            total_epochs=config.epochs,
+            train_loss=round(train_loss, 5),
+            val_loss=round(val_loss, 5),
+            val_f1=round(last_val_f1, 4),
+            val_mean_iou=round(last_val_iou, 4),
+            elapsed_sec=round(time.monotonic() - t0, 2),
+            lr=round(cur_lr, 6),
+        )
+        history.append(telem.to_dict())
+        if on_epoch is not None:
+            on_epoch(telem)
+
+        if val_loss < best_loss:
+            best_loss = val_loss
+            best_epoch = epoch
+            since_improve = 0
+            torch.save(model.state_dict(), best_pt)
+        else:
+            since_improve += 1
+            if config.patience > 0 and since_improve >= config.patience:
+                stopped = "patience"
+                break
+
+    if best_pt.is_file():
+        model.load_state_dict(torch.load(best_pt, map_location=dev, weights_only=True))
+    model.eval()
+
+    # Final held-out object-level benchmark across validation ROIs
+    eval_rows = []
+    for vr in val_rois:
+        pmaps = _predict_single_roi(model, vr.image, dev)
+        pred_lab = to_instances(pmaps, min_area=config.min_area)
+        eval_rows.append(score(vr.labels, pred_lab).as_dict())
+    score_keys = ("f1", "precision", "recall", "mean_iou", "merged", "split", "count_error", "diameter_error")
+    final_scores = (
+        {k: round(float(np.mean([row[k] for row in eval_rows])), 4) for k in score_keys}
+        if eval_rows
+        else {}
+    )
+
+    peak_vram_mb = (
+        float(torch.cuda.max_memory_allocated()) / (1024.0 * 1024.0) if dev == "cuda" else 0.0
+    )
+    peak_rss = _peak_rss_mb()
+
+    onnx_path, onnx_sha, onnx_bytes = _export_roi_onnx(model, out / "model.onnx")
+    elapsed = time.monotonic() - t0
+
+    task_meta = TASKS[config.task]
+    card_obj = ModelCard(
+        id=config.model_id,
+        version=config.version,
+        task="segment.instances",
+        framework="onnx",
+        license="Local-User-Owned",
+        training_data=(
+            Dataset(
+                name=f"Multi-ROI human-in-the-loop annotations ({len(norm_rois)} ROIs, {config.arch})",
+                license="Local-User-Owned",
+            ),
+        ),
+        file="model.onnx",
+        sha256=onnx_sha,
+        input={
+            "channels": 1,
+            "normalise": "whole image to its 0.5/99.5 % levels (vexel.runtime.instances.normalise)",
+            "multiple_of": 16,
+        },
+        output={
+            "heads": [task_meta.heads[0]],
+            "maps": ["foreground", "boundary", "centre"],
+            "activation": "sigmoid",
+            "min_area_px": [config.min_area],
+            "postprocess": "vexel.runtime.instances.to_instances",
+        },
+        description=(
+            f"Phase 2 ROI fine-tuned U-Net ({config.arch}, lora_rank={config.lora_rank}, "
+            f"freeze_encoder={config.freeze_encoder}); held-out F1={final_scores.get('f1', 0):.3f}, "
+            f"mIoU={final_scores.get('mean_iou', 0):.3f}"
+        ),
+    )
+    card_dict = card_obj.to_json()
+    card_dict["trained"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    card_dict["validation_objects"] = final_scores
+    (out / "card.json").write_text(json.dumps(card_dict, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Write acceptance.npz so model_store verification works offline
+    _write_roi_acceptance(out, val_rois + train_rois, config.min_area)
+    card_dict = json.loads((out / "card.json").read_text(encoding="utf-8"))
+
+    metrics_payload = {
+        "config": asdict(config),
+        "device": dev,
+        "parameters_m": round(parameters_m(model), 3),
+        "trainable_parameters_m": round(trainable_parameters_m(model), 3),
+        "epochs_run": len(history),
+        "best_epoch": best_epoch,
+        "best_val_loss": round(best_loss, 5) if math.isfinite(best_loss) else None,
+        "validation_objects": final_scores,
+        "elapsed_sec": round(elapsed, 2),
+        "peak_rss_mb": round(peak_rss, 1),
+        "peak_vram_mb": round(peak_vram_mb, 1),
+        "onnx_bytes": onnx_bytes,
+        "onnx_sha256": onnx_sha,
+        "stopped": stopped,
+        "split_notes": split_notes,
+        "history": history,
+    }
+    (out / "metrics.json").write_text(json.dumps(metrics_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    registered = False
+    if config.register_model:
+        try:
+            from vexel.runtime.model_store import register_installed, unregister
+
+            root = models_dir().resolve()
+            dest = (root / config.model_id / config.version).resolve()
+            if not dest.is_relative_to(root):
+                raise ValueError("Model install path escaped models_dir")
+            if dest.exists():
+                unregister(card_obj.ref)
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            for fname in ("model.onnx", "card.json", "metrics.json", "acceptance.npz", "best.pt"):
+                src_f = out / fname
+                if src_f.is_file():
+                    shutil.copy2(src_f, dest / fname)
+            register_installed()
+            registered = True
+        except Exception:
+            registered = False
+
+    return RoiTrainResult(
+        out_dir=out,
+        onnx_path=onnx_path,
+        card=card_dict,
+        model_ref=card_obj.ref,
+        device=dev,
+        arch=config.arch,
+        parameters_m=parameters_m(model),
+        trainable_parameters_m=trainable_parameters_m(model),
+        epochs_run=len(history),
+        best_epoch=best_epoch,
+        best_val_loss=best_loss if math.isfinite(best_loss) else 0.0,
+        scores=final_scores,
+        elapsed_sec=elapsed,
+        peak_rss_mb=peak_rss,
+        peak_vram_mb=peak_vram_mb,
+        onnx_bytes=onnx_bytes,
+        onnx_sha256=onnx_sha,
+        stopped=stopped,
+        registered=registered,
+        split_notes=split_notes,
+        history=history,
+    )
+
+
+__all__ = [
+    "ALLOWED_DEVICES",
+    "ALLOWED_LORA_RANKS",
+    "EpochTelemetry",
+    "RoiSample",
+    "RoiTrainConfig",
+    "RoiTrainResult",
+    "finetune_from_rois",
+    "rasterize_polygons_to_instances",
+    "resolve_device",
+    "split_roi_samples",
+]

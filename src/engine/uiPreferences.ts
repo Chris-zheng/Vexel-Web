@@ -129,8 +129,8 @@ export const DEFAULT_UI_PREFS: UiPreferences = {
   wheelSensitivity: 'medium',
   livePreviewEnabled: true,
   liveDebounceMs: 120,
-  overlayStyle: 'outline',
-  overlayOpacity: 0.85,
+  overlayStyle: 'fill',
+  overlayOpacity: 0.9,
   shortcutPreset: 'vexel',
   shortcutOverrides: {},
 };
@@ -157,10 +157,10 @@ export function loadUiPreferences(): UiPreferences {
       livePreviewEnabled: parsed.livePreviewEnabled !== false,
       liveDebounceMs: Math.max(0, Math.min(500, Number(parsed.liveDebounceMs ?? 120) || 120)),
       overlayStyle:
-        parsed.overlayStyle === 'fill' || parsed.overlayStyle === 'pseudocolor'
+        parsed.overlayStyle === 'outline' || parsed.overlayStyle === 'pseudocolor'
           ? parsed.overlayStyle
-          : 'outline',
-      overlayOpacity: Math.max(0.1, Math.min(1, Number(parsed.overlayOpacity ?? 0.85) || 0.85)),
+          : 'fill',
+      overlayOpacity: Math.max(0.1, Math.min(1, Number(parsed.overlayOpacity ?? 0.9) || 0.9)),
       shortcutPreset: parsed.shortcutPreset === 'imagej' ? 'imagej' : 'vexel',
       shortcutOverrides:
         parsed.shortcutOverrides && typeof parsed.shortcutOverrides === 'object'

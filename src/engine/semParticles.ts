@@ -1066,6 +1066,14 @@ export function segmentSemBrightEdgeParticles(
         b = Math.max(b, b * (1 - sobelWeight * 0.45) + er * sobelWeight);
       }
     }
+    if (probMap) {
+      // Respect 3-class boundary-aware DL crevices where foreground probability dips near probThreshold
+      const probCrevice = Math.max(
+        0,
+        Math.min(1, (Math.min(0.85, probThreshold + 0.25) - probMap[i]) / Math.max(0.15, 0.28))
+      );
+      b = Math.max(b * 0.85, probCrevice * 0.92);
+    }
     rawBarrier[i] = Math.min(1, Math.max(0, b));
   }
 

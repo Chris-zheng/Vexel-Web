@@ -22,6 +22,8 @@ import {
   applyMultiScaleAdaptiveFusion,
   assessLowContrastScore,
 } from './multiscaleFusion';
+import { adaptRecipeForImage } from './adaptiveWorkflow';
+import { runEncapsulinSegmentation } from './encapsulin';
 import { runMultilayerAnalysis } from './multilayerMetrology';
 import {
   runConstrainedSubRegionSegmentation,
@@ -705,6 +707,100 @@ export const OPERATOR_CATALOG: OperatorSpec[] = [
     ],
   },
   {
+    op: 'sem.encapsulin',
+    category: 'metrology',
+    modality: 'sem',
+    labelZh: '封装蛋白同心环壳分割 (Encapsulin)',
+    labelEn: 'Encapsulin Concentric-Ring Detector',
+    descZh: '针对「最外圈暗影 → 中间亮封装膜 → 内层浅色腔体含深色包裹小颗粒」的同心近圆形结构进行多尺度环壳匹配与 36 射线亚像素轮廓贴合，并同步统计内部深色包裹颗粒。',
+    descEn: 'Multi-scale concentric ring-shell matcher targeting outer dark shadow + bright circular protein membrane + light interior cavity with dark cargo granules, with 36-ray sub-pixel contour snapping.',
+    inputs: ['image'],
+    outputs: ['table', 'summary', 'geometry'],
+    params: [
+      {
+        key: 'minDiameterPx',
+        labelZh: '最小封装蛋白直径',
+        labelEn: 'Min Diameter',
+        type: 'number',
+        defaultValue: 12,
+        min: 8,
+        max: 160,
+        step: 2,
+        unit: 'px',
+      },
+      {
+        key: 'maxDiameterPx',
+        labelZh: '最大封装蛋白直径',
+        labelEn: 'Max Diameter',
+        type: 'number',
+        defaultValue: 180,
+        min: 16,
+        max: 360,
+        step: 4,
+        unit: 'px',
+      },
+      {
+        key: 'ringSensitivity',
+        labelZh: '同心环检测灵敏度',
+        labelEn: 'Ring Sensitivity',
+        type: 'number',
+        defaultValue: 0.66,
+        min: 0.15,
+        max: 0.95,
+        step: 0.03,
+        helpZh: '值越高越容易检出弱衬度/局部遮挡封装膜；值越低过滤越严格。',
+        helpEn: 'Higher detects fainter or partially touching shells; lower enforces stricter contrast.',
+      },
+      {
+        key: 'minCircularity',
+        labelZh: '最小圆度要求',
+        labelEn: 'Min Circularity',
+        type: 'number',
+        defaultValue: 0.60,
+        min: 0.40,
+        max: 0.95,
+        step: 0.02,
+      },
+      {
+        key: 'boundaryAnchor',
+        labelZh: '外轮廓贴合位置',
+        labelEn: 'Boundary Anchor',
+        type: 'choice',
+        defaultValue: 'membrane_outer',
+        choices: [
+          { value: 'membrane_outer', labelZh: '亮膜外缘（膜-暗影交界）', labelEn: 'Bright Membrane Outer Rim' },
+          { value: 'shadow_outer', labelZh: '包含最外圈阴影环', labelEn: 'Include Outer Shadow Halo' },
+        ],
+      },
+      {
+        key: 'polarity',
+        labelZh: '衬度极性模式',
+        labelEn: 'Contrast Polarity',
+        type: 'choice',
+        defaultValue: 'auto',
+        choices: [
+          { value: 'auto', labelZh: '自动识别（亮背景负染 / 暗背景亮膜）', labelEn: 'Auto Detect' },
+          { value: 'dark_on_bright', labelZh: '亮背景暗环负染 TEM', labelEn: 'Dark Rings on Bright BG (TEM)' },
+          { value: 'bright_shell', labelZh: '暗背景亮膜环', labelEn: 'Bright Shell on Dark/Mid BG' },
+        ],
+      },
+      {
+        key: 'detectCargo',
+        labelZh: '同步统计内部深色包裹颗粒',
+        labelEn: 'Quantify Dark Interior Cargo',
+        type: 'boolean',
+        defaultValue: true,
+      },
+      {
+        key: 'excludeBorder',
+        labelZh: '剔除接触图像边缘蛋白',
+        labelEn: 'Exclude Border-Touching',
+        type: 'boolean',
+        defaultValue: false,
+      },
+    ],
+  },
+  {
     op: 'sem.fibres',
     category: 'metrology',
     modality: 'sem',
@@ -1372,6 +1468,60 @@ export const BUILTIN_RECIPES: UnifiedRecipe[] = [
           occlusionSensitivity: 0.52,
           excludeBorder: false,
           outlierZ: 2.6,
+        },
+      },
+      { id: 'filt', op: 'filter.objects', enabled: false, params: { minDiameterPhys: 0, minCircularity: 0 } },
+    ],
+    qcRules: [],
+  },
+  {
+    schemaVersion: 1,
+    id: 'encapsulin_nanocages',
+    name: 'encapsulin_nanocages',
+    nameZh: '封装蛋白 Encapsulin · 同心环壳自适应分割',
+    nameEn: 'Encapsulin Nanocages · Concentric-Ring Adaptive',
+    modality: 'sem',
+    descriptionZh: '专为「外暗影环 → 亮封装膜 → 内浅色背景与深色包裹颗粒」近圆形 Encapsulin 封装蛋白设计：背景校平 → 轻度保边去噪 → 多尺度环壳增强 → 同心环壳匹配与轮廓贴合，并跨图自适应亮暗与噪点。',
+    descriptionEn: 'Built for concentric Encapsulin nanocages (dark outer shadow + bright inner shell membrane + light cavity with dark cargo granules): background flatten → edge-preserving denoise → multiscale enhancement → concentric ring detector with cross-image parameter adaptation.',
+    seed: 0,
+    autoAdaptParams: true,
+    referenceProfile: {
+      meanBrightness: 149.0,
+      dynamicRange: 145.7,
+      globalStd: 44.7,
+      noiseSigma: 2.5,
+      contrastToNoise: 58.0,
+      bgGradient: 32.0,
+      polaritySkew: -6.3,
+    },
+    steps: [
+      { id: 'bg', op: 'sem.background', enabled: true, params: { strength: 0.85 } },
+      { id: 'denoise', op: 'sem.denoise', enabled: true, params: { sigma: 0.9 } },
+      {
+        id: 'ms_fusion',
+        op: 'sem.multiscale_fusion',
+        enabled: true,
+        params: {
+          baseScalePx: 18,
+          detailWeight: 0.5,
+          noiseSuppression: 0.55,
+          fusionStrength: 0.45,
+          autoAdapt: true,
+        },
+      },
+      {
+        id: 'encapsulin',
+        op: 'sem.encapsulin',
+        enabled: true,
+        params: {
+          minDiameterPx: 12,
+          maxDiameterPx: 180,
+          ringSensitivity: 0.68,
+          minCircularity: 0.60,
+          boundaryAnchor: 'membrane_outer',
+          polarity: 'auto',
+          detectCargo: true,
+          excludeBorder: false,
         },
       },
       { id: 'filt', op: 'filter.objects', enabled: false, params: { minDiameterPhys: 0, minCircularity: 0 } },
@@ -5140,6 +5290,107 @@ function remapShapeFromRoi(s: OverlayShape, rx: number, ry: number): OverlayShap
   };
 }
 
+/**
+ * Upgrade a recipe's step list with a trained or imported `model.segment` step.
+ * Guarantees:
+ *  1) All preprocessing steps remain intact before `model.segment` so inference matches training features.
+ *  2) `model.segment` is placed strictly BEFORE the first downstream `segment` or `metrology` step
+ *     (including `generic.intensity_seg`, `region.parent_boundary`, `sem.encapsulin`, `sem.particles`, etc.).
+ *  3) If the recipe has no enabled downstream instance extractor (e.g., upgraded from Pure Manual mode),
+ *     automatically appends an enabled instance-extraction step matching the specimen modality so full-image
+ *     segmentation immediately produces instances & overlays.
+ */
+export function buildModelUpgradedSteps(
+  steps: UnifiedRecipe['steps'],
+  modelRef: string,
+  specimen: Pick<Specimen, 'modality' | 'subType'>,
+  options: { stepIdPrefix?: string } = {}
+): UnifiedRecipe['steps'] {
+  const prefix = options.stepIdPrefix ?? 'local_model';
+  const existingModelStep = steps.find((s) => s.op === 'model.segment');
+
+  const isDownstreamConsumer = (op: string): boolean => {
+    if (op === 'model.segment' || op === 'filter.objects') return false;
+    const os = OPERATOR_CATALOG.find((o) => o.op === op);
+    return os?.category === 'segment' || os?.category === 'metrology';
+  };
+
+  // Strip any existing model.segment so we can place the updated one in the exact right position
+  const withoutModel = steps.filter((s) => s.op !== 'model.segment');
+  const modelStep: UnifiedRecipe['steps'][number] = existingModelStep
+    ? {
+        ...existingModelStep,
+        enabled: true,
+        modelRef,
+        params: {
+          probThreshold: 0.5,
+          tileSize: 512,
+          ...existingModelStep.params,
+        },
+      }
+    : {
+        id: `${prefix}_${Date.now().toString(36).slice(-4)}`,
+        op: 'model.segment',
+        enabled: true,
+        params: { probThreshold: 0.5, threshold: 0.5, tileSize: 512 },
+        modelRef,
+      };
+
+  const firstConsumerIdx = withoutModel.findIndex((s) => isDownstreamConsumer(s.op));
+  const nextSteps = [...withoutModel];
+  if (firstConsumerIdx >= 0) {
+    nextSteps.splice(firstConsumerIdx, 0, modelStep);
+  } else {
+    // Insert right after all preprocess steps (before any trailing filter.objects)
+    const firstFilterIdx = nextSteps.findIndex((s) => s.op === 'filter.objects');
+    if (firstFilterIdx >= 0) nextSteps.splice(firstFilterIdx, 0, modelStep);
+    else nextSteps.push(modelStep);
+  }
+
+  // Ensure at least one enabled downstream instance-extraction step runs after model.segment
+  const modelIdx = nextSteps.findIndex((s) => s.op === 'model.segment');
+  const hasEnabledConsumerAfter = nextSteps
+    .slice(modelIdx + 1)
+    .some((s) => s.enabled && isDownstreamConsumer(s.op));
+
+  if (!hasEnabledConsumerAfter) {
+    // Re-enable an existing disabled consumer after model.segment if present
+    const disabledConsumerIdx = nextSteps.findIndex(
+      (s, idx) => idx > modelIdx && !s.enabled && isDownstreamConsumer(s.op)
+    );
+    if (disabledConsumerIdx >= 0) {
+      nextSteps[disabledConsumerIdx] = { ...nextSteps[disabledConsumerIdx], enabled: true };
+    } else {
+      const extractorStep: UnifiedRecipe['steps'][number] =
+        specimen.modality === 'droplet'
+          ? {
+              id: `dl_extract_${Date.now().toString(36).slice(-4)}`,
+              op: 'droplet.analyze',
+              enabled: true,
+              params: { minRadiusPx: 6, maxRadiusPx: 90, sensitivity: 0.65 },
+            }
+          : {
+              id: `dl_extract_${Date.now().toString(36).slice(-4)}`,
+              op: 'sem.particles',
+              enabled: true,
+              params: {
+                feature: 'bright',
+                separationMode: 'sem_edge_watershed',
+                minDiameterPx: 10,
+                edgeBarrierStrength: 0.55,
+                splitSensitivity: 0.55,
+                occlusionSensitivity: 0.45,
+                excludeBorder: false,
+                outlierZ: 2.5,
+              },
+            };
+      nextSteps.splice(modelIdx + 1, 0, extractorStep);
+    }
+  }
+
+  return nextSteps;
+}
+
 // ---------------------------------------------------------------------------
 // Unified Recipe Executor (Microfluidics + SEM + Trained Models + Filters)
 // ---------------------------------------------------------------------------
@@ -5165,9 +5416,11 @@ export function executeRecipe(
     localModels?: Map<string, TrainedLocalModel>;
     precomputedProbMaps?: Map<string, Float32Array>;
     roi?: RoiRect | null;
+    preprocessOnly?: boolean;
   } = {}
 ): RunResult {
   const tStart = performance.now();
+  const preprocessOnly = Boolean(options.preprocessOnly);
   const fullCropRows = specimen.calibration.cropRows ?? specimen.height;
   const activeRoi = normalizeRoi(options.roi, specimen.width, fullCropRows);
 
@@ -5232,6 +5485,7 @@ export function executeRecipe(
   let activeParentResult: ParentSegmentationOutput | null = null;
   let activeSubRegionResult: SubRegionSegmentationOutput | null = null;
   const hasHierarchyMetrology = recipe.steps.some((s) => s.enabled && s.op === 'region.hierarchy_ratio');
+  let ranDownstreamExtractor = false;
 
   // Helper: if an upstream model.segment produced a probability map, build a smooth 0..255 image
   // for gradient/profile-based downstream operators so every step strictly consumes the previous step's output.
@@ -5244,21 +5498,39 @@ export function executeRecipe(
     return out;
   };
 
-  for (const step of recipe.steps) {
+  // Keep step pipeline 100% unchanged while smoothly adapting parameter values when autoAdaptParams is enabled
+  const { adaptedRecipe, report: adaptiveReport } = adaptRecipeForImage(
+    recipe,
+    workingGray,
+    workW,
+    workH,
+    workCropRows
+  );
+
+  for (const step of adaptedRecipe.steps) {
     if (!step.enabled) continue;
-    const spec = OPERATOR_CATALOG.find((o) => o.op === step.op);
+    const normalizedOp = step.op === 'sem.flatten_bg' ? 'sem.background' : step.op;
+    const spec = OPERATOR_CATALOG.find((o) => o.op === normalizedOp);
+    if (preprocessOnly && spec?.category !== 'preprocess') continue;
+    if (
+      step.op !== 'model.segment' &&
+      step.op !== 'filter.objects' &&
+      (spec?.category === 'segment' || spec?.category === 'metrology')
+    ) {
+      ranDownstreamExtractor = true;
+    }
     const ts = performance.now();
     let qcStr = 'OK';
 
-    if (step.op === 'sem.line_level') {
+    if (normalizedOp === 'sem.line_level') {
       workingGray = applyLineLevel(workingGray, workW, workH, workCropRows, Number(step.params.strength ?? 0.85));
       hasImageTransform = true;
       qcStr = `strength=${step.params.strength ?? 0.85}`;
-    } else if (step.op === 'sem.destripe') {
+    } else if (normalizedOp === 'sem.destripe') {
       workingGray = applyDestripe(workingGray, workW, workH, workCropRows, Number(step.params.strength ?? 0.8));
       hasImageTransform = true;
       qcStr = `attenuation=${step.params.strength ?? 0.8}`;
-    } else if (step.op === 'sem.background') {
+    } else if (normalizedOp === 'sem.background') {
       workingGray = applyBackgroundLevel(workingGray, workW, workH, workCropRows, Number(step.params.strength ?? 0.9));
       hasImageTransform = true;
       qcStr = `flattening=${step.params.strength ?? 0.9}`;
@@ -5310,6 +5582,7 @@ export function executeRecipe(
     } else if (step.op === 'model.segment') {
       // Snapshot cumulative preprocessed image right before model inference for consistent local model training
       preModelWorkingGray = new Float32Array(workingGray);
+      ranDownstreamExtractor = false;
       const ref = step.modelRef || 'vexel-sem-particles-unet@1.2';
       activeProbThreshold = Number(step.params.probThreshold ?? step.params.threshold ?? 0.5);
       if (step.params.curvatureBoundaryFit !== undefined) {
@@ -5396,6 +5669,32 @@ export function executeRecipe(
       histogram = r.histogram;
       const partRef = String(mergedParams.EdgeRefinement ?? 'off');
       qcStr = `particles=${objects.length}${partRef !== 'off' ? ` · ${partRef}` : ''}`;
+    } else if (step.op === 'sem.encapsulin') {
+      const r = runEncapsulinSegmentation(workSpec, workingGray, workW, workCropRows, {
+        minDiameterPx: Number(step.params.minDiameterPx ?? 12),
+        maxDiameterPx: Number(step.params.maxDiameterPx ?? 180),
+        ringSensitivity: Number(step.params.ringSensitivity ?? 0.68),
+        minCircularity: Number(step.params.minCircularity ?? 0.60),
+        boundaryAnchor:
+          step.params.boundaryAnchor === 'shadow_outer' ? 'shadow_outer' : 'membrane_outer',
+        polarity:
+          step.params.polarity === 'dark_on_bright' || step.params.polarity === 'bright_shell'
+            ? step.params.polarity
+            : 'auto',
+        detectCargo: step.params.detectCargo !== false,
+        excludeBorder: Boolean(step.params.excludeBorder),
+        probMap: activeProbMap,
+        probThreshold: activeProbThreshold,
+        corrections,
+      });
+      objects = r.objects;
+      shapes = r.shapes;
+      summary = r.summary;
+      summaryMap = r.summaryMap;
+      warnings.push(...r.warnings);
+      histogram = r.histogram;
+      const loaded = objects.filter((o) => (o.subRegionCount ?? 0) > 0).length;
+      qcStr = `encapsulin=${objects.length}${activeProbMap ? ' · DL' : ''}${step.params.detectCargo !== false ? ` · cargo=${loaded}` : ''}`;
     } else if (step.op === 'sem.fibres') {
       const r = runSemFibresAnalysis(workSpec, getDownstreamGray(), step.params, corrections);
       objects = r.objects;
@@ -5629,15 +5928,71 @@ export function executeRecipe(
     stepLogs.push({ id: step.id, op: step.op, durationMs: dur, qc: qcStr });
   }
 
-  // Scan for low-contrast / low-confidence segments (in working FOV, remapped to full frame)
-  const lowConfidenceSegments = detectLowConfidenceSegments(
-    preModelWorkingGray ?? workingGray,
-    workW,
-    workCropRows,
-    objects,
-    shapes,
-    activeRoi ? { x: activeRoi.x, y: activeRoi.y } : undefined
-  );
+  // Safety net: if an enabled `model.segment` produced a probability map with no downstream extractor step,
+  // automatically extract instances across the image so DL recipes always render segmented objects & masks.
+  if (!preprocessOnly && activeProbMap && !ranDownstreamExtractor) {
+    const tsAuto = performance.now();
+    if (workSpec.modality === 'droplet') {
+      const r = runDropletAnalysis(
+        workSpec,
+        workingGray,
+        activeProbMap,
+        { minRadiusPx: 6, maxRadiusPx: 90, sensitivity: 0.65 },
+        corrections,
+        activeProbThreshold
+      );
+      objects = r.objects;
+      shapes = r.shapes;
+      summary = r.summary;
+      summaryMap = r.summaryMap;
+      warnings.push(...r.warnings);
+      histogram = r.histogram;
+      poissonChart = r.poissonChart;
+    } else {
+      const r = runSemParticlesAnalysis(
+        workSpec,
+        workingGray,
+        activeProbMap,
+        {
+          feature: 'bright',
+          separationMode: 'sem_edge_watershed',
+          minDiameterPx: 10,
+          edgeBarrierStrength: 0.55,
+          splitSensitivity: 0.55,
+          occlusionSensitivity: 0.45,
+          excludeBorder: false,
+          outlierZ: 2.5,
+        },
+        corrections,
+        activeProbThreshold
+      );
+      objects = r.objects;
+      shapes = r.shapes;
+      summary = r.summary;
+      summaryMap = r.summaryMap;
+      warnings.push(...r.warnings);
+      histogram = r.histogram;
+    }
+    const durAuto = Number((performance.now() - tsAuto).toFixed(1));
+    stepLogs.push({
+      id: 'dl_auto_extract',
+      op: workSpec.modality === 'droplet' ? 'droplet.analyze' : 'sem.particles',
+      durationMs: durAuto,
+      qc: `dl-instances=${objects.length}`,
+    });
+  }
+
+  // Scan for low-contrast / low-confidence segments (skipped in preprocessOnly preview mode)
+  const lowConfidenceSegments = preprocessOnly
+    ? []
+    : detectLowConfidenceSegments(
+        preModelWorkingGray ?? workingGray,
+        workW,
+        workCropRows,
+        objects,
+        shapes,
+        activeRoi ? { x: activeRoi.x, y: activeRoi.y } : undefined
+      );
 
   // Remap ROI-local object & shape coordinates back to full specimen pixel coordinates
   if (activeRoi) {
@@ -5646,15 +6001,17 @@ export function executeRecipe(
     shapes = shapes.map((s) => remapShapeFromRoi(s, rx, ry));
   }
 
-  // Evaluate QC rules
-  for (const rule of recipe.qcRules) {
-    const val = summaryMap[rule.metric];
-    if (typeof val === 'number') {
-      if (rule.max !== undefined && val > rule.max) {
-        warnings.push(`QC 提醒: ${rule.metric} = ${val} 超过上限 ${rule.max}`);
-      }
-      if (rule.min !== undefined && val < rule.min) {
-        warnings.push(`QC 提醒: ${rule.metric} = ${val} 低于下限 ${rule.min}`);
+  // Evaluate QC rules (skipped in preprocessOnly preview mode)
+  if (!preprocessOnly) {
+    for (const rule of recipe.qcRules) {
+      const val = summaryMap[rule.metric];
+      if (typeof val === 'number') {
+        if (rule.max !== undefined && val > rule.max) {
+          warnings.push(`QC 提醒: ${rule.metric} = ${val} 超过上限 ${rule.max}`);
+        }
+        if (rule.min !== undefined && val < rule.min) {
+          warnings.push(`QC 提醒: ${rule.metric} = ${val} 低于下限 ${rule.min}`);
+        }
       }
     }
   }
@@ -5686,6 +6043,7 @@ export function executeRecipe(
     processedGray: finalProcessedGray,
     preModelGray: finalPreModelGray,
     lowConfidenceSegments,
+    adaptiveReport,
     histogram,
     poissonChart,
     profileChart,
@@ -5705,6 +6063,19 @@ export function executeRecipe(
       steps: stepLogs,
     },
   };
+}
+
+/**
+ * Runs ONLY enabled preprocessing steps from `recipe` (no segmentation, no AI model inference,
+ * no metrology/overlays) so Step 02 (Preprocess) renders live enhanced imagery cleanly before
+ * the user activates a segmentation recipe in Step 04.
+ */
+export function executePreprocessOnly(
+  specimen: Specimen,
+  recipe: UnifiedRecipe,
+  options: { roi?: RoiRect | null } = {}
+): RunResult {
+  return executeRecipe(specimen, recipe, { roi: options.roi, preprocessOnly: true });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 # Vexel Web Workbench 开发文档与架构规格
 
-> **最后更新**：2026-11-26（Sprint C / P2 全部收口完成）  
-> **适用范围**：根目录 Web 全栈工作台（`src/` + `server.ts` + `deploy/gpu-worker/`），已完成 Phase 1–4 落地及 P0+P1+P2 全量收口（24 维少样本 DL 与 WebGPU 探测、模型 IndexedDB 持久化、`onnxruntime-web` 离线推理、多页 OME-TIFF 与 OME-Zarr 多尺度金字塔桥接、纯像素 PNG 重编码打包、SQLite 多用户鉴权/配额与费用熔断台账、Modal/RunPod 生产 GPU LoRA Worker 部署包与 23 项 Vitest 自动化验证）。  
-> **缺口核对与后续排期**：请同步查阅 [docs/GAP_AUDIT_AND_ROADMAP.md](./docs/GAP_AUDIT_AND_ROADMAP.md)。
+> **最后更新**：2026-12-01（v0.9.0-dev：5 步 QuPath/Napari 工作流重构 + Phase 1 浏览器 3 类边界感知精修 + Phase 2 Python `vexel.dl` U-Net/LoRA/ONNX 引擎 + 双端比例尺吸附 + 预处理/测量隔离 + 分类配方库）  
+> **产品说明书与更新日志**：请同步查阅 [docs/PRODUCT_SPEC.md](./docs/PRODUCT_SPEC.md) 与 [CHANGELOG.md](./CHANGELOG.md)。  
+> **缺口核对与历史排期**：请查阅 [docs/GAP_AUDIT_AND_ROADMAP.md](./docs/GAP_AUDIT_AND_ROADMAP.md)。
 
 ---
 
@@ -67,21 +67,25 @@ Vexel Web Workbench 采用 **“浏览器端确定性计算 + Web Worker 异步�
 | `src/server/governanceStore.ts` | Node 22 原生 SQLite（WAL 模式）多用户鉴权（`scrypt` 加盐哈希 + 首次管理员认领锁定 + RBAC）、持久化配额与日/月 USD 费用熔断台账 |
 | `src/server/omeZarrBridge.ts` | OME-NGFF v0.4 / Zarr v3 多尺度金字塔解析器、浏览器 3D 预算最优层选择、受限本地目录路径边界校验与公开 HTTPS 安全探测 |
 | `deploy/gpu-worker/*` | 生产云端/本地 GPU LoRA 隔离执行包：`Dockerfile`、`train_worker.py`（`timm` + LoRA 注入 + ONNX 导出 + HMAC 回调）、`modal_app.py`、`runpod_handler.py` |
+| `recipeCatalog.ts` | 6 大场景分类配方目录（颗粒、材料、半导体/PCB、生物/液滴、通用/手工、我的配方），统一维护简短命名、适用范围与语义图标键 |
+| `roiTraining.ts` | 多 ROI 增量精修管线：已有分割轮廓自动导入 ROI、闭合手绘路径自动填充（`tryConvertStrokeToClosedPolygon`）、ROI 紧密裁剪框与 3 类边界感知训练样本合成 |
+| `pythonBridge.ts` | 浏览器 ↔ Python `vexel serve` 桥接：桌面壳自动探测、SEM 算子翻译，以及 Phase 2 深度学习任务提交、进度轮询、取消与 `.onnx` 自动回传客户端 |
+| `vexel/src/vexel/dl/*` | Phase 2 Python 深度引擎：`roi_dataset.py`（3 类边界标签 + D4 增强）、`unet_lora.py`（`UNetXS`/`ResNet18`/`ConvNeXt-Tiny` + LoRA + Focal/Dice/Lovász）、`roi_trainer.py`、`onnx_export.py`（opset 17）、`benchmark.py`（远端 GPU 基准 CLI）与 `serve.py` `/api/v1/dl/*` 路由 |
 | `planner.ts` / `specimens.ts` / `recipes.ts` / `models.ts` / `semanticMapper.ts` / `exporter.ts` | AI 规划与离线回退、内置样本/配方/模型卡、字段语义映射与 CSV/Excel/JSON 导出 |
 
 #### 核心 UI 组件（`src/components/`）
 | 组件 | 核心职责 |
 | :--- | :--- |
-| `TopBar.tsx` | 顶栏导航（工作台 / 3D 实验室 / 模型中心 / 批量处理 / 工具箱）、语言与暗黑主题切换 |
-| `InteractiveCanvas.tsx` | 2D 主画布：缩放平移、比例尺标定、ROI 框选、涂抹画笔、滚轮灵敏度/阈值调节自动选区、低置信高亮与点击复核 |
-| `InspectorPanel.tsx` | 4 阶段工作台右侧面板（标定与裁边 → 配方与预处理 → 少样本模型微调含实时进度条/Loss-mIoU 曲线/Abort → 结果与复核含 `2D 指标 / 3D 体计量` 统一切换） |
-| `Studio3DView.tsx` | 独立 3D 实验室：Z-Stack 加载/内置数据、3D 资源预算条、WebGL3DViewport、3D 体分析触发与三维结果表（含 PCA 伸长率）/3D N/C 分布/导出，并与工作台共享 3D 分析结果 |
-| `WebGL3DViewport.tsx` | WebGL2 硬件双模视口：真 3D 光线步进（MIP/Alpha/Iso）+ 正交三平面切片 + 真实 3D 体素标签纹理 `uLabelVolume` 叠加 + 3D 目标高亮拾取；2.5D PBR 高度场 + 2D 分割掩膜投影 + X/Y 双向实时剖切 + `156²/256²/384²` 网格切换 + 粗糙度 HUD；软件渲染降级与 `webglcontextlost` 恢复 |
-| `Virtual3DPreviewWidget.tsx` | 工作台内嵌轻量 3D 卡片，支持 2.5D 快速预览及一键跳转至完整 `3D 实验室` |
-| `ModelHub.tsx` | 模型中心：浏览器端少样本 DL 训练器（实时 Loss / Val-mIoU 曲线与中断）、在线/本地 GPU LoRA 声明式任务控制台（含图像/掩膜纯像素清洗上传、`.zip` 安全训练集下载、脚本下载、审计日志）、本地 ONNX/JSON 模型卡注册 |
+| `TopBar.tsx` | 顶栏导航（工作台 / 3D 实验室 / 模型中心 / 批量处理）、专家模式、引擎切换、`Ctrl+K` 入口、语言与暗黑主题切换 |
+| `WorkflowStepperBar.tsx` | 单行 5 步导航条（`01 导入 → 02 预处理 → 03 测量 → 04 分割 → 05 报告`），步骤 02–05 支持跳过 |
+| `ScientificCanvas.tsx` | 2D 主画布：缩放平移、双端磁性吸附比例尺标定（悬停起点锁定 + 拖动双端锁定）、右下角恒定锚定比例尺、统一 Napari 显示浮层、ROI/多训练 ROI、SAM 滚轮灵敏度选区、闭合自动填充画笔与橡皮擦 |
+| `InspectorPanel.tsx` & `inspector/*StepPanel.tsx` | 轻量路由壳（< 350 LOC）+ 严格 1-to-1 五步专属面板：`ImportStepPanel`、`PreprocessStepPanel`（纯预处理预览隔离）、`MeasureStepPanel`、`SegmentStepPanel`（分类配方选择器 + Phase 1/2 多 ROI 深度学习升级 + 专家模式参数）、`ReportStepPanel` |
+| `Studio3DView.tsx` & `WebGL3DViewport.tsx` | WebGL2 真实 3D Z-Stack 实验室：光线步进（MIP/Alpha/Iso）+ 正交三平面切片 + 3D 标签叠加 + 3D 体计量结果表与 D3 N/C 分布（已移除非必要的 2.5D 高度场重建） |
+| `BatchCenter.tsx` | 批处理中心：D3 实时分段进度条（成功/失败/进行中/待处理）与运行中暂停/继续/中止流控、批量汇总导出 |
+| `ModelHub.tsx` | 模型中心：浏览器端少样本 DL 训练器、GPU LoRA 声明式任务控制台、本地 ONNX/JSON 模型卡注册与管理 |
 | `NcRatioHistogramPanel.tsx` | 基于 D3 的交互式核质比直方图（同时支持 2D 面积 N/C 与 3D 体积 N/C 模式及点击联动筛选） |
-| `AgentCommandBar.tsx` | 智能体自然语言指令栏、多供应商切换、域拦截反馈展示 |
-| `BatchView.tsx` / `ToolsPanel.tsx` / `PipelineDrawer.tsx` | 批处理队列、辅助工具箱与确定性流程抽屉 |
+| `AgentCommandBar.tsx` | `Ctrl+K` 按需呼出的悬浮 AI 指令面板（默认折叠不占工作区） |
+| `InfoPopover.tsx` | 渐进式 `i` 信息图标弹窗组件，按需展示操作说明 |
 
 ---
 

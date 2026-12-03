@@ -1,18 +1,12 @@
-"""SEM module window (in development: roadmap 0.0.5).
+"""[DEPRECATED / FROZEN FALLBACK] Legacy PySide6 SEM window.
 
-M1: open an image, calibrate it (instrument metadata, the data bar's scale bar, or by
-hand), confirm. M2: measure on it - length, polyline, area (polygon, freehand, magic
-wand), angle, counting, circle and ellipse fits, line profiles with edges, widths and
-pitch - with a table of results, undo and redo, and exports (CSV, Excel, annotated PNG
-and SVG, and the measurement record itself). M3: image processing - line levelling,
-Fourier destriping, background levelling, scan-line alignment, denoising, contrast and
-sharpening - with a before/after view, the saturated-area mask, and multi-frame
-averaging. M4: automatic measurements on a region - line/space CD and roughness, contact
-holes, particles, cross-section layers and profiles, tips.
+NOTICE: Active UI development is unified on the React/TypeScript Web & Desktop frontend
+launched via ``vexel gui`` / ``vexel desktop``. This PySide6 window is frozen as a
+legacy fallback (accessible only via ``vexel gui --legacy-qt``) and receives critical
+bugfixes only — do not add new features here.
 
-Measurements are kept per image (by its SHA-256) and saved after every change, so
-reopening the image brings them back. Values are always recomputed from the drawn
-geometry and the calibration in force.
+Historical scope: M1–M4 single-image calibration, manual measurements, image processing,
+and region metrology.
 """
 
 from __future__ import annotations

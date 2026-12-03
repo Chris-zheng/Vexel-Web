@@ -96,6 +96,55 @@ function gaussianBlurSeparable(
 }
 
 /**
+ * Fast 2× downsampled wide-context Gaussian blur (bilinear upsample back to full resolution).
+ * Doubles effective receptive field (~64–80px diameter) at 1/4 computational cost so large
+ * particle interiors stay coherent without hollowing out.
+ */
+function wideContextBlur2x(
+  src: Float32Array,
+  width: number,
+  height: number,
+  halfRadius: number
+): Float32Array {
+  const hw = Math.max(1, Math.ceil(width / 2));
+  const hh = Math.max(1, Math.ceil(height / 2));
+  const down = new Float32Array(hw * hh);
+  for (let y = 0; y < hh; y++) {
+    const sy0 = Math.min(height - 1, y * 2);
+    const sy1 = Math.min(height - 1, sy0 + 1);
+    const r0 = sy0 * width;
+    const r1 = sy1 * width;
+    const dRow = y * hw;
+    for (let x = 0; x < hw; x++) {
+      const sx0 = Math.min(width - 1, x * 2);
+      const sx1 = Math.min(width - 1, sx0 + 1);
+      down[dRow + x] = 0.25 * (src[r0 + sx0] + src[r0 + sx1] + src[r1 + sx0] + src[r1 + sx1]);
+    }
+  }
+  const blurred = gaussianBlurSeparable(down, hw, hh, halfRadius);
+  const up = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const fy = y * 0.5;
+    const y0 = Math.min(hh - 1, Math.floor(fy));
+    const y1 = Math.min(hh - 1, y0 + 1);
+    const wy = fy - y0;
+    const r0 = y0 * hw;
+    const r1 = y1 * hw;
+    const dstRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const fx = x * 0.5;
+      const x0 = Math.min(hw - 1, Math.floor(fx));
+      const x1 = Math.min(hw - 1, x0 + 1);
+      const wx = fx - x0;
+      const top = blurred[r0 + x0] * (1 - wx) + blurred[r0 + x1] * wx;
+      const bot = blurred[r1 + x0] * (1 - wx) + blurred[r1 + x1] * wx;
+      up[dstRow + x] = top * (1 - wy) + bot * wy;
+    }
+  }
+  return up;
+}
+
+/**
  * Frozen Multi-Scale Pyramid Feature Encoder (16 channels per pixel).
  * Runs cleanly on a single tile (e.g. 512×512 + halo) so peak memory stays bounded
  * even for 4K/8K microscopy images.
@@ -291,7 +340,8 @@ export function extractMultiScaleFeatures24(
   const g1 = gaussianBlurSeparable(norm, width, height, 1);
   const g3 = gaussianBlurSeparable(g1, width, height, 3);
   const g8 = gaussianBlurSeparable(g3, width, height, 7);
-  const g15 = gaussianBlurSeparable(g8, width, height, 14);
+  // 2× downsampled wide-context blur (effective radius ~32px -> ~64-80px receptive field)
+  const g15 = wideContextBlur2x(g8, width, height, 15);
 
   const sqDiff3 = new Float32Array(n);
   const sqDiff8 = new Float32Array(n);
@@ -581,25 +631,67 @@ export function trainDeepFewShotHead(
   const classToLocal = new Map<number, number>();
   classIds.forEach((cid, i) => classToLocal.set(cid, i));
 
-  // Spatial block hold-out split with per-class cap for fast, balanced mini-batch training
+  // Spatial block hold-out split with boundary-prioritized sampling (preserves manual edge edits!)
+  const height = Math.max(1, Math.floor(mask.length / Math.max(1, width)));
+  const isBoundaryPixel = (idx: number, cls: number): boolean => {
+    const x = idx % width;
+    const y = (idx - x) / width;
+    for (let dy = -2; dy <= 2; dy += 2) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= height) continue;
+      const row = ny * width;
+      for (let dx = -2; dx <= 2; dx += 2) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= width) continue;
+        const nc = mask[row + nx];
+        if (nc !== 0 && nc !== cls) return true;
+      }
+    }
+    return false;
+  };
+
   const trainIdx: number[] = [];
   const trainY: number[] = [];
   const valIdx: number[] = [];
   const valY: number[] = [];
   const classTrainCounts = new Array<number>(C).fill(0);
 
+  const MAX_TRAIN_PER_CLASS = 2800;
+  const MAX_VAL_PER_CLASS = 800;
+
   for (const cid of classIds) {
     const raw = perClassRaw.get(cid)!;
     const { train, val } = splitSpatialBlocks(raw, width, 16);
     const localC = classToLocal.get(cid)!;
 
-    const trainStride = Math.max(1, Math.ceil(train.length / 600));
-    for (let i = 0; i < train.length; i += trainStride) {
-      trainIdx.push(train[i]);
+    // Partition training candidates into high-value boundary pixels vs interior pixels
+    const edgeTrain: number[] = [];
+    const bodyTrain: number[] = [];
+    for (let i = 0; i < train.length; i++) {
+      const idx = train[i];
+      if (isBoundaryPixel(idx, cid)) edgeTrain.push(idx);
+      else bodyTrain.push(idx);
+    }
+
+    // Reserve up to 55% of the per-class sample budget for critical boundary/crevice pixels
+    const edgeBudget = Math.min(edgeTrain.length, Math.round(MAX_TRAIN_PER_CLASS * 0.55));
+    const edgeStride = Math.max(1, Math.ceil(edgeTrain.length / Math.max(1, edgeBudget)));
+    for (let i = 0; i < edgeTrain.length; i += edgeStride) {
+      trainIdx.push(edgeTrain[i]);
       trainY.push(localC);
       classTrainCounts[localC]++;
     }
-    const valStride = Math.max(1, Math.ceil(val.length / 300));
+
+    const bodyBudget = Math.max(200, MAX_TRAIN_PER_CLASS - classTrainCounts[localC]);
+    const bodyStride = Math.max(1, Math.ceil(bodyTrain.length / bodyBudget));
+    for (let i = 0; i < bodyTrain.length; i += bodyStride) {
+      trainIdx.push(bodyTrain[i]);
+      trainY.push(localC);
+      classTrainCounts[localC]++;
+    }
+
+    const valStride = Math.max(1, Math.ceil(val.length / MAX_VAL_PER_CLASS));
     for (let i = 0; i < val.length; i += valStride) {
       valIdx.push(val[i]);
       valY.push(localC);
@@ -1146,6 +1238,8 @@ export function predictDeepFewShotTiled(
   const H2 = weights.hidden2;
   const C = weights.classIds.length;
   const fgIdx = weights.classIds.indexOf(1);
+  const boundaryIdx = weights.classIds.indexOf(3);
+  const hasBoundaryClass = fgIdx >= 0 && boundaryIdx >= 0 && weights.classIds.includes(2);
   const targetOutIdx = fgIdx >= 0 ? fgIdx : 0;
 
   const { featMean, featStd, w1, b1, w2, b2, wOut, bOut } = weights;
@@ -1228,7 +1322,14 @@ export function predictDeepFewShotTiled(
           for (let c = 0; c < C; c++) {
             sumE += Math.exp(Math.max(-20, logits[c] - maxL));
           }
-          const fgProb = Math.exp(Math.max(-20, logits[targetOutIdx] - maxL)) / Math.max(1e-8, sumE);
+          const invSumE = 1 / Math.max(1e-8, sumE);
+          const pCore = Math.exp(Math.max(-20, logits[targetOutIdx] - maxL)) * invSumE;
+          let fgProb = pCore;
+          if (hasBoundaryClass) {
+            // 3-class boundary-aware inference: carve crevices between touching particles cleanly
+            const pBound = Math.exp(Math.max(-20, logits[boundaryIdx] - maxL)) * invSumE;
+            fgProb = pCore * Math.max(0.05, 1 - 0.85 * pBound);
+          }
 
           const wgt = Math.max(1e-3, wx * wy);
           const gIdx = dstRow + lx;

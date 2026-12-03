@@ -10,6 +10,7 @@ export type AppView = 'workbench' | 'workflow' | 'models' | 'studio3d' | 'batch'
 export type ToolMode =
   | 'pan'
   | 'roi'
+  | 'train_roi'
   | 'calibrate_line'
   | 'measure_line'
   | 'measure_profile'
@@ -18,13 +19,20 @@ export type ToolMode =
   | 'boundary_refine'
   | 'prompt_pos'
   | 'prompt_neg'
-  | 'brush';
+  | 'brush'
+  | 'erase_stroke';
 
 export interface RoiRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export interface TrainingRoiBox {
+  id: string;
+  label: string;
+  rect: RoiRect;
 }
 
 export interface LowConfidenceSegment {
@@ -165,6 +173,34 @@ export interface QCRule {
   onFail: 'warn' | 'stop';
 }
 
+export interface ImageAdaptationProfile {
+  meanBrightness: number;
+  dynamicRange: number;
+  globalStd: number;
+  noiseSigma: number;
+  contrastToNoise: number;
+  bgGradient: number;
+  polaritySkew: number;
+}
+
+export interface AdaptedParamAdjustment {
+  stepId: string;
+  op: string;
+  paramKey: string;
+  baseValue: number | string | boolean;
+  adaptedValue: number | string | boolean;
+  reasonZh: string;
+  reasonEn: string;
+}
+
+export interface AdaptiveParamReport {
+  enabled: boolean;
+  targetProfile: ImageAdaptationProfile;
+  referenceProfile: ImageAdaptationProfile;
+  usedSavedReference: boolean;
+  adjustments: AdaptedParamAdjustment[];
+}
+
 export interface UnifiedRecipe {
   schemaVersion: 1;
   id: string;
@@ -179,6 +215,10 @@ export interface UnifiedRecipe {
   qcRules: QCRule[];
   isCustom?: boolean;
   savedAt?: string;
+  /** Keep workflow steps fixed while auto-adapting step parameters per image brightness/noise/contrast. */
+  autoAdaptParams?: boolean;
+  /** Baseline image telemetry captured when saving a custom workflow for relative cross-image adaptation. */
+  referenceProfile?: ImageAdaptationProfile;
 }
 
 export type ContourStyle = 'exact' | 'smooth';
@@ -279,6 +319,8 @@ export interface RunResult {
   preModelGray?: Float32Array;
   /** Low-contrast / low-confidence segments eligible for subtle red-box highlight & click-to-correct on the results layer. */
   lowConfidenceSegments?: LowConfidenceSegment[];
+  /** Per-image automatic parameter adaptation diagnostics & parameter diff log when autoAdaptParams is enabled. */
+  adaptiveReport?: AdaptiveParamReport;
   histogram?: {
     labelZh: string;
     labelEn: string;
@@ -392,11 +434,13 @@ export interface AnnotationStroke {
   classId: number; // 1 = foreground/object, 2 = background, 3 = defect/class3
   radius: number;
   points: Array<[number, number]>;
-  /** Optional SAM-segmented filled polygon mask for one-click Ground Truth annotation. */
+  /** Optional filled polygon mask (from SAM click, closed-loop brush auto-fill, or imported segmentation). */
   polygon?: Array<[number, number]>;
   holes?: Array<Array<[number, number]>>;
   areaPx?: number;
-  source?: 'brush' | 'sam_click';
+  source?: 'brush' | 'brush_loop' | 'sam_click' | 'imported_seg';
+  sourceObjectId?: number;
+  roiId?: string;
 }
 
 export interface PromptPoint {

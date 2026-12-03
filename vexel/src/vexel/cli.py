@@ -324,10 +324,41 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_gui(args: argparse.Namespace) -> int:
-    from vexel.ui.app import main as gui_main
+def cmd_desktop(args: argparse.Namespace) -> int:
+    """Launch the unified Web/Desktop UI backed by the local Python engine."""
+    import threading
+    import webbrowser
 
-    return gui_main(([args.input] if args.input else []) + (["--module", args.module] if args.module else []) + (["--preview"] if args.preview else []))
+    try:
+        import fastapi  # noqa: F401
+        import uvicorn  # noqa: F401
+    except ImportError:
+        print("desktop mode needs the 'web' extra: uv sync --extra web (or pip install 'vexel[web]')", file=sys.stderr)
+        return 2
+
+    host = getattr(args, "host", "127.0.0.1") or "127.0.0.1"
+    port = int(getattr(args, "port", 8765) or 8765)
+    url = f"http://{host}:{port}/?engine=python"
+    if not getattr(args, "no_browser", False):
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    print(f"Vexel unified desktop UI -> {url}")
+    from vexel.server.api import serve
+
+    serve(host, port)
+    return 0
+
+
+def cmd_gui(args: argparse.Namespace) -> int:
+    if getattr(args, "legacy_qt", False):
+        print(
+            "warning: --legacy-qt launches the frozen PySide6 fallback UI (deprecated). "
+            "Use `vexel gui` or `vexel desktop` for the unified Web/Desktop interface.",
+            file=sys.stderr,
+        )
+        from vexel.ui.app import main as gui_main
+
+        return gui_main(([args.input] if args.input else []) + (["--module", args.module] if args.module else []) + (["--preview"] if args.preview else []))
+    return cmd_desktop(args)
 
 
 def cmd_policy(args: argparse.Namespace) -> int:
@@ -973,6 +1004,26 @@ def cmd_train(args: argparse.Namespace) -> int:
 
         print(json.dumps(write_acceptance(args.folder, args.task), ensure_ascii=False))
         return 0
+    if args.train_command == "benchmark":
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            print("benchmark needs the 'train' extra: uv sync --extra train --extra sem")
+            return 2
+        from vexel.train.benchmark import format_benchmark_report, run_benchmark
+
+        report = run_benchmark(
+            archs=tuple(args.archs),
+            modes=tuple(args.modes),
+            epochs=args.epochs,
+            patch_size=args.patch_size,
+            infer_sizes=tuple(args.sizes),
+            device=args.device,
+            seed=args.seed,
+            out_json=args.json_out,
+        )
+        print(format_benchmark_report(report))
+        return 0
     try:
         job = load(args.job)
     except (JobError, OSError) as e:
@@ -1354,11 +1405,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="output file (default: <run>/report.html)")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("gui", help="open the desktop interface")
+    p = sub.add_parser("gui", help="open the unified desktop interface (use --legacy-qt for frozen PySide6 fallback)")
     p.add_argument("input", nargs="?", help="data to open on start")
-    p.add_argument("--module", help="open this module directly (see `vexel modules`)")
-    p.add_argument("--preview", action="store_true", help="also open modules still in preview (SEM); same as VEXEL_PREVIEW=1")
+    p.add_argument("--module", help="open this module directly (legacy-qt only)")
+    p.add_argument("--preview", action="store_true", help="enable preview modules (legacy-qt only)")
+    p.add_argument("--host", default="127.0.0.1", help="local server host (default: 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8765, help="local server port (default: 8765)")
+    p.add_argument("--no-browser", action="store_true", help="do not auto-open browser window")
+    p.add_argument("--legacy-qt", action="store_true", help="[DEPRECATED / FROZEN] launch legacy PySide6 desktop fallback")
     p.set_defaults(func=cmd_gui)
+
+    p = sub.add_parser("desktop", help="launch the unified Web/Desktop workbench with local Python engine")
+    p.add_argument("--host", default="127.0.0.1", help="local server host (default: 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8765, help="local server port (default: 8765)")
+    p.add_argument("--no-browser", action="store_true", help="do not auto-open browser window")
+    p.set_defaults(func=cmd_desktop)
 
     p = sub.add_parser("probe", help="fingerprint a dataset: statistics, motion, objects, channel roles")
     p.add_argument("input")
@@ -1440,6 +1501,15 @@ def build_parser() -> argparse.ArgumentParser:
     t = tsub.add_parser("acceptance", help="(re)write the acceptance images of an exported model folder")
     t.add_argument("folder")
     t.add_argument("--task", required=True, choices=["sem_particles", "droplet_cells"])
+    t = tsub.add_parser("benchmark", help="benchmark Phase 2 Multi-ROI U-Net fine-tuning and tiled ONNX inference on this host")
+    t.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    t.add_argument("--archs", nargs="+", default=["unet_xs", "unet_s"], choices=["unet_xs", "unet_s", "unet_m"])
+    t.add_argument("--modes", nargs="+", default=["scratch", "freeze_lora"], choices=["scratch", "freeze_lora"])
+    t.add_argument("--epochs", type=int, default=16)
+    t.add_argument("--patch-size", type=int, default=160)
+    t.add_argument("--sizes", nargs="+", type=int, default=[512, 1024])
+    t.add_argument("--seed", type=int, default=42)
+    t.add_argument("--json-out", type=Path, default=None)
     p.set_defaults(func=cmd_train)
 
     p = sub.add_parser("models", help="imported models: import (checked and tried first), list, remove")
