@@ -87,6 +87,8 @@ class SemPlan:
     memory: list[str] = field(default_factory=list)
     fingerprint: SemFingerprint | None = None
     prep: list[dict[str, Any]] = field(default_factory=list)  # measurement-scoped prep steps: {"op", "params", "reason"}
+    preset: str | None = None  # the ready-made workflow (analysis.PRESETS) the particles' appearance points to
+    appearance: dict[str, Any] | None = None  # appearance.Appearance.to_json()
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -411,6 +413,37 @@ def _picture(image: np.ndarray) -> bytes:
 MIN_SIDE = 16  # px: smaller images are not recognised (the planner leaves the choice to the person)
 
 
+APPEARANCE_SURE = 0.55  # an image the probe could not place becomes "particles" only with this share of the votes...
+APPEARANCE_MIN = 20  # ...from at least this many candidates (rimmed particles often look like "other" to the probe)
+
+
+def by_appearance(plan: SemPlan, micro: np.ndarray) -> SemPlan:
+    """Choose the particle workflow by how the particles look (``appearance``): filled bright or
+    dark, bright rim with a dark centre (SE edge effect) or the reverse. An image the probe
+    could not place is taken for particles only when the appearance is clear."""
+    from vexel.packs.sem.analysis import PRESETS
+    from vexel.packs.sem.appearance import appearance, recommendation
+
+    try:
+        app = appearance(micro)
+    except Exception:  # noqa: BLE001 - the appearance is optional
+        return plan
+    plan.appearance = app.to_json()
+    rec = recommendation(app)
+    if rec is None:
+        return plan
+    if plan.recipe is None:
+        if app.confidence < APPEARANCE_SURE or app.count < APPEARANCE_MIN:
+            return plan
+        plan.recipe = "particles"
+        plan.reasons.append(f"图像类型不确定，但找到 {app.count} 个外观一致的颗粒：按颗粒测量")
+    key, params, why = rec
+    plan.preset = key
+    plan.params = {**PRESETS[key].params, **params, **{k: v for k, v in plan.params.items() if k != "feature"}}  # the draft's sizes (debris) stay
+    plan.reasons.append(why)
+    return plan
+
+
 def make_plan(image: np.ndarray, *, cal: Any = None, goal: str = "", scale: Any = None, crop_rows: int | None = None,
               base_steps: list[Any] | None = None, memory: Any = None, trial_run: bool = True, chain: list[Any] | None = None,
               models: bool = True) -> SemPlan:  # fmt: skip
@@ -427,6 +460,8 @@ def make_plan(image: np.ndarray, *, cal: Any = None, goal: str = "", scale: Any 
                        reasons=[f"图像太小（{micro.shape[1]}×{micro.shape[0]} 像素）：无法识别，请手动选择测量方法"])  # fmt: skip
     fp = probe(micro, raw=micro, cal=cal)
     plan = draft(fp, goal, memory)
+    if plan.recipe in (None, "particles") and fp.kind in ("particles", "unknown", "other"):
+        by_appearance(plan, micro)
     if models:
         from vexel.agent import models as M
 

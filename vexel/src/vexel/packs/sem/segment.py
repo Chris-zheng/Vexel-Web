@@ -53,6 +53,25 @@ def _p(v: np.ndarray, q: float) -> float:
     return float(np.percentile(v.ravel()[::step], q))
 
 
+def _noise(sm: np.ndarray, fg: np.ndarray) -> float:
+    """The smoothed image's pixel noise (robust, from neighbouring-pixel differences on the
+    foreground, else everywhere)."""
+    d = np.diff(sm, axis=1)
+    m = fg[:, 1:] & fg[:, :-1]
+    v = d[m] if m.sum() > 1000 else d.ravel()
+    if v.size > 2_000_000:
+        v = v[:: v.size // 1_000_000]
+    return 1.4826 * float(np.median(np.abs(v - np.median(v)))) / math.sqrt(2)
+
+
+def _scale(x: np.ndarray, fg: np.ndarray, floor: float) -> float:
+    """95th percentile of ``x`` on the foreground, at least ``floor`` and 8 (grey levels)."""
+    v = x[fg]
+    if v.size > 2_000_000:
+        v = v[:: v.size // 1_000_000]
+    return max(8.0, floor, float(np.percentile(v, 95)) if v.size else 0.0)
+
+
 def to_grey255(a: np.ndarray, feature: str = "bright") -> np.ndarray:
     """0-255 (0.5 and 99.5 percentiles), the feature bright."""
     a = np.asarray(a, np.float32)
@@ -105,9 +124,13 @@ def barrier_map(g: np.ndarray, *, min_diameter: float = 16.0, edge_strength: flo
     del r2, r4, ridge2, ridge4, val2, val4
     for x in (grad, rim, valley):
         x[~fg] = 0
-    gn = np.minimum(1, grad / max(8.0, _p(grad, 95)))
-    rn = np.minimum(1, rim / max(8.0, _p(rim, 95)))
-    vn = np.minimum(1, valley / max(8.0, _p(valley, 95)))
+    # each cue is scaled by its strong values on the particles (not the whole image: where they
+    # are separate, most of the image is background and its percentile would be the noise),
+    # and never below a few times what the noise alone gives that cue
+    noise = _noise(sm, fg)
+    gn = np.minimum(1, grad / _scale(grad, fg, 4.0 * noise))
+    rn = np.minimum(1, rim / _scale(rim, fg, 4.0 * noise))
+    vn = np.minimum(1, valley / _scale(valley, fg, 4.0 * noise))
     dipole = np.maximum(rn, 0.92 * vn)
     s = float(edge_strength)
     b = gn * (0.58 - 0.24 * s) + s * (0.42 * dipole + 0.38 * np.minimum(1, gn * (0.6 + 0.8 * dipole)))

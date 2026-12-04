@@ -9,8 +9,13 @@ per sample, so a model learns the cases the threshold route gets wrong:
   partly covers an earlier one), dense agglomerates; coverage 5-45 %;
 - **particles**: equivalent diameter 6-60 pixels (log-normal), ellipses up to 1.8:1, irregular
   outlines (low-order Fourier harmonics), each with its own brightness;
-- **SEM contrast**: secondary-electron edge brightening (bright rims), a shading direction,
-  bright particles on a darker substrate or (``dark`` fraction) dark on bright;
+- **SEM contrast**: either the classic look (each particle's own brightness, weak bright rims,
+  a shading direction) or (``se_fraction``) the physical secondary-electron edge effect: the
+  yield rises as 1/cos of the surface tilt, blurred over the electrons' interaction range,
+  times the particle material's yield relative to the substrate - from darker than the
+  substrate to brighter, so the centre can be near or below the background while the rim is
+  bright; bright particles on a darker substrate or (``dark`` fraction) the image inverted
+  (dark particles, or dark rims with bright centres);
 - **image**: substrate texture and gradient, blur, Gaussian and shot noise, scan stripes.
 
 Everything is drawn in local windows (cost grows with the particles, not with the image).
@@ -41,10 +46,14 @@ class SampleSpec:
     noise: float
     stripes: float
     seed: int
+    se: bool = False  # physical SE edge effect (below)
+    material: float = 1.0  # SE: the particles' yield over the substrate's (centre brightness)
+    tilt_power: float = 1.0  # SE: yield ~ (1/cos tilt) ** tilt_power
+    interaction: float = 1.0  # SE: blur of the yield (interaction range), pixels
 
 
-def _spec(rng: np.random.Generator, seed: int, layout: str | None, dark_fraction: float) -> SampleSpec:
-    return SampleSpec(
+def _spec(rng: np.random.Generator, seed: int, layout: str | None, dark_fraction: float, se_fraction: float = 0.0) -> SampleSpec:
+    spec = SampleSpec(
         layout=layout or str(rng.choice(LAYOUTS, p=[0.15, 0.2, 0.2, 0.2, 0.25])),
         d_median=float(math.exp(rng.uniform(math.log(8.0), math.log(40.0)))),
         d_spread=float(rng.uniform(0.08, 0.35)),
@@ -57,6 +66,15 @@ def _spec(rng: np.random.Generator, seed: int, layout: str | None, dark_fraction
         stripes=float(rng.uniform(0.0, 0.05) if rng.random() < 0.25 else 0.0),
         seed=seed,
     )
+    if se_fraction > 0:  # its own stream: the other settings of a seed stay as they were
+        r2 = np.random.default_rng([seed, 7])
+        if r2.random() < se_fraction:
+            from dataclasses import replace
+
+            # material yield: a third below the substrate (dark centres), a third near it (hollow look), a third above
+            spec = replace(spec, se=True, material=float(r2.choice([r2.uniform(0.55, 0.9), r2.uniform(0.9, 1.15), r2.uniform(1.15, 1.8)])),
+                           tilt_power=float(r2.uniform(0.8, 1.3)), interaction=float(r2.uniform(0.5, 2.0)))  # fmt: skip
+    return spec
 
 
 @dataclass
@@ -137,10 +155,10 @@ def render(rows: int, cols: int, parts: list[_Particle], spec: SampleSpec, rng: 
 
     labels = np.zeros((rows, cols), np.int32)
     height = np.zeros((rows, cols), np.float32)  # top surface: dome of the visible particle
+    height_px = np.zeros((rows, cols), np.float32)  # the same in pixels (for the SE tilt)
     level = np.zeros((rows, cols), np.float32)
     cover = np.zeros((rows, cols), np.float32)
     off = (np.arange(ss) + 0.5) / ss - 0.5
-    shade_dir = rng.uniform(0, 2 * np.pi)
     for i, p in enumerate(parts, start=1):
         reach = p.reach
         y0, y1 = max(int(p.cy - reach), 0), min(int(p.cy + reach) + 2, rows)
@@ -160,21 +178,13 @@ def render(rows: int, cols: int, parts: list[_Particle], spec: SampleSpec, rng: 
         sl = (slice(y0, y1), slice(x0, x1))
         labels[sl][own] = i
         height[sl] = np.where(own, dome, height[sl])
+        height_px[sl] = np.where(own, dome * p.r, height_px[sl])
         level[sl] = np.where(frac > 0, p.level, level[sl])
         cover[sl] = np.maximum(cover[sl], frac)
-    # SEM secondary-electron contrast: brighter where the surface is steep (rims), a shading side
-    gy, gx = np.gradient(ndi.gaussian_filter(height, 0.7))
-    slope = np.hypot(gx, gy)
-    rim = np.clip(slope / max(float(np.percentile(slope[labels > 0], 90)) if (labels > 0).any() else 1.0, 1e-3), 0, 1.5)
-    shading = 0.5 * (gx * math.cos(shade_dir) + gy * math.sin(shade_dir)) / max(float(slope.max()), 1e-3)
-    from vexel.synthetic.sem import surface_texture
-
-    substrate = 0.15 + 0.15 * surface_texture(rows, cols, seed=int(rng.integers(1 << 30)))
-    yy, xx = np.mgrid[0:rows, 0:cols] / max(rows, cols)
-    substrate = substrate + rng.uniform(-0.12, 0.12) * xx + rng.uniform(-0.12, 0.12) * yy
-    contrast = rng.uniform(0.25, 0.55)
-    top = substrate + contrast * level * (0.75 + 0.25 * height) + 0.25 * contrast * rim + 0.2 * contrast * shading
-    img = (1 - cover) * substrate + cover * top
+    if spec.se:
+        img = _se_image(rows, cols, height_px, cover, spec, rng)
+    else:
+        img = _classic(rows, cols, height, level, cover, labels, rng)
     if spec.dark:
         img = 1.0 - img
     img = ndi.gaussian_filter(img, spec.blur)
@@ -185,6 +195,46 @@ def render(rows: int, cols: int, parts: list[_Particle], spec: SampleSpec, rng: 
     shot = np.sqrt(np.clip(img, 0, None)) * rng.normal(0, 1, img.shape) * spec.noise * 0.5
     img = img + rng.normal(0, spec.noise, img.shape) + shot
     return img.astype(np.float32), labels
+
+
+def _substrate(rows: int, cols: int, rng: np.random.Generator) -> np.ndarray:
+    from vexel.synthetic.sem import surface_texture
+
+    substrate = 0.15 + 0.15 * surface_texture(rows, cols, seed=int(rng.integers(1 << 30)))
+    yy, xx = np.mgrid[0:rows, 0:cols] / max(rows, cols)
+    return substrate + rng.uniform(-0.12, 0.12) * xx + rng.uniform(-0.12, 0.12) * yy
+
+
+def _se_image(rows: int, cols: int, height_px: np.ndarray, cover: np.ndarray, spec: SampleSpec, rng: np.random.Generator) -> np.ndarray:
+    """Secondary-electron image: yield ~ (1/cos tilt) ** k on the particles (tilt from the
+    surface slope, capped where the wall is nearly vertical), times the material's yield over
+    the substrate's, blurred over the interaction range; the flat substrate yields 1."""
+    from scipy import ndimage as ndi
+
+    gy, gx = np.gradient(ndi.gaussian_filter(height_px, 0.6))
+    sec = np.minimum(np.sqrt(1 + gx * gx + gy * gy), 6.0)
+    y = np.where(cover > 0, spec.material * sec**spec.tilt_power, 1.0)
+    y = (1 - cover) + cover * y  # partly covered pixels
+    y = ndi.gaussian_filter(y.astype(np.float32), spec.interaction)
+    sub = _substrate(rows, cols, rng)
+    scale = rng.uniform(0.12, 0.2)  # substrate grey per unit yield: rims (yield up to ~6) stay below saturation
+    return sub + scale * (y - 1.0)
+
+
+def _classic(rows: int, cols: int, height: np.ndarray, level: np.ndarray, cover: np.ndarray, labels: np.ndarray,
+             rng: np.random.Generator) -> np.ndarray:  # fmt: skip
+    """Each particle's own brightness, weak bright rims where the surface is steep, a shading side."""
+    from scipy import ndimage as ndi
+
+    shade_dir = rng.uniform(0, 2 * np.pi)
+    gy, gx = np.gradient(ndi.gaussian_filter(height, 0.7))
+    slope = np.hypot(gx, gy)
+    rim = np.clip(slope / max(float(np.percentile(slope[labels > 0], 90)) if (labels > 0).any() else 1.0, 1e-3), 0, 1.5)
+    shading = 0.5 * (gx * math.cos(shade_dir) + gy * math.sin(shade_dir)) / max(float(slope.max()), 1e-3)
+    substrate = _substrate(rows, cols, rng)
+    contrast = rng.uniform(0.25, 0.55)
+    top = substrate + contrast * level * (0.75 + 0.25 * height) + 0.25 * contrast * rim + 0.2 * contrast * shading
+    return (1 - cover) * substrate + cover * top
 
 
 def _clean(labels: np.ndarray, min_area: int = 12) -> np.ndarray:
@@ -201,11 +251,12 @@ def _clean(labels: np.ndarray, min_area: int = 12) -> np.ndarray:
 
 
 def sample(size: int | tuple[int, int] = 256, seed: int = 0, *, layout: str | None = None,
-           dark_fraction: float = 0.15) -> tuple[np.ndarray, np.ndarray, SampleSpec]:  # fmt: skip
-    """One training sample: grey image (float32, about 0-1), instance labels (int32), spec."""
+           dark_fraction: float = 0.15, se_fraction: float = 0.0) -> tuple[np.ndarray, np.ndarray, SampleSpec]:  # fmt: skip
+    """One training sample: grey image (float32, about 0-1), instance labels (int32), spec.
+    ``se_fraction``: share of samples drawn with the physical SE edge effect."""
     rows, cols = (size, size) if isinstance(size, int) else size
     rng = np.random.default_rng(seed)
-    spec = _spec(rng, seed, layout, dark_fraction)
+    spec = _spec(rng, seed, layout, dark_fraction, se_fraction)
     parts = _layout(rng, spec, rows, cols)
     img, labels = render(rows, cols, parts, spec, rng)
     return img, _clean(labels), spec

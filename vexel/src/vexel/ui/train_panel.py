@@ -163,7 +163,7 @@ class TrainJob(QObject):
         ``remote``: the same job, bigger, on the rented GPU set up on this computer."""
         from vexel.runtime.model_store import import_model
         from vexel.train.bundle import Bundle, write
-        from vexel.train.job import parse
+        from vexel.train.job import SE_FRACTION, parse
         from vexel.train.run import run
 
         home = train_home()
@@ -175,7 +175,7 @@ class TrainJob(QObject):
         if self.base:
             model["init"] = {"path": self.base[0], "sha256": self.base[1]}
         job = parse({"format": "vexel-train-job/1", "id": self.job_id, "task": "sem_particles", "model": model,
-                     "data": {"synthetic": {"n_train": n_syn, "n_val": 40, "size": 256, "seed": 0},
+                     "data": {"synthetic": {"n_train": n_syn, "n_val": 40, "size": 256, "seed": 0, "se_fraction": SE_FRACTION},
                               "bundles": [{"path": str(bundle_path), "sha256": sha, "license": self.license, "customer": self.customer}]},
                      "train": {"epochs": ep_ft if self.base else ep_scratch, "batch": 16, "lr": 1e-3 if self.base else 2e-3, "seed": 0},
                      "limits": {"max_minutes": 120 if remote else 60, "max_cost_usd": 0}, "backend": "local"})  # fmt: skip

@@ -2187,3 +2187,50 @@ def test_sem_no_method_until_chosen_and_switching_removes_old_results(app, tmp_p
     assert w.open_path(p, wait=True)
     assert not w._method_chosen and not any(b.isChecked() for b in w.recipe_tile.values())
     _dispose(w)
+
+
+def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tmp_path, monkeypatch, _sem_window_answers_yes):
+    """下一步 moves one page per click: the second click of a double-click is ignored (it used
+    to move 测量 → 报告). On the segmentation page it stays until a method is chosen, then runs
+    that method and stays so the result can be checked; only then does it go on to the report."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QApplication
+
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import TAB_3D, TAB_AUTO, TAB_MEASURE, TAB_REPORT, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    path = tmp_path / "t.tif"
+    write_sem(path, "thermo", pixel_size=3e-9, rows=400, cols=600)
+    w = SemWindow()
+    w.show()
+    w.open_path(path, wait=True)
+
+    def pause() -> None:
+        QTest.qWait(QApplication.doubleClickInterval() + 30)
+
+    w.tabs.setCurrentIndex(TAB_MEASURE)
+    pause()
+    QTest.mouseClick(w.next_btn, Qt.MouseButton.LeftButton)  # a double-click: click, then the second press
+    QTest.mouseDClick(w.next_btn, Qt.MouseButton.LeftButton)
+    QTest.mouseRelease(w.next_btn, Qt.MouseButton.LeftButton)
+    assert w.tabs.currentIndex() == TAB_AUTO
+
+    pause()
+    w.next_btn.click()  # no method chosen: stays
+    assert w.tabs.currentIndex() == TAB_AUTO and not w.ms.analyses
+    w.choose_method("particles")
+    assert w.next_btn.text() == "运行分割 ›"
+    pause()
+    w.next_btn.click()  # runs the method, stays to check the result
+    assert w.tabs.currentIndex() == TAB_AUTO and w._results_of("particles") and w.next_btn.text() == "下一步 ›"
+    pause()
+    w.next_btn.click()  # the 3D page (a preview) comes between when it is shown
+    assert w.tabs.currentIndex() == (TAB_3D if w.tabs.isTabVisible(TAB_3D) else TAB_REPORT)
+
+    w.tabs.setCurrentIndex(TAB_AUTO)  # skipping segmentation still leaves without running anything
+    w.clear_live_preview()
+    pause()
+    assert w.skip_step() is not None and w.tabs.currentIndex() == TAB_REPORT
+    _dispose(w)

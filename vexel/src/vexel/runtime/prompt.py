@@ -115,6 +115,19 @@ class SamOnnx:
             self._cache = (key, tuple(self.encoder.run(None, {"image": x})))
         return self._cache[1]
 
+    def decode(self, image: np.ndarray, points: list[tuple[float, float]], labels: list[int], *, crop: tuple[int, int, int, int],
+               gain: tuple[float, float] | None = None) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+        """SAM's raw output for these prompts: (3, 256, 256) logits over the crop and the (3,)
+        predicted qualities (``predict`` resizes the logits to the crop). Labels 2 and 3 are a
+        box's top-left and bottom-right corners."""
+        embed, hr0, hr1 = self.embed(image, crop, gain)
+        x0, y0, x1, y1 = crop
+        side_x, side_y = x1 - x0, y1 - y0
+        pts = np.array([[[(x - x0) / side_x * SIZE, (y - y0) / side_y * SIZE] for x, y in points]], np.float32)
+        masks, iou = self.decoder.run(None, {"image_embed": embed, "high_res_0": hr0, "high_res_1": hr1, "point_coords": pts,
+                                             "point_labels": np.array([labels], np.int32)})  # fmt: skip
+        return masks[0].astype(np.float32), iou[0].astype(np.float32)
+
     def predict(self, image: np.ndarray, points: list[tuple[float, float]], labels: list[int], *, crop: tuple[int, int, int, int],
                 gain: tuple[float, float] | None = None) -> PromptResult:  # fmt: skip
         """Candidate masks for clicks ``points`` ([x, y] in image pixels; ``labels`` 1 = the object,

@@ -216,8 +216,9 @@ def lengths_in(text: str) -> list[float]:
 
 
 def _label_only(text: str) -> bool:
-    """A text that is just a length, e.g. ``"500 µm"`` (a scale label), not ``"WD = 4.0 mm"``."""
-    return bool(re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*(pm|nm|um|µm|μm|mm|Å)\s*", text, re.IGNORECASE))
+    """A text that is just a length, e.g. ``"500 µm"`` (a scale label), not ``"WD = 4.0 mm"``. Zeiss
+    marks its labels with an asterisk (``"200 nm*"``), which OCR may read as ``+`` or ``'``."""
+    return bool(re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*(pm|nm|um|µm|μm|mm|Å)\s*[*+'’]?\s*", text, re.IGNORECASE))
 
 
 # column headers of data-bar tables (Thermo Fisher, Phenom, ...): the text below one is its value

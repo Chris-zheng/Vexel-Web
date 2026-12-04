@@ -224,7 +224,50 @@ def _holes(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
     return an
 
 
-def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any]) -> tuple[np.ndarray | None, np.ndarray | None]:
+def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], notes: list[str] | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """``_found_labels``, then (``refine_sam``) each particle's outline redrawn by Segment Anything
+    from its centre and box (``refine``), then (``edge_rule`` "outer") every outline put at the
+    same place on the edge's flank (``edges.outer_edge``); ``notes`` collects what was done."""
+    labels, centres = _found_labels(a, mask, p)
+    if p.get("refine_sam"):
+        labels = _sam_refined(a, mask, p, labels, notes)
+    if p.get("edge_rule") == "outer":
+        from vexel.packs.sem.edges import outer_edge
+        from vexel.packs.sem.objects import particles
+
+        if labels is None:
+            labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
+                               smooth=p["smooth"], mask=mask)["labels"]  # fmt: skip
+        rim = p.get("separation") == "rim" and not p.get("model")
+        feature = ("dark" if p["rim_polarity"] == "dark_rim" else "bright") if rim else p["feature"]
+        labels, info = outer_edge(a, labels, feature=feature, mask=mask)
+        if notes is not None:
+            notes.append(f"边界：{info['rule']}（{info['redrawn']} 个颗粒按此重画，{info['clear_rays']:.0%} 的方向边缘清楚）")
+    return labels, centres
+
+
+def _sam_refined(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], labels: np.ndarray | None, notes: list[str] | None) -> np.ndarray | None:
+    from vexel.runtime.prompt import load
+
+    sam = load()
+    if sam is None:
+        if notes is not None:
+            notes.append("没有导入 Segment Anything（文件 → 模型），轮廓未精修")
+        return labels
+    if labels is None:  # the threshold route: its particles first
+        from vexel.packs.sem.objects import particles
+
+        labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
+                           smooth=p["smooth"], mask=mask)["labels"]  # fmt: skip
+    from vexel.packs.sem.refine import refine
+
+    r = refine(sam, np.asarray(a, np.float32), labels, mask=mask)
+    if notes is not None:
+        notes.append(f"轮廓由 {sam.ref} 精修：{r.changed} 个颗粒按 SAM 重画，{r.kept} 个保持原样（SAM 不确定或与原轮廓相差太大）")
+    return r.labels
+
+
+def _found_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any]) -> tuple[np.ndarray | None, np.ndarray | None]:
     """The particles of a region before any correction, by the measurement's way of finding them:
     (labels, ring centres). Labels are None for the plain threshold route (``objects.particles``
     finds them while measuring); centres only for the ring mode. The same for measuring and for
@@ -257,7 +300,8 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
     from vexel.packs.sem.objects import particles
 
     s = math.sqrt(sx * sy)
-    labels, centres = particle_base_labels(a, mask, p)
+    notes: list[str] = []
+    labels, centres = particle_base_labels(a, mask, p, notes)
     status: list[str] = []
     if spec.edits:
         from vexel.packs.sem.corrections import apply
@@ -281,6 +325,7 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
             shell.append((d_in, (q["eq_diameter"] - d_in) / 2 if d_in else None))
     if p.get("model"):
         an.warnings.insert(0, f"颗粒由模型 {p['model']} 找出（尺寸与形状按同样方法测量）")
+    an.warnings[:0] = notes
     if spec.edits:
         missed = sum(st != "applied" for st in status)
         an.warnings.insert(0, f"含 {len(spec.edits)} 处人工修正" + (f"（{missed} 处没有作用：指向的颗粒已不存在）" if missed else ""))
@@ -619,6 +664,14 @@ RECIPES: dict[str, Recipe] = {
                   help="只用于球形颗粒：大多数颗粒的直径（在图上量一个即可），找 0.55–1.5 倍的颗粒；0 = 在最小直径到它的 8 倍之间找"),
             Param("sphere_sensitivity", "球形灵敏度", "float", 0.5, lo=0, hi=1, step=0.05,
                   help="只用于球形颗粒：越大越能找出较淡的颗粒，也越容易把颗粒间的染料空隙当成颗粒"),
+            Param("refine_sam", "用 SAM 精修轮廓", "bool", False,
+                  help="找出颗粒后，用 Segment Anything 按每个颗粒的中心和外框重画轮廓（需在 文件 → 模型 导入 SAM）。轮廓沿颗粒的外缘，"
+                       "在真实电镜图上直径误差约从 9% 降到 3%；SAM 不确定或与原轮廓相差太大的颗粒保持原样。每个颗粒约 20 毫秒"),
+            Param("edge_rule", "边界定义", "choice", "method", (("method", "按分割方法的轮廓"), ("outer", "外缘统一定义（亮边峰值向外下降 1/4 处）")),
+                  help="二次电子像中颗粒的边是一圈亮边，向外逐渐暗下去；不同方法把轮廓放在这段斜坡的不同位置。统一定义：沿中心向外，"
+                       "从亮边（或颗粒内部）的峰值向外侧灰度下降 1/4 处为边界。在模拟的 1、5、15 kV 下同一颗粒直径相差约 2.5–6%，"
+                       "按方法的轮廓相差 10–17%；但在人工圈出的真实电镜图（EMPS）上直径误差从 9% 升到 16%，所以默认不用，"
+                       "适合比较不同电压、不同仪器拍的同一种样品。规则写进测量记录与报告"),
             Param("min_diameter", "最小直径（像素）", "float", 3.0, lo=1, hi=1000, step=1),
             Param("smooth", "平滑（像素）", "float", 0.5, lo=0, hi=10, step=0.5, help="平滑会让小颗粒的轮廓向内收：颗粒小于 15 像素时不要超过 0.5"),
             Param("solidity_min", "不规则：凸度低于", "float", 0.85, lo=0, hi=1, step=0.05, help="面积 / 凸包面积；破碎、有棱角或粘连的颗粒较低"),
@@ -716,9 +769,9 @@ PRESETS: dict[str, Preset] = {
         Preset("holes", RECIPES["holes"].label, "holes", prep=[_st("background")], help="先扣除背景的大范围亮度不均，再测孔"),
         Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background")],
                help="先扣除背景亮度不均，再按灰度阈值分割，适合分散在基底上、与背景对比分明的颗粒"),
-        Preset("particles_edge", "叠压颗粒（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
+        Preset("particles_edge", "叠压晶体（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
                prep=[_GAUSS(0.75)],
-               short="叠压颗粒", help="二次电子像中挤在一起、相互压盖的颗粒或晶体：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并"),
+               short="叠压晶体", help="二次电子像中挤在一起、相互压盖的晶体或颗粒，颗粒中心与边一样亮：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并。亮边暗心（中心接近背景或更暗）的颗粒请用“环形颗粒”"),
         Preset("particles_rim", "环形颗粒（亮边暗心）", "particles", params={"separation": "rim", "min_diameter": 12.0},
                prep=[_st("background")], short="环形颗粒",
                help="边比中心亮（或暗）的颗粒：空心球、病毒衣壳、负染的囊泡与外泌体。先找出亮（暗）边，补上小缺口，每个被围住的中心向外长到边的外缘；"

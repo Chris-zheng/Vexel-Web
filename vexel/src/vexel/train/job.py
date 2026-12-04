@@ -49,9 +49,13 @@ SYNTH_RANGES: dict[str, tuple[float, float, type]] = {
     "n_val": (0, 20_000, int),
     "size": (64, 1024, int),
     "seed": (0, 2**31 - 1, int),
+    "se_fraction": (0.0, 1.0, float),  # SEM particles: share of samples with the physical SE edge effect (absent: 0, as before)
 }
 LIMIT_RANGES = {"max_minutes": (1, 24 * 60, float), "max_cost_usd": (0, 500, float)}
 ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+SE_FRACTION = 0.5  # new SEM particle jobs: half the synthetic samples with the SE edge effect
 
 
 class JobError(ValueError):
@@ -171,7 +175,7 @@ def load(path: str | Path) -> Job:
 def example(job_id: str = "sem-particles-local", task: str = "sem_particles", **train: Any) -> Job:
     """A small job that runs on a laptop GPU in minutes (checks the pipeline, not a release model)."""
     return parse({"format": FORMAT, "id": job_id, "task": task, "model": {"arch": "unet_s"},
-                  "data": {"synthetic": {"n_train": 800, "n_val": 80, "size": 256, "seed": 0}},
+                  "data": {"synthetic": {"n_train": 800, "n_val": 80, "size": 256, "seed": 0} | ({"se_fraction": SE_FRACTION} if task == "sem_particles" else {})},
                   "train": {"epochs": 8, "batch": 16, "lr": 2e-3, "seed": 0} | train,
                   "limits": {"max_minutes": 30, "max_cost_usd": 0}})  # fmt: skip
 

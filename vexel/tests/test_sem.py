@@ -109,6 +109,40 @@ def test_databar_under_a_dark_micrograph_is_found():
     assert db.find_databar((plain * 255).astype(np.uint8)) is None
 
 
+def test_databar_laid_across_the_micrograph_is_found():
+    """Some exported Zeiss images (e.g. the NFFA-Europe set) carry the bar as a white band over
+    the scan, which goes on below it. The micrograph ends at the band's top, not at its lower
+    edge; the scale bar is read inside the band."""
+    rng = np.random.default_rng(2)
+    img = rng.normal(0.2, 0.05, (768, 1024)).clip(0, 1)
+    yy, xx = np.mgrid[0:768, 0:1024]
+    for cx, cy in rng.uniform(20, 1000, (60, 2)):
+        img[(xx - cx) ** 2 + (yy - cy) ** 2 < 64] = 0.8  # particles, above and below the bar
+    img[636:698] = 1.0  # the bar
+    img[648:651, 12:112] = 0.0  # scale bar, 100 px
+    img[646:656, 12:13] = img[646:656, 111:112] = 0.0  # its end ticks
+    for x in range(250, 1000, 40):
+        img[660:672, x : x + 14] = 0.05  # text
+    bar = db.find_databar((img * 255).astype(np.uint8))
+    assert bar is not None and bar.top == 636 and bar.height == 62 and bar.background == "light"
+    sb = db.find_scalebar((img * 255).astype(np.uint8), bar)
+    assert sb is not None and sb.length_px == pytest.approx(99, abs=1.5)
+
+
+def test_bright_layer_is_not_an_inset_bar():
+    """A cross-section with a bright, featureless layer between two textured ones has two sharp
+    full-width edges too, but no margin-and-text bar."""
+    rng = np.random.default_rng(3)
+    img = rng.normal(0.3, 0.1, (600, 800)).clip(0, 1)
+    img[470:530] = rng.normal(0.95, 0.03, (60, 800)).clip(0, 1)
+    assert db.find_databar((img * 255).astype(np.uint8)) is None
+
+
+def test_zeiss_asterisk_on_scale_labels():
+    assert all(ocr._label_only(t) for t in ("200 nm*", "1 μm+", "500 µm'"))
+    assert not any(ocr._label_only(t) for t in ("WD = 4.0 mm", "5 mm+3"))
+
+
 def test_table_lines_are_not_scale_bars(sem_set):
     """The Thermo Fisher layout has a table line in the scale cell, longer than the bar."""
     path, truth = sem_set["thermo"]

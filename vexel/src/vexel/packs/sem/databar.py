@@ -81,7 +81,40 @@ def find_databar(image: np.ndarray, *, min_height: int = 8, max_fraction: float 
             continue
         best = DataBar(top=r, height=h - r, background="dark" if level < 0.5 else "light", flatness=flat, edge=edge)
         break  # the topmost such boundary: everything below belongs to the bar
+    band = _inset_band(img, change, lowest, min_height)
+    if band is not None and (best is None or band.top < best.top):
+        return band  # a bar laid over the micrograph, which goes on below it (its lower edge is not the bar's top)
     return best if best is not None else _flat_band(img, lowest, min_height)
+
+
+def _inset_band(img: np.ndarray, change: np.ndarray, lowest: int, min_height: int) -> DataBar | None:
+    """A data bar laid across the micrograph rather than below it (some exported Zeiss images:
+    the scan goes on under the bar). A band between two rows where nearly every column changes
+    grey, at most a fifth of the image tall, mostly white (or black), starting with a margin row
+    on that colour, and holding text or a scale bar. The micrograph is taken to end at the
+    band's top: the strip under the bar is left out, like any particle cut by the image edge."""
+    h = img.shape[0]
+    strong = [r for r in range(max(lowest, 1), h) if change[r - 1] >= 0.75]
+    for r in strong:
+        below = [q for q in strong if q >= r + min_height]
+        if not below:
+            break
+        r2 = below[0]
+        if r2 - r > 0.2 * h:
+            continue
+        band = img[r:r2]
+        flat, level = _flat_fraction(band)
+        if flat < 0.55 or 0.15 <= level <= 0.85:
+            continue
+        on = (np.abs(band - level) <= 0.06).mean(axis=1)
+        if on[:3].max() < 0.95:  # no plain margin at the top: not a bar
+            continue
+        marks = float((np.abs(band - level) > 0.3).mean())
+        if not 0.01 <= marks <= 0.45:
+            continue
+        top = r + int(np.argmax(on[:3] >= 0.95))  # the first margin row (the row above may be a blend of both)
+        return DataBar(top=top, height=r2 - top, background="dark" if level < 0.5 else "light", flatness=flat, edge=float(change[r - 1]))
+    return None
 
 
 def _flat_band(img: np.ndarray, lowest: int, min_height: int) -> DataBar | None:
@@ -223,7 +256,7 @@ def find_scalebar(image: np.ndarray, bar: DataBar | None, *, near: tuple[float, 
     img = normalise(image)
     h, w = img.shape
     top = bar.top if bar is not None else int(h * 0.75)
-    region = img[top:]
+    region = img[top : top + bar.height] if bar is not None else img[top:]
     _, level = _flat_fraction(region)
     fg = np.abs(region - level) > 0.35
     rh = fg.shape[0]

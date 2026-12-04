@@ -30,16 +30,16 @@ from vexel.train.tasks import TASKS
 MODEL_ID = TASKS["sem_particles"].model_id
 
 
-def _one(args: tuple[str, int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _one(args: tuple[str, int, int, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     from vexel.runtime.instances import normalise, targets
 
-    task, size, seed = args
-    img, labs = TASKS[task].sample(size, seed)
+    task, size, seed, se_fraction = args
+    img, labs = TASKS[task].sample(size, seed, se_fraction=se_fraction)
     return (normalise(img).astype(np.float16), np.concatenate([targets(lab) for lab in labs]).astype(np.float16),
             np.stack(labs).astype(np.int32))  # fmt: skip
 
 
-def synthetic_set(n: int, size: int, seed: int, workers: int = 0, task: str = "sem_particles") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def synthetic_set(n: int, size: int, seed: int, workers: int = 0, task: str = "sem_particles", se_fraction: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``n`` samples: inputs (n, 1, s, s), targets (n, 3 k, s, s), labels (n, k, s, s) for the task's
     k heads. Sample ``i`` uses seed ``seed * 1_000_003 + i``, so a job's data is the same on every
     backend."""
@@ -48,7 +48,7 @@ def synthetic_set(n: int, size: int, seed: int, workers: int = 0, task: str = "s
     if n == 0:  # fine-tuning on bundles alone
         k = len(TASKS[task].heads)
         return np.zeros((0, 1, size, size), np.float16), np.zeros((0, 3 * k, size, size), np.float16), np.zeros((0, k, size, size), np.int32)
-    args = [(task, size, seed * 1_000_003 + i) for i in range(n)]
+    args = [(task, size, seed * 1_000_003 + i, se_fraction) for i in range(n)]
     workers = workers or max(1, min(8, (os.cpu_count() or 2) - 1))
     if n < 32 or workers == 1:
         out = [_one(a) for a in args]
@@ -215,8 +215,9 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
     log(f"data: {s['n_train']} + {s['n_val']} synthetic samples of {s['size']} px …")
     task = TASKS[job.task]
     k = len(task.heads)
-    xt, yt, _ = synthetic_set(s["n_train"], s["size"], s["seed"], workers, job.task)
-    xv, yv, lv = synthetic_set(s["n_val"], s["size"], s["seed"] + 7_919, workers, job.task)  # another seed range: no overlap
+    se = float(s.get("se_fraction", 0.0))
+    xt, yt, _ = synthetic_set(s["n_train"], s["size"], s["seed"], workers, job.task, se)
+    xv, yv, lv = synthetic_set(s["n_val"], s["size"], s["seed"] + 7_919, workers, job.task, se)  # another seed range: no overlap
     mt, mv = np.ones((len(xt), k), np.float32), np.ones((len(xv), k), np.float32)
     if job.bundles:
         bt, bv = bundle_sets(job, s["size"], log)

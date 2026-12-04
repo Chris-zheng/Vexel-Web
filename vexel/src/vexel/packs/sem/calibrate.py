@@ -191,7 +191,7 @@ def _read_bar(img: np.ndarray, bar: db.DataBar | None, cal: Calibration, *, use_
         ok, why = ocr.available()
         if ok:
             try:
-                texts = ocr.read_text(img[top:], top=top)
+                texts = ocr.read_text(img[top : top + bar.height] if bar is not None else img[top:], top=top)
                 cal.texts = [t.to_dict() for t in texts]
             except ocr.OcrUnavailable as e:  # an odd bar (e.g. a thin strip): no reading, the rest still works
                 cal.warnings.append(f"信息栏文字识别失败：{e}")

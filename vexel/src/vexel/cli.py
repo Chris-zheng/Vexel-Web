@@ -1108,6 +1108,31 @@ def cmd_models(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_sem_benchmark(args: argparse.Namespace) -> int:
+    from vexel.packs.sem import benchmark as B
+
+    try:
+        scores = B.run(args.folder, labels=args.labels, model=args.model, sam=args.sam, edge_rule=args.edge_rule, use_ocr=args.ocr)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    sm = B.summary(scores)
+    if not scores:
+        print("no outlined images found", file=sys.stderr)
+        return 1
+    print(f"\n{sm['images']} images, {sm['particles']} particles")
+    print(f"{'method':28} {'F1':>6} {'IoU':>6} {'diam.err':>9}")
+    for k, v in sorted(sm["methods"].items(), key=lambda kv: -kv[1]["f1"]):
+        print(f"{k:28} {v['f1']:6.3f} {v['mean_iou']:6.3f} {v['diameter_error']:8.1%}")
+    r = sm["recommended"]
+    if r["images"]:
+        print(f"recommended method: {r['images']} images, mean F1 {r['f1']:.3f}, within 0.05 of the best on {r['within_0.05_of_best']:.0%}")
+    if args.output:
+        B.write(scores, args.output)
+        print(f"written: {args.output}")
+    return 0
+
+
 def cmd_sem_bundle(args: argparse.Namespace) -> int:
     """Corrected or checked particle measurements as training data (vexel.packs.sem.annotate)."""
     from vexel.packs.sem.annotate import bundle_from_files
@@ -1789,6 +1814,16 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--customer", action="store_true", help="the images belong to an organisation (cloud training only with its consent)")
     c.add_argument("--no-ocr", action="store_true")
     c.set_defaults(func=cmd_sem_bundle)
+    c = ssub.add_parser("benchmark", help="score the particle methods on images whose particles were outlined by hand (images/ + labels/)")
+    c.add_argument("folder", help="a folder with images/ (or the images) and labels/, segmaps/ or masks/ (one instance label image per image, same name), "
+                                  "or a training bundle .zip exported from the SEM window")
+    c.add_argument("--labels", help="the labels folder's name inside the folder")
+    c.add_argument("--model", help="also an imported particle model, e.g. vexel-sem-particles@sem-particles-se-1")
+    c.add_argument("--sam", action="store_true", help="also each result refined by the imported Segment Anything")
+    c.add_argument("--edge-rule", action="store_true", help="also each result with the outer-edge rule")
+    c.add_argument("--ocr", action="store_true", help="find the data bar by OCR too (otherwise metadata only)")
+    c.add_argument("-o", "--output", type=Path, help="results (.json)")
+    c.set_defaults(func=cmd_sem_benchmark)
     c = ssub.add_parser("info", help="instrument metadata of an SEM image")
     c.add_argument("file")
     c.add_argument("--json", action="store_true")

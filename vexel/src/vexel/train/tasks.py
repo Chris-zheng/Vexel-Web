@@ -26,25 +26,26 @@ class Task:
     def out_channels(self) -> int:
         return 3 * len(self.heads)
 
-    def sample(self, size: int, seed: int) -> tuple[np.ndarray, list[np.ndarray]]:
-        return _SAMPLERS[self.name](size, seed)
+    def sample(self, size: int, seed: int, **opts: Any) -> tuple[np.ndarray, list[np.ndarray]]:
+        """One synthetic sample; ``opts``: the job's generator settings this task uses (others ignored)."""
+        return _SAMPLERS[self.name](size, seed, **opts)
 
 
-def _sem(size: int, seed: int) -> tuple[np.ndarray, list[np.ndarray]]:
+def _sem(size: int, seed: int, se_fraction: float = 0.0, **_: Any) -> tuple[np.ndarray, list[np.ndarray]]:
     from vexel.synthetic.particles import sample
 
-    img, lab, _ = sample(size, seed=seed)
+    img, lab, _ = sample(size, seed=seed, se_fraction=se_fraction)
     return img, [lab]
 
 
-def _droplets(size: int, seed: int) -> tuple[np.ndarray, list[np.ndarray]]:
+def _droplets(size: int, seed: int, **_: Any) -> tuple[np.ndarray, list[np.ndarray]]:
     from vexel.synthetic.droplet_frames import sample
 
     img, drops, cells, _ = sample(size, seed=seed)
     return img, [drops, cells]
 
 
-_SAMPLERS: dict[str, Callable[[int, int], tuple[np.ndarray, list[np.ndarray]]]] = {"sem_particles": _sem, "droplet_cells": _droplets}
+_SAMPLERS: dict[str, Callable[..., tuple[np.ndarray, list[np.ndarray]]]] = {"sem_particles": _sem, "droplet_cells": _droplets}
 
 TASKS: dict[str, Task] = {
     "sem_particles": Task("sem_particles", "vexel-sem-particles", ("particles",), (12,), "SEM particles, touching and overlapping ones split",

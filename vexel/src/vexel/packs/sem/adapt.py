@@ -83,8 +83,11 @@ def _clip(v: float, lo: float, hi: float, step: float) -> float:
     return round(round(v / step) * step, 4) if step > 0 else v
 
 
-def adapt(preset: Any, a: np.ndarray, mask: np.ndarray | None = None, prof: Profile | None = None) -> Adapted:
-    """``preset`` with its step settings adjusted to image ``a`` (see the module docstring)."""
+def adapt(preset: Any, a: np.ndarray, mask: np.ndarray | None = None, prof: Profile | None = None, app: Any = None) -> Adapted:
+    """``preset`` with its step settings adjusted to image ``a`` (see the module docstring).
+    ``app``: how the particles look (``appearance.Appearance``), for the particle methods'
+    polarity and smallest size; measured here when None and the preset is a particle one, not
+    measured when False."""
     from vexel.packs.sem.analysis import RECIPES
     from vexel.packs.sem.process import OPS
 
@@ -138,12 +141,39 @@ def adapt(preset: Any, a: np.ndarray, mask: np.ndarray | None = None, prof: Prof
             out.changes.append(Change("分割", rdef[name].label, cur.get(name), new, why))
             params[name] = new
 
-    if preset.recipe == "particles" and cur.get("separation") == "threshold" and not cur.get("model"):
+    sep = cur.get("separation")
+    if preset.recipe == "particles" and app is None and not cur.get("model") and sep in ("threshold", "edge", "rim"):
+        from vexel.packs.sem.appearance import appearance
+
+        try:
+            app = appearance(a, mask=mask)
+        except Exception:  # noqa: BLE001 - the appearance is optional
+            app = None
+    if app is False:  # the caller measured it and got nothing
+        app = None
+    looks = None
+    if app is not None and app.kind != "unclear":
+        looks = f"颗粒{app.name}（{app.confidence:.0%} 的候选颗粒如此）"
+    if preset.recipe == "particles" and sep == "threshold" and not cur.get("model"):
         levelled = any(st["op"] in ("background", "local_contrast", "multiscale_fusion") and st.get("enabled", True) for st in prep)
         if pf.gradient > 2.5 * REF_GRADIENT and not levelled:  # with background levelling the global threshold is better
             put_r("threshold", "local", f"背景不均 {pf.gradient:.0%}；工作流里没有背景校平，用局部阈值")
-        if "feature" not in preset.params and abs(pf.skew) > 0.2:
-            put_r("feature", "bright" if pf.skew > 0 else "dark", f"颗粒的灰度偏{'亮' if pf.skew > 0 else '暗'}（灰度分布偏斜 {pf.skew:+.2f}）")
+        if "feature" not in preset.params:
+            pol = app.polarity if app is not None else None
+            if looks and pol:
+                put_r("feature", pol, looks)
+            elif pol and app is not None and app.count >= 4:
+                put_r("feature", pol, "候选颗粒多数偏亮（外观不够确定）" if pol == "bright" else "候选颗粒多数偏暗（外观不够确定）")
+            elif abs(pf.skew) > 0.2:
+                put_r("feature", "bright" if pf.skew > 0 else "dark", f"颗粒的灰度偏{'亮' if pf.skew > 0 else '暗'}（灰度分布偏斜 {pf.skew:+.2f}）")
+    if preset.recipe == "particles" and sep == "edge" and looks and app.kind in ("filled_bright", "filled_dark") and "feature" not in preset.params:
+        put_r("feature", "bright" if app.kind == "filled_bright" else "dark", looks)
+    if preset.recipe == "particles" and sep == "rim" and looks and app.kind in ("bright_rim", "dark_rim"):
+        put_r("rim_polarity", app.kind, looks)
+    if preset.recipe == "particles" and sep in ("edge", "rim") and app is not None and app.diameter and app.count >= 4:
+        want = _clip(max(4.0, 0.35 * app.diameter), rdef["min_diameter"].lo, rdef["min_diameter"].hi, rdef["min_diameter"].step)
+        if want < 0.8 * float(cur["min_diameter"]) or want > 1.25 * float(cur["min_diameter"]):
+            put_r("min_diameter", want, f"典型颗粒直径约 {app.diameter:.0f} 像素；最小直径取其 35%")
     for name in ("rim_sensitivity", "sphere_sensitivity"):
         if preset.recipe == "particles" and name in rdef and cur.get("separation") == ("rim" if name.startswith("rim") else "spheres"):
             if cnr_r < 0.6:
