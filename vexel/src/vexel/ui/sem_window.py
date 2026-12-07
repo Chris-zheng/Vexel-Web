@@ -410,7 +410,7 @@ class SemWindow(QMainWindow):
 
         self.view = ImageView()
         self.view.set_overlay_opacity(float(self._prefs.get("overlay_opacity", 0.85)))
-        self.view.set_auto_style(str(self._prefs.get("overlay_style", "outline")))
+        self.view.set_auto_style(str(self._prefs.get("overlay_style", "pseudocolor")))
         self.view.shape_done.connect(self._shape_done)
         self.view.point_moved.connect(self._point_moved)
         self.view.item_clicked.connect(self._select)

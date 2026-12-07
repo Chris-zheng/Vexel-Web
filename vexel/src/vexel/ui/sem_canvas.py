@@ -205,6 +205,7 @@ class ImageView(QGraphicsView):
         self._auto_shapes: list[Any] = []
         self.show_auto = True
         self._region_item: Any = None
+        self._region_extras: list[Any] = []
         self._examples: list[Any] = []  # "this one" / "not this" markers
         self.shapes: list[tuple[int, str, Any, str, tuple[float, float], str]] = []
         self._freehand = False
@@ -227,7 +228,7 @@ class ImageView(QGraphicsView):
         self._hover_items: list[Any] = []  # lightweight contour preview under mouse
         self._spotlight_active = False
         self.overlay_opacity = 0.85
-        self.auto_style = "outline"  # "outline" | "fill" | "pseudocolor"
+        self.auto_style = "pseudocolor"  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
         self.wheel_threshold_mode = False
         self._peek_original = False
         self._saved_overlays_on: bool | None = None
@@ -274,7 +275,7 @@ class ImageView(QGraphicsView):
         self.scene().clear()
         self.overlay, self._preview, self._handles, self._drawn, self.points = [], [], [], {}, []
         self._before = self._divider = self._mask_item = self._original = None
-        self._auto, self._region_item, self._examples = [], None, []
+        self._auto, self._region_item, self._region_extras, self._examples = [], None, [], []
         self._brush_item = self._brush_cursor = self._crop_line = self._bar_line = None
         self._bar_ends = []
         self._highlight = []
@@ -507,7 +508,7 @@ class ImageView(QGraphicsView):
 
     def _apply_overlays(self) -> None:
         groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": list(self._auto),
-                  "saturation": [self._mask_item], "marks": list(self._examples) + [self._region_item]}  # fmt: skip
+                  "saturation": [self._mask_item], "marks": list(self._examples) + [self._region_item, *self._region_extras]}  # fmt: skip
         auto_alpha = self.overlay_opacity * (0.22 if self._spotlight_active else 1.0)
         for key, items in groups.items():
             vis = self.layer_shown(key)
@@ -725,7 +726,13 @@ class ImageView(QGraphicsView):
             return
         if self.tool in ("region", "train_roi") or self.tool.startswith("box"):
             a, b = pts[0], pts[-1]
-            self._preview.append(self.scene().addRect(QRectF(a, b).normalized(), pen))
+            rect = QRectF(a, b).normalized()
+            halo = QPen(QColor(2, 6, 23, 235), 5.5)
+            halo.setCosmetic(True)
+            accent = _pen("#22d3ee" if self.tool == "region" else "#fde047", 3.0, dash=True)
+            fill_col = QColor(34, 211, 238, 24) if self.tool == "region" else QColor(245, 158, 11, 28)
+            self._preview.append(self.scene().addRect(rect, halo, QBrush(fill_col)))
+            self._preview.append(self.scene().addRect(rect, accent))
             return
         path = QPainterPath(pts[0])
         for p in pts[1:]:
@@ -786,11 +793,74 @@ class ImageView(QGraphicsView):
             self._drawn[item_id] = drawn
         self._apply_overlays()
 
-    @staticmethod
-    def _instance_color(index: int) -> QColor:
-        """Deterministic golden-angle high-contrast instance color so touching objects separate visually."""
-        hue = int((index * 137.508) % 360)
-        return QColor.fromHsl(hue, 220, 145)
+    INSTANCE_PALETTE: tuple[str, ...] = (
+        "#06b6d4", "#f59e0b", "#f43f5e", "#10b981", "#a855f7", "#f97316",
+        "#3b82f6", "#84cc16", "#ec4899", "#14b8a6", "#eab308", "#6366f1",
+    )
+    DEFAULT_FILL_ALPHA: int = 153  # 60% opacity (0.60 * 255) for distinct semi-transparent particle masks
+
+    @classmethod
+    def _instance_color(cls, index: int) -> QColor:
+        """High-contrast qualitative palette color for segmented objects."""
+        return QColor(cls.INSTANCE_PALETTE[index % len(cls.INSTANCE_PALETTE)])
+
+    @classmethod
+    def _assign_neighbor_colors(cls, shapes: list[tuple[str, Any, str, tuple[float, float], str]]) -> dict[int, QColor]:
+        """Spatial graph coloring so touching or closely adjacent polygons never share the same fill color."""
+        nodes: list[tuple[int, float, float, float, float, float]] = []
+        for idx, (kind, geom, _colour, _anchor, _label) in enumerate(shapes):
+            if kind != "polygon" or not geom or len(geom) < 3:
+                continue
+            xs = [float(p[0]) for p in geom]
+            ys = [float(p[1]) for p in geom]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            rad = max(2.0, math.hypot(x1 - x0, y1 - y0) * 0.5)
+            nodes.append((idx, x0, y0, x1, y1, rad))
+        n = len(nodes)
+        if n == 0:
+            return {}
+        radii = sorted(nd[5] for nd in nodes)
+        med_r = radii[n // 2]
+        pad = max(8.0, min(42.0, med_r * 0.45))
+        cell = max(24.0, min(180.0, med_r * 2.5 + pad * 2.0))
+        grid: dict[tuple[int, int], list[int]] = {}
+        neighbors: list[set[int]] = [set() for _ in range(n)]
+        for i, (_sidx, x0, y0, x1, y1, _rad) in enumerate(nodes):
+            gx0, gx1 = int(math.floor((x0 - pad) / cell)), int(math.floor((x1 + pad) / cell))
+            gy0, gy1 = int(math.floor((y0 - pad) / cell)), int(math.floor((y1 + pad) / cell))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    bucket = grid.setdefault((gx, gy), [])
+                    for j in bucket:
+                        if j == i or j in neighbors[i]:
+                            continue
+                        _, ox0, oy0, ox1, oy1, _ = nodes[j]
+                        if x0 - pad <= ox1 and x1 + pad >= ox0 and y0 - pad <= oy1 and y1 + pad >= oy0:
+                            neighbors[i].add(j)
+                            neighbors[j].add(i)
+                    bucket.append(i)
+        order = sorted(range(n), key=lambda i: (-len(neighbors[i]), nodes[i][0]))
+        k_cols = len(cls.INSTANCE_PALETTE)
+        assigned = [-1] * n
+        for u in order:
+            counts = [0] * k_cols
+            for v in neighbors[u]:
+                c = assigned[v]
+                if c >= 0:
+                    counts[c] += 1
+            start = (nodes[u][0] * 7) % k_cols
+            best_c = start
+            best_cnt = 10**9
+            for step in range(k_cols):
+                cand = (start + step) % k_cols
+                if counts[cand] == 0:
+                    best_c = cand
+                    break
+                if counts[cand] < best_cnt:
+                    best_cnt = counts[cand]
+                    best_c = cand
+            assigned[u] = best_c
+        return {nodes[i][0]: QColor(cls.INSTANCE_PALETTE[assigned[i]]) for i in range(n)}
 
     def show_analysis(self, shapes: list[tuple[str, Any, str, tuple[float, float], str]]) -> None:
         """Draw automatic measurements (outlines, edges, fits): a layer apart from the manual ones."""
@@ -802,19 +872,23 @@ class ImageView(QGraphicsView):
         self._auto_shapes = shapes
         if not self.show_auto:
             return
+        neighbor_colors = self._assign_neighbor_colors(shapes) if self.auto_style in ("pseudocolor", "fill") else {}
+        halo_pen = QPen(QColor(2, 6, 23, 185), 3.0)
+        halo_pen.setCosmetic(True)
         for idx, (kind, geom, colour, anchor, label) in enumerate(shapes):
             if self.auto_style == "pseudocolor" and kind == "polygon":
-                qcol = self._instance_color(idx)
+                qcol = neighbor_colors.get(idx) or self._instance_color(idx)
+                pen = QPen(qcol, 1.9)
+                pen.setCosmetic(True)
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), self.DEFAULT_FILL_ALPHA))
+            elif self.auto_style == "fill" and kind == "polygon":
+                qcol = neighbor_colors.get(idx) or QColor(colour)
                 pen = QPen(qcol, 1.8)
                 pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), 82))
-            elif self.auto_style == "fill" and kind == "polygon":
-                qcol = QColor(colour)
-                pen = _pen(colour, 1.6)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), 58))
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), self.DEFAULT_FILL_ALPHA))
             else:
                 qcol = QColor(colour)
-                pen = _pen(colour, 1.5)
+                pen = _pen(colour, 1.6)
                 fill = QBrush(Qt.BrushStyle.NoBrush)
             if kind == "points":
                 for x, y in geom:
@@ -825,7 +899,13 @@ class ImageView(QGraphicsView):
                     path.lineTo(x, y)
                 if kind == "polygon":
                     path.closeSubpath()
-                self._auto.append(self.scene().addPath(path, pen, fill if kind == "polygon" else QBrush(Qt.BrushStyle.NoBrush)))
+                    if self.auto_style in ("pseudocolor", "fill"):
+                        self._auto.append(self.scene().addPath(path, halo_pen, fill))
+                        self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+                    else:
+                        self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+                else:
+                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
             if label:
                 text = QGraphicsSimpleTextItem(label)
                 text.setFont(font)
@@ -872,15 +952,73 @@ class ImageView(QGraphicsView):
         return QPointF(max(x, self.scene().sceneRect().left()), anchor[1] + dy)
 
     def show_region(self, region: list[float] | None) -> None:
-        """The region chosen for the next automatic measurement (dashed)."""
+        """The region chosen for the next automatic measurement: prominent high-contrast ROI frame."""
         if self._region_item is not None:
             self.scene().removeItem(self._region_item)
             self._region_item = None
+        for it in self._region_extras:
+            self.scene().removeItem(it)
+        self._region_extras = []
         if region:
             x0, y0, x1, y1 = region
-            pen = _pen("#facc15", 2, dash=True)
+            rect = QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized()
+            # Dim outside-ROI region so active analysis ROI stands out immediately
+            full_rect = self.scene().sceneRect()
+            if full_rect.isValid() and not full_rect.isEmpty():
+                scrim_path = QPainterPath()
+                scrim_path.addRect(full_rect)
+                scrim_path.addRect(rect)
+                scrim_path.setFillRule(Qt.FillRule.OddEvenFill)
+                scrim = self.scene().addPath(scrim_path, QPen(Qt.PenStyle.NoPen), QBrush(QColor(4, 7, 15, 130)))
+                scrim.setZValue(3.8)
+                self._region_extras.append(scrim)
+            # High-contrast dark halo behind vivid cyan dashed border
+            halo_pen = QPen(QColor(2, 6, 23, 240), 5.6)
+            halo_pen.setCosmetic(True)
+            halo = self.scene().addRect(rect, halo_pen)
+            halo.setZValue(4.0)
+            self._region_extras.append(halo)
+            pen = _pen("#22d3ee", 3.0, dash=True)
             pen.setCosmetic(True)
-            self._region_item = self.scene().addRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized(), pen)
+            self._region_item = self.scene().addRect(rect, pen)
+            self._region_item.setZValue(4.2)
+            # Bold corner L-brackets
+            tick = min(max(rect.width(), rect.height()) * 0.14, rect.width() * 0.3, rect.height() * 0.3)
+            if tick >= 2.0:
+                rx, ry, rw, rh = rect.x(), rect.y(), rect.width(), rect.height()
+                cp = QPainterPath()
+                cp.moveTo(rx, ry + tick); cp.lineTo(rx, ry); cp.lineTo(rx + tick, ry)  # noqa: E702
+                cp.moveTo(rx + rw - tick, ry); cp.lineTo(rx + rw, ry); cp.lineTo(rx + rw, ry + tick)  # noqa: E702
+                cp.moveTo(rx, ry + rh - tick); cp.lineTo(rx, ry + rh); cp.lineTo(rx + tick, ry + rh)  # noqa: E702
+                cp.moveTo(rx + rw - tick, ry + rh); cp.lineTo(rx + rw, ry + rh); cp.lineTo(rx + rw, ry + rh - tick)  # noqa: E702
+                ch_pen = QPen(QColor(2, 6, 23, 240), 6.0)
+                ch_pen.setCosmetic(True)
+                c_halo = self.scene().addPath(cp, ch_pen)
+                c_pen = _pen("#67e8f9", 3.2)
+                c_item = self.scene().addPath(cp, c_pen)
+                c_halo.setZValue(4.3)
+                c_item.setZValue(4.4)
+                self._region_extras += [c_halo, c_item]
+            # Crisp ROI dimension tag
+            font = QFont()
+            font.setPointSize(9)
+            font.setBold(True)
+            tag = QGraphicsSimpleTextItem(f"ROI {int(round(rect.width()))}×{int(round(rect.height()))} px")
+            tag.setFont(font)
+            tag.setBrush(QBrush(QColor("#ecfeff")))
+            tag.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            tag.setPos(rect.left(), max(0.0, rect.top() - 20.0))
+            bg = self.scene().addRect(
+                QRectF(tag.boundingRect()).adjusted(-6, -2, 6, 2),
+                _pen("#22d3ee", 1.4),
+                QBrush(QColor(2, 6, 23, 238)),
+            )
+            bg.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            bg.setPos(tag.pos())
+            bg.setZValue(4.5)
+            tag.setZValue(4.6)
+            self.scene().addItem(tag)
+            self._region_extras += [bg, tag]
         self._apply_overlays()
 
     def show_handles(self, item_id: int | None, points: list[tuple[float, float]] | None) -> None:

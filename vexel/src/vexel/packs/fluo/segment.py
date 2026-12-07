@@ -165,8 +165,9 @@ def match_nuclei_to_cells(nuclei: np.ndarray, cells: np.ndarray) -> np.ndarray:
 def segment(channels: np.ndarray, nuclear: int | None, cytoplasm: int | None = None, *, method: str = "auto",
             diameter: float | None = None, expand: float = 10.0, pixel_size: float | None = None,
             run_model=None) -> Segmentation:  # fmt: skip
-    """Nuclei and cells. ``method``: "auto" (CellSAM if allowed and set up, else StarDist/InstanSeg
-    if installed, else classical), "classical", "cellsam", "stardist", "instanseg".
+    """Nuclei and cells. ``method``: "auto" (commercial-safe InstanSeg / StarDist first if installed,
+    then non-commercial CellSAM only if explicitly accepted with a DeepCell token and allowed by policy,
+    else classical), "classical", "instanseg", "stardist", "cellsam".
     ``run_model`` (tests) replaces :func:`vexel.packs.fluo.models.run`."""
     from vexel.packs.fluo import models
 
@@ -184,7 +185,7 @@ def segment(channels: np.ndarray, nuclear: int | None, cytoplasm: int | None = N
         cells = cells_from_nuclei(nuc, c[cytoplasm] if cytoplasm is not None else None, expand=expand)
         return Segmentation(nuc, cells, "classical", note)
 
-    order = {"auto": ["cellsam", "stardist", "instanseg"], "classical": []}.get(method, [method])
+    order = {"auto": ["instanseg", "stardist", "cellsam"], "classical": []}.get(method, [method])
     if method not in ("auto", "classical") and method not in models.MODELS:
         raise ValueError(f"unknown method {method!r}; choose auto, classical or {', '.join(models.MODELS)}")
     for mid in order:

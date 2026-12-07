@@ -40,7 +40,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "wheel_sensitivity": "medium",  # "coarse" | "medium" | "fine"
     "live_preview_mode": "realtime",  # "realtime" | "release" | "manual"
     "live_debounce_ms": 120,
-    "overlay_style": "outline",  # "outline" | "fill" | "pseudocolor"
+    "overlay_style": "pseudocolor",  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
     "overlay_opacity": 0.85,
     "open_default_step": "preprocess",  # "preprocess" (标定 page) | "measure" | "segment"; an old "auto" reads as "preprocess"
     "shortcut_preset": "vexel",  # "vexel" | "imagej"

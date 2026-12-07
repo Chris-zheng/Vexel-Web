@@ -264,6 +264,7 @@ export function ScientificCanvas({
   const [showOverlayFill, setShowOverlayFill] = useState(() => overlayStyleMode !== 'outline');
   const [contourStyle, setContourStyle] = useState<ContourStyle>('exact');
   const [overlayOpacity, setOverlayOpacity] = useState(0.9);
+  const [maskFillOpacity, setMaskFillOpacity] = useState(MASK_FILL_ALPHA);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const draggingSplitRef = useRef(false);
   const [showOverlayPanel, setShowOverlayPanel] = useState(false);
@@ -1044,7 +1045,7 @@ export function ScientificCanvas({
             if (classificationEnabled) {
               const clsMeta = getObjectClassMeta(shapeObj);
               shapeColor = clsMeta.color;
-              shapeFill = colorWithAlpha(clsMeta.color, MASK_FILL_ALPHA);
+              shapeFill = colorWithAlpha(clsMeta.color, maskFillOpacity);
             } else {
               const distinctHex =
                 neighborColorMap.get(s.id) ??
@@ -1052,21 +1053,21 @@ export function ScientificCanvas({
                   ? deterministicInstanceColor(s.objectId ?? shapeIdx + 1)
                   : s.color);
               shapeColor = distinctHex;
-              shapeFill = colorWithAlpha(distinctHex, MASK_FILL_ALPHA);
+              shapeFill = colorWithAlpha(distinctHex, maskFillOpacity);
               if (s.layer === 'flags') shapeDashed = false;
             }
           } else if (overlayStyleMode === 'pseudocolor' && s.layer === 'segmentation') {
             shapeColor = deterministicInstanceColor(s.objectId ?? shapeIdx + 1);
-            shapeFill = colorWithAlpha(shapeColor, MASK_FILL_ALPHA);
+            shapeFill = colorWithAlpha(shapeColor, maskFillOpacity);
           } else if (showOverlayFill && shapeFill) {
-            shapeFill = colorWithAlpha(shapeColor, MASK_FILL_ALPHA);
+            shapeFill = colorWithAlpha(shapeColor, maskFillOpacity);
           }
 
           if (isOccludedShape) {
             if (occludedDisplayMode === 'highlight') {
               if (classificationEnabled) {
                 shapeColor = '#C084FC';
-                shapeFill = colorWithAlpha('#C084FC', MASK_FILL_ALPHA);
+                shapeFill = colorWithAlpha('#C084FC', maskFillOpacity);
               }
               shapeDashed = true;
             } else if (occludedDisplayMode === 'normal') {
@@ -1085,17 +1086,19 @@ export function ScientificCanvas({
           } else if (isSelected) {
             ctx.globalAlpha = 1;
           }
-          ctx.strokeStyle = isSelected
+          const primaryStroke = isSelected
             ? s.id.startsWith('fib_perp_')
               ? '#22D3EE'
               : '#FFFFFF'
             : shapeColor;
+          ctx.strokeStyle = primaryStroke;
           ctx.fillStyle = showOverlayFill
             ? shapeFill ?? 'transparent'
             : isSelected
-            ? 'rgba(56, 189, 248, 0.26)'
+            ? 'rgba(56, 189, 248, 0.32)'
             : 'transparent';
-          ctx.lineWidth = (isSelected ? 2.6 : 1.6) / zoom;
+          const primaryLineWidth = (isSelected ? 2.8 : 1.8) / zoom;
+          ctx.lineWidth = primaryLineWidth;
           if (shapeDashed && !isSelected) ctx.setLineDash([5 / zoom, 3 / zoom]);
 
           if (s.kind === 'circle' && s.points.length >= 2) {
@@ -1104,6 +1107,14 @@ export function ScientificCanvas({
             ctx.beginPath();
             ctx.arc(cx, cy, Math.max(1.5, rx), 0, Math.PI * 2);
             if ((showOverlayFill && shapeFill) || isSelected) ctx.fill();
+            if (isInstanceShape) {
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = 'rgba(2, 6, 23, 0.72)';
+              ctx.lineWidth = (isSelected ? 4.4 : 3.0) / zoom;
+              ctx.stroke();
+              ctx.restore();
+            }
             ctx.stroke();
           } else if (s.kind === 'polygon' && s.points.length >= 3) {
             const smoothed = smoothedShapeContours?.get(s.id);
@@ -1124,6 +1135,14 @@ export function ScientificCanvas({
               }
             }
             if ((showOverlayFill && shapeFill) || isSelected) ctx.fill('evenodd');
+            if (isInstanceShape) {
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.strokeStyle = 'rgba(2, 6, 23, 0.72)';
+              ctx.lineWidth = (isSelected ? 4.4 : 3.0) / zoom;
+              ctx.stroke();
+              ctx.restore();
+            }
             ctx.stroke();
           } else if (s.kind === 'polyline' && s.points.length >= 2) {
             ctx.beginPath();
@@ -1987,44 +2006,86 @@ export function ScientificCanvas({
         if (rw >= 2 && rh >= 2) {
           ctx.save();
           // Dim regions outside ROI using evenodd cutout path
-          ctx.fillStyle = activeDragRoi ? 'rgba(5, 8, 15, 0.42)' : 'rgba(5, 8, 15, 0.52)';
+          ctx.fillStyle = activeDragRoi ? 'rgba(4, 7, 15, 0.44)' : 'rgba(4, 7, 15, 0.56)';
           ctx.beginPath();
           ctx.rect(0, 0, viewWidth, viewHeight);
           ctx.rect(rx, ry, rw, rh);
           ctx.fill('evenodd');
 
-          // Crisp cyan dashed border
+          // High-contrast dark outer halo so ROI boundary is unmistakable on bright or dark micrographs
+          ctx.strokeStyle = 'rgba(2, 6, 23, 0.94)';
+          ctx.lineWidth = 5.6 / zoom;
+          ctx.setLineDash([]);
+          ctx.strokeRect(rx, ry, rw, rh);
+
+          // Vivid thick cyan dashed primary border
           ctx.strokeStyle = activeDragRoi ? '#38BDF8' : '#22D3EE';
-          ctx.lineWidth = 1.8 / zoom;
-          ctx.setLineDash([6 / zoom, 4 / zoom]);
+          ctx.lineWidth = 3.0 / zoom;
+          ctx.setLineDash([10 / zoom, 5 / zoom]);
           ctx.strokeRect(rx, ry, rw, rh);
           ctx.setLineDash([]);
 
-          // Corner registration L-ticks
-          const tick = Math.min(14 / zoom, rw * 0.25, rh * 0.25);
-          ctx.strokeStyle = '#67E8F9';
-          ctx.lineWidth = 2.4 / zoom;
-          ctx.beginPath();
-          ctx.moveTo(rx, ry + tick); ctx.lineTo(rx, ry); ctx.lineTo(rx + tick, ry);
-          ctx.moveTo(rx + rw - tick, ry); ctx.lineTo(rx + rw, ry); ctx.lineTo(rx + rw, ry + tick);
-          ctx.moveTo(rx, ry + rh - tick); ctx.lineTo(rx, ry + rh); ctx.lineTo(rx + tick, ry + rh);
-          ctx.moveTo(rx + rw - tick, ry + rh); ctx.lineTo(rx + rw, ry + rh); ctx.lineTo(rx + rw, ry + rh - tick);
-          ctx.stroke();
+          // Crisp bright inner accent hairline
+          if (rw > 6 / zoom && rh > 6 / zoom) {
+            const inset = 2.0 / zoom;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+            ctx.lineWidth = 1.0 / zoom;
+            ctx.strokeRect(rx + inset, ry + inset, rw - inset * 2, rh - inset * 2);
+          }
 
-          // Compact ROI tag at top-left of box
-          const roiTag = `ROI ${rw}×${rh} px`;
-          ctx.font = `600 ${Math.max(9.5, 10.5 / zoom)}px "JetBrains Mono", monospace`;
+          // Bold corner registration L-brackets with dark backing
+          const tick = Math.min(18 / zoom, rw * 0.28, rh * 0.28);
+          const drawRoiCorners = () => {
+            ctx.beginPath();
+            ctx.moveTo(rx, ry + tick); ctx.lineTo(rx, ry); ctx.lineTo(rx + tick, ry);
+            ctx.moveTo(rx + rw - tick, ry); ctx.lineTo(rx + rw, ry); ctx.lineTo(rx + rw, ry + tick);
+            ctx.moveTo(rx, ry + rh - tick); ctx.lineTo(rx, ry + rh); ctx.lineTo(rx + tick, ry + rh);
+            ctx.moveTo(rx + rw - tick, ry + rh); ctx.lineTo(rx + rw, ry + rh); ctx.lineTo(rx + rw, ry + rh - tick);
+            ctx.stroke();
+          };
+          ctx.strokeStyle = 'rgba(2, 6, 23, 0.94)';
+          ctx.lineWidth = 6.2 / zoom;
+          drawRoiCorners();
+          ctx.strokeStyle = '#67E8F9';
+          ctx.lineWidth = 3.2 / zoom;
+          drawRoiCorners();
+
+          // Solid high-contrast corner handle squares
+          const hs = 6.6 / zoom;
+          const corners: [number, number][] = [
+            [rx, ry],
+            [rx + rw, ry],
+            [rx, ry + rh],
+            [rx + rw, ry + rh],
+          ];
+          ctx.fillStyle = '#ECFEFF';
+          ctx.strokeStyle = '#0891B2';
+          ctx.lineWidth = 1.6 / zoom;
+          for (const [cx, cy] of corners) {
+            ctx.fillRect(cx - hs * 0.5, cy - hs * 0.5, hs, hs);
+            ctx.strokeRect(cx - hs * 0.5, cy - hs * 0.5, hs, hs);
+          }
+
+          // High-contrast ROI header plate at top-left of box
+          const roiTag =
+            lang === 'zh'
+              ? `ROI ${rw}×${rh} px · 分析区域`
+              : `ROI ${rw}×${rh} px · Active`;
+          ctx.font = `700 ${Math.max(10, 11 / zoom)}px "JetBrains Mono", monospace`;
           const tw = ctx.measureText(roiTag).width;
-          const padX = 5 / zoom;
-          const tagH = 15 / zoom;
-          const tagY = ry > tagH + 4 / zoom ? ry - tagH - 3 / zoom : ry + 3 / zoom;
-          ctx.fillStyle = 'rgba(7, 10, 18, 0.88)';
-          ctx.fillRect(rx, tagY, tw + padX * 2, tagH);
-          ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
-          ctx.lineWidth = 1 / zoom;
-          ctx.strokeRect(rx, tagY, tw + padX * 2, tagH);
-          ctx.fillStyle = '#67E8F9';
-          ctx.fillText(roiTag, rx + padX, tagY + 11 / zoom);
+          const padX = 7 / zoom;
+          const accentW = 3.5 / zoom;
+          const tagH = 18 / zoom;
+          const tagY = ry > tagH + 5 / zoom ? ry - tagH - 4 / zoom : ry + 4 / zoom;
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.94)';
+          ctx.fillRect(rx, tagY, tw + padX * 2 + accentW, tagH);
+          ctx.fillStyle = '#22D3EE';
+          ctx.fillRect(rx, tagY, accentW, tagH);
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = 1.4 / zoom;
+          ctx.strokeRect(rx, tagY, tw + padX * 2 + accentW, tagH);
+          ctx.fillStyle = '#ECFEFF';
+          ctx.fillText(roiTag, rx + accentW + padX, tagY + 13 / zoom);
           ctx.restore();
         }
       }
@@ -2083,6 +2144,7 @@ export function ScientificCanvas({
     contourStyle,
     smoothedShapeContours,
     overlayOpacity,
+    maskFillOpacity,
     overlayStyleMode,
     selectedObjectId,
     selectedObjectIds,
@@ -3596,6 +3658,21 @@ export function ScientificCanvas({
 
               {/* Single Overlay Opacity + Image LUT Contrast/Brightness */}
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                    <span>{lang === 'zh' ? '掩膜填充透明度' : 'Mask Fill Opacity'}</span>
+                    <span>{Math.round(maskFillOpacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.95}
+                    step={0.05}
+                    value={maskFillOpacity}
+                    onChange={(e) => setMaskFillOpacity(Number(e.target.value))}
+                    className="w-full accent-blue-600 dark:accent-cyan-400 cursor-pointer"
+                  />
+                </label>
                 <label className="block space-y-0.5">
                   <div className="flex justify-between font-mono text-slate-600 dark:text-slate-400 tabular-nums">
                     <span>{t('canvas_opacity', lang)}</span>

@@ -45,6 +45,23 @@ def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
+INSTANCE_PALETTE: tuple[tuple[int, int, int], ...] = (
+    (6, 182, 212),    # Cyan
+    (245, 158, 11),   # Amber
+    (244, 63, 94),    # Rose
+    (16, 185, 129),   # Emerald
+    (168, 85, 247),   # Purple
+    (249, 115, 22),   # Orange
+    (59, 130, 246),   # Blue
+    (132, 204, 22),   # Lime
+    (236, 72, 153),   # Pink
+    (20, 184, 166),   # Teal
+    (234, 179, 8),    # Yellow
+    (99, 102, 241),   # Indigo
+)
+DEFAULT_FILL_ALPHA: int = 153  # 60% opacity (0.60 * 255)
+
+
 def outline_rgba(labels: np.ndarray, colour: str, alpha: int = 230) -> np.ndarray:
     """RGBA uint8 with the boundaries of ``labels`` in ``colour``, transparent elsewhere."""
     from skimage.segmentation import find_boundaries
@@ -54,6 +71,48 @@ def outline_rgba(labels: np.ndarray, colour: str, alpha: int = 230) -> np.ndarra
     r, g, b = (int(255 * x) for x in hex_rgb(colour))
     out = np.zeros(lab.shape + (4,), np.uint8)
     out[edge] = (r, g, b, alpha)
+    return out
+
+
+def mask_overlay_rgba(labels: np.ndarray, fill_alpha: int = DEFAULT_FILL_ALPHA, outline_alpha: int = 245) -> np.ndarray:
+    """RGBA uint8 with neighbor-distinct semi-transparent fills (default 60%) and crisp outlines."""
+    from skimage.segmentation import find_boundaries
+
+    lab = np.asarray(labels, np.int32)
+    out = np.zeros(lab.shape + (4,), np.uint8)
+    ids = np.unique(lab[lab > 0])
+    if ids.size == 0:
+        return out
+    max_id = int(ids[-1])
+    # Vectorized 4-neighbor adjacency discovery across touching instances
+    adj: dict[int, set[int]] = {int(i): set() for i in ids}
+    for a, b in ((lab[:-1, :], lab[1:, :]), (lab[:, :-1], lab[:, 1:])):
+        diff = (a != b) & (a > 0) & (b > 0)
+        if np.any(diff):
+            pairs = np.unique(np.stack([a[diff], b[diff]], axis=1), axis=0)
+            for u, v in pairs:
+                ui, vi = int(u), int(v)
+                adj[ui].add(vi)
+                adj[vi].add(ui)
+    k_cols = len(INSTANCE_PALETTE)
+    lut = np.zeros((max_id + 1, 3), np.uint8)
+    assigned: dict[int, int] = {}
+    for u in sorted(adj, key=lambda x: (-len(adj[x]), x)):
+        used = [0] * k_cols
+        for v in adj[u]:
+            c = assigned.get(v)
+            if c is not None:
+                used[c] += 1
+        start = (u * 7) % k_cols
+        best = min(range(k_cols), key=lambda step: used[(start + step) % k_cols])
+        cidx = (start + best) % k_cols
+        assigned[u] = cidx
+        lut[u] = INSTANCE_PALETTE[cidx]
+    fg = lab > 0
+    edge = find_boundaries(lab, mode="inner") & fg
+    out[fg, :3] = lut[lab[fg]]
+    out[fg, 3] = int(np.clip(fill_alpha, 0, 255))
+    out[edge, 3] = int(np.clip(outline_alpha, 0, 255))
     return out
 
 
@@ -98,8 +157,8 @@ class FluoView(QGraphicsView):
             self.fit()
 
     def set_outlines(self, cells: np.ndarray | None, nuclei: np.ndarray | None) -> None:
-        self.cells_item.setPixmap(QPixmap.fromImage(_qimage(outline_rgba(cells, "#facc15"))) if cells is not None else QPixmap())
-        self.nuclei_item.setPixmap(QPixmap.fromImage(_qimage(outline_rgba(nuclei, "#e5e7eb", 170))) if nuclei is not None else QPixmap())
+        self.cells_item.setPixmap(QPixmap.fromImage(_qimage(mask_overlay_rgba(cells))) if cells is not None else QPixmap())
+        self.nuclei_item.setPixmap(QPixmap.fromImage(_qimage(outline_rgba(nuclei, "#f8fafc", 220))) if nuclei is not None else QPixmap())
         self._apply_visibility()
 
     def set_spots(self, spots: np.ndarray | None, radius: float = 3.0) -> None:
@@ -162,4 +221,4 @@ class FluoView(QGraphicsView):
         super().resizeEvent(event)
 
 
-__all__ = ["FluoView", "auto_range", "composite", "hex_rgb", "outline_rgba"]
+__all__ = ["DEFAULT_FILL_ALPHA", "FluoView", "INSTANCE_PALETTE", "auto_range", "composite", "hex_rgb", "mask_overlay_rgba", "outline_rgba"]

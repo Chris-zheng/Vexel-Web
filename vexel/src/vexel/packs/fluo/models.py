@@ -2,9 +2,9 @@
 
 | id | model | task | licence of the weights | in Vexel |
 | -- | -- | -- | -- | -- |
-| ``cellsam`` | CellSAM (Van Valen lab, Caltech) | cells and nuclei | **non-commercial academic use** (DeepCell terms) | default, after the user accepts the terms and gives a DeepCell access token |
-| ``stardist`` | StarDist ``2D_versatile_fluo`` | nuclei | BSD-3 code; trained on DSB 2018 data | fallback for nuclei |
-| ``instanseg`` | InstanSeg ``fluorescence_nuclei_and_cells`` | nuclei and cells, any number of channels | Apache-2.0 code | fallback for cells |
+| ``instanseg`` | InstanSeg ``fluorescence_nuclei_and_cells`` | nuclei and cells, any number of channels | Apache-2.0 code | default commercial-safe choice for cells & nuclei |
+| ``stardist`` | StarDist ``2D_versatile_fluo`` | nuclei | BSD-3 code; trained on DSB 2018 data | default commercial-safe choice for nuclei |
+| ``cellsam`` | CellSAM (Van Valen lab, Caltech) | cells and nuclei | **non-commercial academic use** (DeepCell terms) | opt-in academic model (requires accepting terms + DeepCell token) |
 
 Weights are never shipped with Vexel: each model's own package downloads them to the user's
 folder the first time (CellSAM to ``~/.deepcell`` with the token). The packages are optional

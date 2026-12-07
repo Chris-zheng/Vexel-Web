@@ -49,6 +49,10 @@ SECRETS = {
     "modal": ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
     "runpod": ["RUNPOD_API_KEY"],
 }
+# Fixed non-expandable data disk limits per backend (GB). AutoDL elastic containers have a fixed
+# 50 GB data disk (docs/deploy_cloud_training.md 2.4); reserve 5 GB for checkpoints & outputs.
+DISK_LIMIT_GB: dict[str, float | None] = {"local": None, "autodl": 50.0, "modal": None, "runpod": None}
+DISK_RESERVE_GB = 5.0
 
 
 class LimitExceeded(ValueError):
@@ -68,6 +72,7 @@ class Submission:
     secrets: list[str]
     steps: list[str] = field(default_factory=list)  # what the backend would do, in order
     notes: list[str] = field(default_factory=list)
+    est_disk_gb: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -102,13 +107,34 @@ def estimate_minutes(job: Job, backend: str, local: float | None = None) -> floa
     return round(seconds / 60 + (CLOUD_STARTUP_MIN if backend != "local" else 0.5), 1)
 
 
+def estimate_disk_gb(job: Job) -> float:
+    """Estimated disk footprint (GB) for disk-backed synthetic chunks plus checkpoints/ONNX output."""
+    from vexel.train.store import budget_bytes, row_bytes
+
+    s = job.synthetic
+    size = int(s["size"])
+    train_bytes = int(s["n_train"]) * row_bytes(job.task, size, labels=False)
+    val_bytes = int(s["n_val"]) * row_bytes(job.task, size, labels=True)
+    budget = budget_bytes()
+    on_disk = (train_bytes if train_bytes > budget else 0) + (val_bytes if val_bytes > budget else 0)
+    return round(on_disk / 1e9 + 0.5, 2)
+
+
 def plan(job: Job, backend: str | None = None) -> Submission:
     """What running ``job`` on ``backend`` means; raises ``LimitExceeded`` when the estimate is
-    over the job's own time or cost limit (so nothing over the limit is ever started)."""
+    over the job's own time, cost, or backend disk limit (so nothing over the limit is ever started)."""
     backend = backend or job.backend
     if backend not in GPUS:
         raise ValueError(f"unknown backend {backend!r}")
     minutes = estimate_minutes(job, backend)
+    disk_gb = estimate_disk_gb(job)
+    disk_limit = DISK_LIMIT_GB.get(backend)
+    if disk_limit is not None and disk_gb > (disk_limit - DISK_RESERVE_GB):
+        usable = disk_limit - DISK_RESERVE_GB
+        raise LimitExceeded(
+            f"{backend}: synthetic cache needs ~{disk_gb:.1f} GB, over {backend}'s {disk_limit:g} GB fixed data disk "
+            f"(usable {usable:g} GB): lower n_train or size"
+        )
     # billed for the whole limit in the worst case: the job stops itself at max_minutes
     cost = round(price(backend) * min(minutes, job.limits["max_minutes"]) / 60, 2)
     worst = round(price(backend) * job.limits["max_minutes"] / 60, 2)
@@ -142,9 +168,11 @@ def plan(job: Job, backend: str | None = None) -> Submission:
         f"price ${price(backend):.2f}/h is {'from VEXEL_GPU_PRICE_' + backend.upper() if os.environ.get('VEXEL_GPU_PRICE_' + backend.upper()) else 'from the price list of 2026-12-04: check the provider, or set VEXEL_GPU_PRICE_' + backend.upper()}",
         "time is estimated from the GPU's expected speed and a few minutes to start it; refined after the first real run",
     ]  # fmt: skip
+    if disk_limit is not None:
+        notes.append(f"estimated disk footprint ~{disk_gb:.1f} GB (fixed {disk_limit:g} GB container disk)")
     return Submission(backend=backend, dry_run=backend != "local", gpu=GPUS[backend]["gpu"], image=IMAGE if backend != "local" else "",
                       command=command, data=data, est_minutes=minutes, est_cost_usd=cost, secrets=SECRETS[backend], steps=steps,
-                      notes=notes)  # fmt: skip
+                      notes=notes, est_disk_gb=disk_gb)  # fmt: skip
 
 
 @dataclass
@@ -204,5 +232,5 @@ def submit(job: Job, backend: str | None = None) -> Submission:
     return sub
 
 
-__all__ = ["GPUS", "IMAGE", "REGION_BACKEND", "REGION_OPTIONS", "Advice", "LimitExceeded", "Submission", "advise", "estimate_minutes", "plan", "price",
-           "rate_mpx_per_s", "submit"]
+__all__ = ["DISK_LIMIT_GB", "GPUS", "IMAGE", "REGION_BACKEND", "REGION_OPTIONS", "Advice", "LimitExceeded", "Submission", "advise",
+           "estimate_disk_gb", "estimate_minutes", "plan", "price", "rate_mpx_per_s", "submit"]

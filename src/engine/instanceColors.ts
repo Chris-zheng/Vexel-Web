@@ -21,11 +21,11 @@ export const INSTANCE_PALETTE: readonly string[] = [
 ] as const;
 
 /**
- * Default alpha for semi-transparent segmentation mask fill (~46% opacity).
- * High enough to make individual particles unmistakable while still allowing
- * underlying texture and grain boundaries to read through cleanly.
+ * Default alpha for semi-transparent segmentation mask fill (60% opacity).
+ * High enough to make adjacent particles unmistakably distinct in dense fields
+ * while still allowing underlying micrograph texture to show through cleanly.
  */
-export const MASK_FILL_ALPHA = 0.46;
+export const MASK_FILL_ALPHA = 0.6;
 
 /**
  * Convert a CSS hex / rgb / hsl color into an RGBA/HSLA string with explicit alpha.

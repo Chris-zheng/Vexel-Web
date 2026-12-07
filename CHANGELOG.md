@@ -4,6 +4,26 @@ All notable changes to **Vexel Scientific Image Analysis Workbench** (Web Workbe
 
 ---
 
+## [0.9.2-dev] — 2026-12-07
+
+### P0–P2 Stabilization, Cloud Safety & Licensing Hardening
+- **Review Window Thread Safety (D3)** (`vexel/src/vexel/ui/review.py`):
+  - Replaced cross-thread lambda progress handler with a main-thread `ReviewWindow._on_progress` bound slot so Qt guarantees queued GUI updates during background re-runs.
+- **AutoDL 50 GB Fixed Disk Budget Guard (D5 Prep)** (`vexel/src/vexel/train/backends.py`):
+  - Added `estimate_disk_gb` and `DISK_LIMIT_GB` (`50 GB` with `5 GB` reserve) so `plan()` rejects oversized synthetic datasets with `LimitExceeded` before provisioning remote AutoDL containers.
+- **Commercial-Safe Fluorescence Default Priority** (`vexel/src/vexel/packs/fluo/segment.py`, `models.py`):
+  - Prioritized Apache-2.0 **InstanSeg** and BSD-3 **StarDist** ahead of opt-in non-commercial **CellSAM** in `method="auto"` mode while keeping explicit CellSAM opt-in intact.
+- **Web Hardening Verified (E1–E3)**:
+  - Confirmed `isAllowedEngineUrl` SSRF protection, honest `missing` status on weightless built-in model cards, and unified `package.json` scripts (`69/69` tests and `tsc --noEmit` passing).
+
+### Segmentation Visualization Upgrade (Web & Qt Desktop)
+- **High-Contrast Prominent ROI Boundaries** (`src/components/ScientificCanvas.tsx`, `src/components/canvas/canvasOverlays.ts`, `vexel/src/vexel/ui/sem_canvas.py`):
+  - Upgraded analysis ROI and training ROI overlays with dual-stroke dark-halo + bright vivid dashed borders, solid corner handle squares + bold L-brackets, exterior dimming scrim, and crisp dimension badges readable over both dark SEM and bright TEM backgrounds.
+- **60% Default Neighbor-Distinct Particle Mask Fill + Crisp Outlines** (`src/engine/instanceColors.ts`, `src/components/ScientificCanvas.tsx`, `vexel/src/vexel/ui/sem_canvas.py`, `vexel/src/vexel/ui/fluo_canvas.py`, `vexel/src/vexel/ui/preferences.py`):
+  - Raised default segmentation mask fill opacity to **60%** (`MASK_FILL_ALPHA = 0.60`, live-adjustable in the Web canvas overlay panel) with dark-haloed sharp outlines and spatial neighbor graph coloring so adjacent/touching particles never share the same fill color across both Web and Qt Desktop canvases.
+
+---
+
 ## [0.9.1-dev] — 2026-12-02
 
 ### Encapsulin Concentric-Ring Detector & Cross-Image Auto-Adaptive Workflows

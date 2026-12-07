@@ -56,8 +56,8 @@ describe('Instance Mask Visualization, Persistent Recipe List & Opt-In Classific
     }
   });
 
-  it('uses high-visibility semi-transparent fill opacity (>= 0.42) and defaults overlayStyle to fill', () => {
-    expect(MASK_FILL_ALPHA).toBeGreaterThanOrEqual(0.42);
+  it('uses 60% default semi-transparent fill opacity and defaults overlayStyle to fill', () => {
+    expect(MASK_FILL_ALPHA).toBeCloseTo(0.6, 2);
     expect(DEFAULT_UI_PREFS.overlayStyle).toBe('fill');
 
     const rgba = colorWithAlpha('#06B6D4', MASK_FILL_ALPHA);
