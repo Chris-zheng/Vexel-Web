@@ -22,10 +22,12 @@ from qtpy.QtWidgets import (
     QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -158,6 +160,8 @@ class RerunWorker(QObject):
 
 
 class ReviewWindow(QMainWindow):
+    model_trained = Signal(str)  # a model trained from the corrected frames was installed: its ref
+
     def __init__(self, run_dir: str | Path) -> None:
         super().__init__()
         self.run_dir = Path(run_dir)
@@ -173,6 +177,9 @@ class ReviewWindow(QMainWindow):
         self._merge_first: tuple[float, float] | None = None
         self._thread: QThread | None = None
         self._worker: RerunWorker | None = None
+        self._train_thread: QThread | None = None
+        self._train_job: Any = None
+        self.last_training: dict[str, Any] | None = None
         self.setWindowTitle(f"Vexel · 复核与纠错 · {self.run_dir.name}")
         self.resize(1280, 820)
         self._build()
@@ -299,6 +306,7 @@ class ReviewWindow(QMainWindow):
         right.addWidget(self.report_btn)
         self.status = muted("")
         right.addWidget(self.status)
+        self._build_training(right)
         holder = QWidget()
         holder.setLayout(right)
         holder.setFixedWidth(300)
@@ -306,6 +314,211 @@ class ReviewWindow(QMainWindow):
         self.setCentralWidget(central)
         self.tool_buttons["select"].setChecked(True)
         self._update_selection_ui()
+
+    def _build_training(self, right: QVBoxLayout) -> None:
+        """训练模型: a model from the frames corrected here (runs whose objects feed a training task)."""
+        self.train_box = QWidget()
+        box = QVBoxLayout(self.train_box)
+        box.setContentsMargins(0, 10, 0, 0)
+        box.addWidget(heading("训练模型"))
+        self.train_info = muted("")
+        self.train_info.setWordWrap(True)
+        box.addWidget(self.train_info)
+        where = QHBoxLayout()
+        self.train_local_btn, self.train_online_btn = QPushButton("本机"), QPushButton("在线 GPU")
+        self._train_where = QButtonGroup(self)
+        for b in (self.train_local_btn, self.train_online_btn):
+            b.setCheckable(True)
+            self._train_where.addButton(b)
+            where.addWidget(b)
+        self.train_local_btn.setChecked(True)
+        from vexel.ui.train_panel import cloud_possible
+
+        online = cloud_possible()
+        self.train_online_btn.setEnabled(online)
+        self.train_online_btn.setToolTip("在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号" if online
+                                         else "还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）")  # fmt: skip
+        self._train_where.buttonToggled.connect(lambda *_: self._update_train())
+        box.addLayout(where)
+        self.train_btn = QPushButton("用修正过的帧训练")
+        self.train_btn.setToolTip("改过液滴轮廓或细胞位置的帧（连同合成图）训练一个新的液滴模型；训练完加入主窗口的分割方法，原模型不变")
+        self.train_btn.clicked.connect(lambda: self.train_model())
+        box.addWidget(self.train_btn)
+        prow = QHBoxLayout()
+        self.train_progress = QProgressBar()
+        self.train_progress.setTextVisible(True)
+        self.train_cancel_btn = QPushButton("取消")
+        self.train_cancel_btn.clicked.connect(self.cancel_training)
+        prow.addWidget(self.train_progress, 1)
+        prow.addWidget(self.train_cancel_btn)
+        self.train_progress_row = QWidget()
+        self.train_progress_row.setLayout(prow)
+        self.train_progress_row.hide()
+        box.addWidget(self.train_progress_row)
+        self.train_result = muted("")
+        self.train_result.setWordWrap(True)
+        self.train_result.hide()
+        box.addWidget(self.train_result)
+        self.train_box.setVisible(bool(self.adapter.train_task))
+        right.addWidget(self.train_box)
+        self._train_estimate_cache: tuple[Any, str] = (None, "")
+
+    # -- training ----------------------------------------------------------------------------
+
+    def corrected_frames(self) -> list[int]:
+        """Frames whose outlines or cell positions were corrected: what training uses (``bundle.from_run``)."""
+        rv = self.inspector.review
+        if rv is None:
+            return []
+        edits = self.corrections.label_edits()
+        return sorted(set(edits.get(rv.labels, {})) | (set(edits.get(rv.marks, {})) if rv.marks else set()))
+
+    def _train_quality(self) -> str:
+        return "cloud" if self.train_online_btn.isChecked() and self.train_online_btn.isEnabled() else "quick"
+
+    def _train_base(self) -> tuple[str | None, tuple[str, str] | None]:
+        from vexel.ui.train_panel import base_for
+
+        try:
+            hint = (self.run_dir / "recipe.json").read_text(encoding="utf-8")
+        except OSError:
+            hint = ""
+        return base_for("droplets", hint)
+
+    def _update_train(self) -> None:
+        if not self.adapter.train_task or not hasattr(self, "train_box"):
+            return
+        running = self._train_thread is not None
+        n = len(self.corrected_frames())
+        self.train_btn.setEnabled(n > 0 and not running and not self.is_running())
+        for b in (self.train_local_btn, self.train_online_btn):
+            b.setEnabled(not running and (b is self.train_local_btn or self._online_possible()))
+        if running:
+            return
+        if n == 0:
+            self.train_info.setText("先在几帧里修正液滴轮廓或细胞位置（建议 5 帧以上，包括难的帧），再用这些帧训练。")
+            return
+        key = (self._train_quality(), n)
+        if self._train_estimate_cache[0] != key:
+            from vexel.ui.train_panel import describe, estimate
+
+            try:
+                ref, base = self._train_base()
+                text = describe(estimate(key[0], n, ref, base, task=self.adapter.train_task))
+            except Exception:  # noqa: BLE001 - an estimate must never stop training
+                text = ""
+            self._train_estimate_cache = (key, text)
+        more = "" if n >= 5 else "；再多改几帧会更准"
+        self.train_info.setText(f"可以训练：{n} 帧修正过{more}" + (f" · {self._train_estimate_cache[1]}" if self._train_estimate_cache[1] else ""))
+
+    def _online_possible(self) -> bool:
+        from vexel.ui.train_panel import cloud_possible
+
+        return cloud_possible()
+
+    def train_model(self, *, license: str | None = None, customer: bool | None = None, quality: str | None = None, wait: bool = False) -> Any:
+        """Train a model on the corrected frames, here or on the online GPU, in a worker thread unless
+        ``wait``; asks for the images' licence and owner unless given."""
+        from vexel.train.bundle import BundleError, from_run
+        from vexel.ui.train_panel import TrainJob, ensure_cloud, torch_missing
+
+        if self._train_thread is not None or not self.adapter.train_task:
+            return None
+        why = torch_missing()
+        if why:
+            QMessageBox.information(self, "训练模型", why)
+            return None
+        if license is None:
+            lic, ok = QInputDialog.getText(self, "训练模型", "这些图像的许可证或归属（谁的图，能否用于训练）：", text="本单位自有")
+            if not ok or not lic.strip():
+                return None
+            license = lic.strip()
+        if customer is None:
+            customer = QMessageBox.question(self, "训练模型", "这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；上传到云端训练需要该组织同意。") == QMessageBox.StandardButton.Yes
+        quality = quality or self._train_quality()
+        if quality == "cloud" and not wait and not ensure_cloud(self, status=self.status.setText):
+            return None
+        consent = False
+        if quality == "cloud" and customer:
+            consent = QMessageBox.question(self, "训练模型", "在线训练会把这些帧上传到训练服务器（训练完即删除）。该组织是否已同意？") == QMessageBox.StandardButton.Yes
+            if not consent:
+                self.status.setText("没有该组织的同意，不能上传到云端；可以选本机训练")
+                return None
+        try:
+            bundle = from_run(self.run_dir, license=license, customer=bool(customer))
+        except BundleError as e:
+            self.warn("还不能训练", str(e))
+            return None
+        ref, base = self._train_base()
+        job = TrainJob([], license=license, customer=bool(customer), quality=quality, base=base, base_ref=ref, consent=consent,
+                       task=self.adapter.train_task, bundle=bundle)  # fmt: skip
+        self.train_result.hide()
+        self.train_progress.setRange(0, 0)
+        self.train_progress.setFormat("准备数据…")
+        self.train_progress_row.show()
+        self._train_job = job
+        if wait:
+            job.done.connect(self._train_done)
+            job.failed.connect(self._train_failed)
+            job.run()
+            return self.last_training
+        self._train_thread = QThread()
+        job.moveToThread(self._train_thread)
+        self._train_thread.started.connect(job.run)
+        queued = Qt.ConnectionType.QueuedConnection  # the job emits from its thread: handle on this one
+        job.progress.connect(self._train_log, queued)
+        job.epoch.connect(self._train_epoch, queued)
+        job.done.connect(self._train_done, queued)
+        job.failed.connect(self._train_failed, queued)
+        self._train_thread.start()
+        self._update_train()
+        self.train_info.setText("训练中…" + (f"（从 {ref} 继续）" if ref else "（从头训练）"))
+        return None
+
+    def cancel_training(self) -> None:
+        if self._train_job is not None:
+            self._train_job.cancelled = True
+            self.train_progress.setFormat("正在取消…")
+
+    def _train_log(self, line: str) -> None:
+        self.status.setText(line)
+
+    def _train_epoch(self, k: int, n: int) -> None:
+        self.train_progress.setRange(0, n)
+        self.train_progress.setValue(k)
+        self.train_progress.setFormat(f"训练中：第 {k} / {n} 轮")
+
+    def _train_finish(self) -> None:
+        thread, job = self._train_thread, self._train_job
+        self._train_thread = self._train_job = None
+        if thread is not None:
+            thread.quit()
+            thread.wait()
+            thread.deleteLater()
+        if job is not None and job.thread() is self.thread():
+            job.deleteLater()
+        self.train_progress_row.hide()
+        self._train_estimate_cache = (None, "")
+        self._update_train()
+
+    def _train_done(self, res: dict[str, Any]) -> None:
+        self._train_finish()
+        self.last_training = res
+        s = res.get("scores") or {}
+        f1 = s.get("f1", (s.get("droplets") or {}).get("f1") if isinstance(s.get("droplets"), dict) else None)
+        text = f"新模型 {res['ref']}（{res['minutes']:.1f} 分钟）" + (f"：验证 F1 {f1:.2f}" if isinstance(f1, (int, float)) else "")
+        if res.get("cost_usd") is not None:
+            text += f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"
+        self.train_result.setText(text + "。已加入主窗口的分割方法，选它重新分析即可比较。")
+        self.train_result.show()
+        self.status.setText("训练完成")
+        self.model_trained.emit(res["ref"])
+
+    def _train_failed(self, why: str) -> None:
+        self._train_finish()
+        self.status.setText("训练没有完成")
+        if why != "已取消":
+            self.warn("训练没有完成", why)
 
     # -- queue -----------------------------------------------------------------------------
 
@@ -597,6 +810,7 @@ class ReviewWindow(QMainWindow):
         self.undo_btn.setEnabled(bool(self.corrections.edits))
         self.apply_btn.setEnabled(bool(self.corrections.edits) and self._thread is None)
         self.corrections.save(self.run_dir / "corrections.json")
+        self._update_train()  # the corrected frames are what training uses
 
     # -- re-run -------------------------------------------------------------------------------
 
@@ -610,10 +824,14 @@ class ReviewWindow(QMainWindow):
         self._thread = QThread()
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(lambda m: self.status.setText(f"重算中：{m}"))
-        self._worker.finished.connect(self._on_applied)
-        self._worker.failed.connect(self._on_failed)
+        # the worker emits from its own thread: queue every signal to this window's (main) thread;
+        # a lambda would run in the worker thread and change the window from there
+        queued = Qt.ConnectionType.QueuedConnection
+        self._worker.progress.connect(self._on_progress, queued)
+        self._worker.finished.connect(self._on_applied, queued)
+        self._worker.failed.connect(self._on_failed, queued)
         self.apply_btn.setEnabled(False)
+        self._update_train()  # no training while the run is recomputed
         self.status.setText("重算中…")
         self._thread.start()
         return True
@@ -629,6 +847,11 @@ class ReviewWindow(QMainWindow):
                 obj.setParent(self)
                 obj.deleteLater()
         self.apply_btn.setEnabled(bool(self.corrections.edits))
+        self._update_train()
+
+    def _on_progress(self, message: str) -> None:
+        if self._thread is not None:  # a late message after the result is ignored
+            self.status.setText(f"重算中：{message}")
 
     def _on_applied(self, out_dir: str) -> None:
         self._release()
@@ -647,6 +870,10 @@ class ReviewWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run_dir / CORRECTED_DIR / "report.html")))
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._train_thread is not None:
+            self.cancel_training()
+            self._train_thread.quit()
+            self._train_thread.wait(60000)
         if self._thread is not None:
             self._thread.quit()
             self._thread.wait(60000)

@@ -148,7 +148,12 @@ def test_training_page_hides_results_and_needs_three_complete_regions(sem, app):
         _outline_particles(w, box)
         w.roi_done_btn.setChecked(True)
         assert f"{k} / 3" in w.roi_count.text()
-    assert w.train_btn.isEnabled() and w.train_info.text() == "可以训练"
+    assert w.train_btn.isEnabled() and w.train_info.text().startswith("可以训练 · 本机（") and "分钟" in w.train_info.text()
+    if w.train_online_btn.isEnabled():  # the estimate follows the choice, before training starts
+        w.train_online_btn.setChecked(True)
+        assert "在线" in w.train_info.text()
+        w.train_local_btn.setChecked(True)
+        assert "本机（" in w.train_info.text()
     assert all(sh for sh in w._auto_shapes())  # only the training regions are drawn
     w.set_seg_page("segment")
     assert len(w._auto_shapes()) == shown and w.view.tool == "pan"

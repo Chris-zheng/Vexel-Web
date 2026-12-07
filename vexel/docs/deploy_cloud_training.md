@@ -70,6 +70,14 @@ uv run --with modal modal deploy deploy/train/modal_app.py
 - 客户（其他组织）的图像：要先确认该组织同意，才会上传。
 - 训练数据和起点模型随任务发送（上限 400 MB），只存在 Modal 的临时容器里，任务结束即删。
 - 代码：`src/vexel/train/modal_client.py`；窗口里的检查是 `SemWindow.ensure_cloud`。没有登录 Modal 时，仍使用已设置的训练服务器（`VEXEL_TRAIN_WORKER_URL`）。
+- **重新部署**：窗口只在还没有部署时提供“部署”，所以更新已部署的版本要在 `vexel/` 目录里运行 `uv run modal deploy deploy/train/modal_app.py`。镜像有缓存时只要几秒。
+- **出错时**：
+  - 看日志：`uv run modal app logs vexel-train`；
+  - 看镜像构建：`uv run modal image logs <镜像 id>`；
+  - 看还在运行（还在计费）的容器：`uv run modal container list`。
+- **2026-12-07 第一次真实运行**：训练 10 分钟，加上约 4 分钟启动，约 0.19 美元；内部验证 F1 0.90。详见 `plan_dl_platform.md` 6.4 节。部署时修掉了两个问题：
+  - Modal 的 PyPI 镜像让 `--locked` 失败；
+  - 容器里找仓库目录出错，容器反复启动失败。
 
 ### 1.5 网关接上（D5 的代码部分，待做）
 

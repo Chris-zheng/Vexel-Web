@@ -1224,8 +1224,14 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - e.g. the input file was moved
             self.warn("无法复核", f"{type(e).__name__}: {e}")
             return
+        self.review_window.model_trained.connect(self._on_model_trained)
         self.review_window.show()
         self.review_window.raise_()
+
+    def _on_model_trained(self, ref: str) -> None:
+        """A model trained in the review window: offered among the segmentation methods (not switched in)."""
+        self._fill_models()
+        self.status.setText(f"新模型 {ref} 已加入分割方法：选它重新分析，与原来的结果比较。")
 
     def open_batch(self) -> bool:
         from vexel.ui.batch import BatchWindow

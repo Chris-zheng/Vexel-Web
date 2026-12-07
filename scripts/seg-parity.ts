@@ -1,7 +1,7 @@
 /**
  * The browser engine's particle (bright-edge watershed) and cell -> nucleus segmentation on raw
  * float32 images written by a Python caller: one JSON object per case on stdout.
- * Usage: npx tsx web/scripts/seg-parity.ts <dir>  (dir holds cases.json and <name>.f32)
+ * Usage: npx tsx scripts/seg-parity.ts <dir>  (dir holds cases.json and <name>.f32)
  */
 import { readFileSync } from 'node:fs';
 import { segmentSemBrightEdgeParticles } from '../src/engine/semParticles';

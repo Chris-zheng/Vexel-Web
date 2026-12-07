@@ -81,6 +81,7 @@ def _fake_modal(deployed: dict) -> types.ModuleType:
     m = types.ModuleType("modal")
     m.Image = _Chain()
     m.Queue = _Queue
+    m.is_local = lambda: True
     m.exception = types.SimpleNamespace(TimeoutError=TimeoutError)
 
     class App:
@@ -329,3 +330,55 @@ def test_online_training_goes_to_modal_when_logged_in(tmp_path, monkeypatch):
     job.run()
     assert done and done[0]["engine"] == "cloud" and done[0]["cost_usd"] == 0.01
     assert sent["job"].bundles  # the regions went with the job
+
+
+def test_training_estimate_before_start(monkeypatch):
+    """The panel's line before 开始训练: here, free; online, with the GPU's time and price."""
+    import vexel.ui.train_panel as tp
+
+    here = tp.estimate("quick", 3, None, None)
+    assert here["where"] == "local" and here["cost_usd"] is None and here["minutes"] > 0
+    assert tp.describe(here).startswith("本机（")
+    monkeypatch.setattr(tp, "cloud_target", lambda: "modal")
+    online = tp.estimate("cloud", 3, None, None)
+    assert online["where"] == "modal" and online["cost_usd"] > 0 and online["minutes"] > here["minutes"]
+    assert "美元" in tp.describe(online) and "Modal" in tp.describe(online)
+    monkeypatch.setattr(tp, "cloud_target", lambda: "https://worker.example")
+    assert tp.estimate("cloud", 3, None, None)["where"] == "worker"
+
+
+def test_droplet_online_training_sends_the_droplet_task(tmp_path, monkeypatch):
+    """The review window's job: task droplet_cells, the corrected frames as its bundle, no SEM extras."""
+    pytest.importorskip("torch")
+    from vexel.train.bundle import Bundle, Sample
+    from vexel.ui import train_panel as tp
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(mc, "status", lambda: "ready")
+    sent = {}
+
+    def fake_run_modal(job, out_root, *, log, customer_consent):
+        from vexel.train.run import run
+
+        sent["job"] = job
+        r = run(job, out_root, log=log)
+        return {"out": r.out, "scores": r.scores, "minutes": r.minutes, "stopped": "", "cost_usd": 0.02}
+
+    monkeypatch.setattr(mc, "run_modal", fake_run_modal)
+    monkeypatch.setattr(tp, "QUALITY", {**tp.QUALITY, "cloud": (8, 1, 1)})
+    img = np.full((128, 128), 200, np.float32)
+    drops = np.zeros((128, 128), np.int32)
+    yy, xx = np.mgrid[0:128, 0:128]
+    for i, (cx, cy) in enumerate([(40, 40), (90, 80)], 1):
+        m = np.hypot(xx - cx, yy - cy) < 22
+        img[m] = 120
+        drops[m] = i
+    bundle = Bundle("droplet_cells", ["droplets", "cells"], "test", False, [Sample(img, {"droplets": drops}, "frame 0")], "test")
+    job = tp.TrainJob([], license="test", customer=False, quality="cloud", task="droplet_cells", bundle=bundle)
+    done: list = []
+    job.done.connect(done.append)
+    job.failed.connect(lambda why: pytest.fail(why))
+    job.run()
+    assert done and done[0]["ref"].startswith("vexel-droplet-cells@") and done[0]["cost_usd"] == 0.02
+    j = sent["job"]
+    assert j.task == "droplet_cells" and j.bundles and "se_fraction" not in j.synthetic and j.id.startswith("droplet-cells-ui-")

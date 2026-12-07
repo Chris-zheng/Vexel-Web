@@ -195,6 +195,7 @@ class ReviewAdapter:
     fields: list[EditableField] = field(default_factory=list)
     object_name: str = "目标"
     reasons: dict[str, str] = field(default_factory=dict)  # flag reason code -> text shown
+    train_task: str | None = None  # the training task its corrected frames feed (``vexel.train.tasks``), or None
 
     def describe(self, row: dict[str, Any]) -> str:
         return ""

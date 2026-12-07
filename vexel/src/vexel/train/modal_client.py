@@ -190,8 +190,13 @@ def run_modal(job: Any, out_root: str | Path, *, log: Callable[[str], None] = pr
         failed: Exception | None = None
         try:
             log("已在 Modal 上开始（第一次要先启动 GPU，约 1 分钟）")
+            tick = t0
             while True:
                 drain(True)
+                if time.monotonic() - tick >= 60:  # the running cost, once a minute
+                    tick = time.monotonic()
+                    spent = (tick - t0) / 60
+                    log(f"已运行 {spent:.0f} 分钟，约 {spent / 60 * rate:.2f} 美元")
                 try:
                     data = call.get(timeout=0)
                     break

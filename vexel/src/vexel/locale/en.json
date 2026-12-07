@@ -1651,5 +1651,11 @@
  "部署没有完成：": "Deployment did not finish: ",
  "已部署到 Modal": "Deployed to Modal",
  "无法启动：": "Could not start: ",
- "（Modal 费用约 {} 美元）": " (Modal cost about ${})"
+ "（Modal 费用约 {} 美元）": " (Modal cost about ${})",
+ "本机（{}）约 {} 分钟，图像不离开本机": "This computer ({}): about {} min; the images stay here",
+ "在线（训练服务器）：时间与费用由服务器决定": "Online (training server): its time and cost are set by the server",
+ "要训练较久：可以选在线 GPU": "This takes a while: the online GPU is an option",
+ "这台电脑做同样的训练约 {} 分钟，不比在线慢：可以选本机": "This computer would take about {} min for the same training, no slower than online: you can train here",
+ "已运行 {} 分钟，约 {} 美元": "Running for {} min, about ${} so far",
+ "在线 GPU（{}）做更大的训练，约 {} 分钟（含约 {} 分钟启动），约 {} 美元": "Online GPU ({}), a larger training: about {} min (including about {} min to start), about ${}"
 }

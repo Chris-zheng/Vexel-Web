@@ -369,6 +369,85 @@ def test_review_window_records_edits_and_reruns(app, hard_run):
     _dispose(w)
 
 
+def test_review_rerun_updates_the_window_only_from_the_main_thread(app, hard_run, monkeypatch):
+    """The rerun runs in a worker thread; its progress messages reach the window on the main thread."""
+    from qtpy.QtCore import QThread
+
+    import vexel.ui.review as review
+
+    real = review.rerun_with_corrections
+    seen: list[bool] = []
+
+    def rerun(run_dir, corrections, progress):
+        progress("step 1")
+        return real(run_dir, corrections, progress=progress)
+
+    shown = review.ReviewWindow._on_progress
+
+    def on_progress(self, message):
+        seen.append(QThread.currentThread() is self.thread())
+        shown(self, message)
+
+    monkeypatch.setattr(review, "rerun_with_corrections", rerun)
+    monkeypatch.setattr(review.ReviewWindow, "_on_progress", on_progress)
+    (hard_run / "corrections.json").unlink(missing_ok=True)
+    w = review.ReviewWindow(hard_run)
+    w.warn = lambda *a: pytest.fail(f"unexpected warning {a}")
+    w.queue.setCurrentRow(0)
+    w.verify()
+    assert w.apply()
+    wait_until_idle(w)
+    assert seen and all(seen)
+    assert w.status.text().startswith("已按")
+    _dispose(w)
+
+
+def test_review_window_trains_a_droplet_model_from_corrected_frames(app, hard_run, tmp_path, monkeypatch):
+    """训练模型 in the review window: no corrected frame, no training; after a correction it shows
+    the estimate, trains (synthetic plus the corrected frame) and offers the model to the main window."""
+    pytest.importorskip("torch")
+    import shutil
+
+    from vexel.ui import train_panel
+    from vexel.ui.review import ReviewWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setitem(train_panel.QUALITY, "quick", (16, 1, 1))
+    run = tmp_path / "run"
+    shutil.copytree(hard_run, run)
+    (run / "corrections.json").unlink(missing_ok=True)
+    w = ReviewWindow(run)
+    w.warn = lambda *a: pytest.fail(f"unexpected warning {a}")
+    assert w.train_box.isVisibleTo(w) and not w.train_btn.isEnabled() and "先在几帧里修正" in w.train_info.text()
+    w.queue.setCurrentRow(0)
+    w.tool_buttons["delete"].setChecked(True)
+    y, x = w.selected["y"], w.selected["x"]
+    w.selected = None
+    w._on_click(y, x)  # one corrected frame
+    assert w.corrected_frames() == [w.frame]
+    assert w.train_btn.isEnabled() and w.train_info.text().startswith("可以训练：1 帧修正过") and "本机（" in w.train_info.text()
+    trained: list[str] = []
+    w.model_trained.connect(trained.append)
+    res = w.train_model(license="test video", customer=False, quality="quick", wait=True)
+    assert res is not None and res["ref"].startswith("vexel-droplet-cells@") and res["samples"] == 1
+    assert trained == [res["ref"]] and w.train_result.text().startswith("新模型")
+    assert train_panel.history()[-1]["task"] == "droplet_cells"
+    from vexel.runtime.model_store import with_head
+
+    assert res["ref"] in {c.ref for c in with_head("droplets")}  # installed: the main window lists it
+    _dispose(w)
+
+
+def test_review_window_without_a_training_task_hides_training(app, hard_run, monkeypatch):
+    from vexel.engine.review import ReviewAdapter
+    from vexel.ui import review
+
+    monkeypatch.setattr(review, "review_adapter", lambda recipe: ReviewAdapter(objects="", labels="seg.labels", exclude=""))
+    w = review.ReviewWindow(hard_run)
+    assert not w.train_box.isVisibleTo(w) and w.train_model(license="x", customer=False, wait=True) is None
+    _dispose(w)
+
+
 def test_review_window_edits_cell_positions_and_their_count(app, hard_run, tmp_path):
     """Cell positions can be corrected; the droplet's cell count follows, and the frame's cells
     go into a training bundle (0.8 step C)."""

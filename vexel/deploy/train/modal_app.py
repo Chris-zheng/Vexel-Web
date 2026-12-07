@@ -32,7 +32,8 @@ from pathlib import Path
 import modal
 
 # the vexel/ folder (pyproject.toml, uv.lock, src/)
-ROOT = Path(__file__).resolve().parents[2]
+# (in the container this file is /root/modal_app.py and the image is already built: ROOT is unused)
+ROOT = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/app")
 GPU = os.environ.get("VEXEL_MODAL_GPU", "L4")
 REGION = os.environ.get("VEXEL_MODAL_REGION") or None
 HARD_STOP_S = 4 * 3600
@@ -47,7 +48,12 @@ image = (
     .add_local_dir(
         ROOT / "src", "/app/src", copy=True, ignore=["**/__pycache__", "**/*.pyc"]
     )
-    .run_commands("cd /app && uv sync --locked --no-dev --extra train --extra sem")
+    # Modal's builder points uv at its own PyPI mirror (UV_INDEX_URL etc.); uv.lock records pypi.org,
+    # so with the mirror uv calls the lock outdated. Install from the index the lock was made with.
+    .run_commands(
+        "cd /app && env -u UV_INDEX_URL -u UV_DEFAULT_INDEX -u UV_INDEX -u UV_EXTRA_INDEX_URL"
+        " uv sync --locked --no-dev --extra train --extra sem --default-index https://pypi.org/simple"
+    )
     # the function itself runs in Modal's Python: it needs only vexel.train.modal_client (standard library)
     .env({"PYTHONPATH": "/app/src"})
 )

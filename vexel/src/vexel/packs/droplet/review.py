@@ -49,4 +49,4 @@ def adapter(recipe: Recipe) -> ReviewAdapter | None:
     flags = f"{steps['droplet.flags']}.table" if "droplet.flags" in steps else None
     labels = recipe.review.labels if recipe.review else "seg.labels"
     return DropletAdapter(objects=objects, labels=labels, exclude=f"{track}.table", flags=flags, fields=fields, object_name="液滴",
-                          reasons=FLAG_TEXT)
+                          reasons=FLAG_TEXT, train_task="droplet_cells")

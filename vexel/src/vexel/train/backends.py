@@ -26,11 +26,13 @@ IMAGE = "vexel-train:0.8"  # built from deploy/train/Dockerfile; pushed to each 
 GPUS: dict[str, dict[str, Any]] = {
     "local": {"gpu": "this computer", "usd_per_hour": 0.0, "speed": 1.0},
     "autodl": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.28, "speed": 6.0},
-    "modal": {"gpu": "L4 24 GB", "usd_per_hour": 0.80, "speed": 3.0},
+    "modal": {"gpu": "L4 24 GB", "usd_per_hour": 0.80, "speed": 1.35},  # measured 2026-12-07 (below)
     "runpod": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.69, "speed": 6.0},
 }
 # ``speed`` above: relative to unet_s on an Apple M5 Pro GPU (``speed.REFERENCE_MPX_S``, measured);
-# the rented GPUs' are estimates, refined after the first real runs. This computer's own speed is
+# the rented GPUs' are estimates, refined after the first real runs. Modal L4, measured 2026-12-07: a
+# 3000-image, 30-epoch unet_s job trained in 9.97 min (9.9 Mpx/s with data generation, 1.35x the
+# reference; about 4 min more to start the GPU and upload): no faster than an Apple M5 Pro. This computer's own speed is
 # measured once (``vexel.train.speed``); until then, or without PyTorch, this fallback is used.
 LOCAL_MPX_PER_S = float(os.environ.get("VEXEL_TRAIN_LOCAL_MPX_S", "6.0"))
 CLOUD_STARTUP_MIN = 4.0  # start the instance, pull the image, upload: estimate (2-5 min), measured in D5
