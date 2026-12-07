@@ -34,7 +34,7 @@ uv run --with modal modal run deploy/train/modal_app.py --job .local/job.json
 - 跑完会得到 `modal-out.tar.gz`。解开（`tar xzf modal-out.tar.gz`）后导入并检查模型：
 
 ```bash
-uv run vexel models import out/<任务 id>/
+uv run vexel models import out/
 ```
 
 ### 1.3 部署
@@ -55,7 +55,23 @@ uv run --with modal modal deploy deploy/train/modal_app.py
   - `.cancel()` 停止任务。
 - **计费**：只在函数运行时计费。任务的 `max_minutes` 先停止训练，函数的 4 小时 `timeout` 是最后一道。
 
-### 1.4 网关接上（D5 的代码部分，待做）
+### 1.4 在 Vexel 窗口里直接用（直连版，2026-12-07）
+
+给团队和测试者用：用这台电脑自己的 Modal 账号，不经过 Vexel 服务器。
+
+1. 安装 modal（一次）：`uv sync --extra cloud`。
+2. SEM 窗口 → 分割 → 标注与训练 → 选“在线 GPU” → 开始训练。
+3. 第一次会依次问：
+   - **连接 Modal 账号**：打开浏览器，在 Modal 网页上批准这台电脑。令牌存在 `~/.modal.toml`，Vexel 不读取、不上传。
+   - **部署**（只在从源码运行时提供）：构建镜像并部署 `vexel-train`，约 5–10 分钟。发布新版本时再部署一次。
+4. 训练时进度条显示 Modal 上的训练日志。点“取消”会停止 Modal 上的任务，立即停止计费。
+5. 训练完自动下载模型，按与本机训练相同的检查导入，并在留出的区域上与经典方法比较。结果里写明用时和估计费用（按 `backends.GPUS` 的单价）。
+
+- 客户（其他组织）的图像：要先确认该组织同意，才会上传。
+- 训练数据和起点模型随任务发送（上限 400 MB），只存在 Modal 的临时容器里，任务结束即删。
+- 代码：`src/vexel/train/modal_client.py`；窗口里的检查是 `SemWindow.ensure_cloud`。没有登录 Modal 时，仍使用已设置的训练服务器（`VEXEL_TRAIN_WORKER_URL`）。
+
+### 1.5 网关接上（D5 的代码部分，待做）
 
 - `vexel.train.backends.submit` 中 `modal` 一项从演练改为上面的 spawn/get：
   - 进度用轮询；

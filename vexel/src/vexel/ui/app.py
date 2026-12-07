@@ -18,10 +18,38 @@ def app_icon():
     return QIcon(str(Path(__file__).with_name("assets") / "vexel.png"))
 
 
+def release_freed_memory() -> None:
+    """On macOS, start once more with the allocator's cache of freed large blocks turned off.
+
+    macOS keeps freed large blocks (every full-size image array is one) for reuse and counts them
+    as the app's memory. A 50 MP SEM image run through every measurement then holds 4-6 GB that
+    is free, and the peak reaches 6.5 GB; without the cache it is 3.9 GB and the window rests at
+    about 1.5 GB, for 5-10 % more time (measured 2026-12-07, docs/verification_0.8_phase0-2.md
+    2.4). The allocator reads ``MallocLargeCache`` only when the process starts, hence the
+    restart. Not inside tests or a running Qt application; ``VEXEL_KEEP_MALLOC_CACHE=1`` keeps it."""
+    import os
+
+    if sys.platform != "darwin" or "MallocLargeCache" in os.environ or os.environ.get("VEXEL_KEEP_MALLOC_CACHE"):
+        return
+    if "pytest" in sys.modules:
+        return
+    from qtpy.QtWidgets import QApplication
+
+    if QApplication.instance() is not None:
+        return
+    os.environ["MallocLargeCache"] = "0"
+    try:
+        os.execv(sys.executable, list(sys.orig_argv))
+    except OSError:  # could not restart: run on with the cache
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """``vexel gui [file] [--module ID] [--preview]``: the module named, else the one the file belongs
     to, else the module launcher (see :mod:`vexel.ui.launcher`)."""
     import argparse
+
+    release_freed_memory()
 
     from qtpy.QtWidgets import QApplication
 

@@ -136,6 +136,8 @@ def main() -> int:
         sys.stdout.flush()
         os._exit(0)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", VEXEL_HOME=tempfile.mkdtemp(prefix="vexel-perf-home-"))
+    if sys.platform == "darwin":
+        env.setdefault("MallocLargeCache", "0")  # as the app runs (vexel.ui.app.release_freed_memory)
     res = {}
     for part in ("sem", "droplet"):
         p = subprocess.run([sys.executable, str(HERE), "--part", part, "--size", args.size], stdout=subprocess.PIPE, text=True, env=env, timeout=3600)

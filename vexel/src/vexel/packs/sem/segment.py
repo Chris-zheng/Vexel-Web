@@ -80,8 +80,24 @@ def to_grey255(a: np.ndarray, feature: str = "bright") -> np.ndarray:
     return 255 - g if feature == "dark" else g
 
 
+BAND_PIXELS = 4_000_000  # the local cues of larger images are computed a band of rows at a time (memory)
+HALO = 64  # rows around a band: more than the cues reach (the neighbourhood mean: 42 + 5 rows)
+
+
+def _bands(rows: int, cols: int, halo: int) -> list[tuple[int, int, int, int]]:
+    """(y0, y1, a0, a1): band rows [y0, y1) computed from rows [a0, a1) (the band and its halo,
+    clipped to the image, so the image's own edges are treated as before)."""
+    step = max(256, BAND_PIXELS // max(cols, 1))
+    return [(y0, min(rows, y0 + step), max(0, y0 - halo), min(rows, y0 + step + halo)) for y0 in range(0, rows, step)]
+
+
 def barrier_map(g: np.ndarray, *, min_diameter: float = 16.0, edge_strength: float = 0.7, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(barrier 0-1, foreground, smoothed grey) of a 0-255 image whose particles are bright."""
+    """(barrier 0-1, foreground, smoothed grey) of a 0-255 image whose particles are bright.
+
+    The image-wide numbers (thresholds, percentiles, noise, the cues' scales) come from the
+    whole image; the local cues are computed a band of rows at a time with a halo wider than
+    they reach, so the result is the same as computing them on the whole image at once, with a
+    few full-size arrays instead of about 25 (50 MP: about 5 GB less)."""
     from scipy import ndimage as ndi
 
     sm = ndi.gaussian_filter(ndi.median_filter(g, 3), 1.0).astype(np.float32)  # edge-preserving enough at this radius
@@ -102,46 +118,94 @@ def barrier_map(g: np.ndarray, *, min_diameter: float = 16.0, edge_strength: flo
         fg = sm >= t_otsu
     if mask is not None:
         fg &= ~mask
-    # cues
-    gx = (_shift(sm, 0, 1) - _shift(sm, 0, -1)) * 0.5
-    gy = (_shift(sm, 1, 0) - _shift(sm, -1, 0)) * 0.5
-    g_fine = np.hypot(gx, gy)
-    g_coarse = np.hypot(_shift(coarse, 0, 2) - _shift(coarse, 0, -2), _shift(coarse, 2, 0) - _shift(coarse, -2, 0)) * 0.25
-    grad = np.maximum(g_fine, 0.95 * g_coarse)
-    c2 = 2 * sm
+    rows, cols = sm.shape
+    bands = _bands(rows, cols, HALO)
+    # cues, band by band
+    grad = np.empty_like(sm)
+    rim = np.empty_like(sm)
+    valley = np.empty_like(sm)
+    for y0, y1, a0, a1 in bands:
+        s_, c_, l_ = sm[a0:a1], coarse[a0:a1], local[a0:a1]
+        i0, i1 = y0 - a0, y1 - a0
+        gx = (_shift(s_, 0, 1) - _shift(s_, 0, -1)) * 0.5
+        gy = (_shift(s_, 1, 0) - _shift(s_, -1, 0)) * 0.5
+        g_fine = np.hypot(gx, gy)
+        g_coarse = np.hypot(_shift(c_, 0, 2) - _shift(c_, 0, -2), _shift(c_, 2, 0) - _shift(c_, -2, 0)) * 0.25
+        grad[y0:y1] = np.maximum(g_fine, 0.95 * g_coarse)[i0:i1]
+        del gx, gy, g_fine, g_coarse
+        c2 = 2 * s_
 
-    def ridges(d: int, dd: int) -> list[np.ndarray]:
-        return [c2 - _shift(sm, 0, -d) - _shift(sm, 0, d), c2 - _shift(sm, -d, 0) - _shift(sm, d, 0),
-                c2 - _shift(sm, -dd, -dd) - _shift(sm, dd, dd), c2 - _shift(sm, -dd, dd) - _shift(sm, dd, -dd)]  # fmt: skip
+        def ridges(d: int, dd: int, s_: np.ndarray = s_, c2: np.ndarray = c2) -> list[np.ndarray]:
+            return [c2 - _shift(s_, 0, -d) - _shift(s_, 0, d), c2 - _shift(s_, -d, 0) - _shift(s_, d, 0),
+                    c2 - _shift(s_, -dd, -dd) - _shift(s_, dd, dd), c2 - _shift(s_, -dd, dd) - _shift(s_, dd, -dd)]  # fmt: skip
 
-    r2, r4 = ridges(2, 2), ridges(4, 3)
-    ridge2 = np.maximum.reduce([np.maximum(x, 0) for x in r2])
-    ridge4 = np.maximum.reduce([np.maximum(x, 0) for x in r4])
-    val2 = np.maximum.reduce([np.maximum(-x, 0) for x in r2])
-    val4 = np.maximum.reduce([np.maximum(-x, 0) for x in r4])
-    rim = np.maximum(ridge2, 0.85 * ridge4) * 0.62 + np.maximum(sm - local, 0) * 0.38
-    valley = np.maximum(val2, 0.85 * val4) * 0.65 + np.maximum(local - sm, 0) * 0.35
-    del r2, r4, ridge2, ridge4, val2, val4
+        r2, r4 = ridges(2, 2), ridges(4, 3)
+        ridge2 = np.maximum.reduce([np.maximum(x, 0) for x in r2])
+        ridge4 = np.maximum.reduce([np.maximum(x, 0) for x in r4])
+        val2 = np.maximum.reduce([np.maximum(-x, 0) for x in r2])
+        val4 = np.maximum.reduce([np.maximum(-x, 0) for x in r4])
+        rim[y0:y1] = (np.maximum(ridge2, 0.85 * ridge4) * 0.62 + np.maximum(s_ - l_, 0) * 0.38)[i0:i1]
+        valley[y0:y1] = (np.maximum(val2, 0.85 * val4) * 0.65 + np.maximum(l_ - s_, 0) * 0.35)[i0:i1]
+        del r2, r4, ridge2, ridge4, val2, val4, c2
+    del coarse, local
     for x in (grad, rim, valley):
         x[~fg] = 0
     # each cue is scaled by its strong values on the particles (not the whole image: where they
     # are separate, most of the image is background and its percentile would be the noise),
     # and never below a few times what the noise alone gives that cue
     noise = _noise(sm, fg)
-    gn = np.minimum(1, grad / _scale(grad, fg, 4.0 * noise))
-    rn = np.minimum(1, rim / _scale(rim, fg, 4.0 * noise))
-    vn = np.minimum(1, valley / _scale(valley, fg, 4.0 * noise))
-    dipole = np.maximum(rn, 0.92 * vn)
+    sg, sr, sv = (_scale(x, fg, 4.0 * noise) for x in (grad, rim, valley))
     s = float(edge_strength)
-    b = gn * (0.58 - 0.24 * s) + s * (0.42 * dipole + 0.38 * np.minimum(1, gn * (0.6 + 0.8 * dipole)))
-    b = np.clip(b, 0, 1).astype(np.float32)
+    b = grad  # reused band by band: grad[y0:y1] is read before b[y0:y1] is written
+    for y0, y1, _, _ in bands:
+        gn = np.minimum(1, grad[y0:y1] / sg)
+        rn = np.minimum(1, rim[y0:y1] / sr)
+        vn = np.minimum(1, valley[y0:y1] / sv)
+        dipole = np.maximum(rn, 0.92 * vn)
+        bb = gn * (0.58 - 0.24 * s) + s * (0.42 * dipole + 0.38 * np.minimum(1, gn * (0.6 + 0.8 * dipole)))
+        b[y0:y1] = np.clip(bb, 0, 1).astype(np.float32)
+    del rim, valley
     b[~fg] = 1
     # close one- and two-pixel gaps in the rims, so the flooding does not leak through them
-    bridge = np.maximum.reduce([np.minimum(_shift(b, 0, -1), _shift(b, 0, 1)), np.minimum(_shift(b, -1, 0), _shift(b, 1, 0)),
-                                np.minimum(_shift(b, -1, -1), _shift(b, 1, 1)), np.minimum(_shift(b, -1, 1), _shift(b, 1, -1))])  # fmt: skip
-    fix = fg & (b < 0.65) & (bridge > 0.42) & (bridge * 0.88 > b)
-    b[fix] = bridge[fix] * 0.88
-    return b, fg, sm
+    out = b.copy()
+    for y0, y1, a0, a1 in _bands(rows, cols, 1):
+        b_ = b[a0:a1]
+        i0, i1 = y0 - a0, y1 - a0
+        bridge = np.maximum.reduce([np.minimum(_shift(b_, 0, -1), _shift(b_, 0, 1)), np.minimum(_shift(b_, -1, 0), _shift(b_, 1, 0)),
+                                    np.minimum(_shift(b_, -1, -1), _shift(b_, 1, 1)), np.minimum(_shift(b_, -1, 1), _shift(b_, 1, -1))])[i0:i1]  # fmt: skip
+        bo = b[y0:y1]
+        fix = fg[y0:y1] & (bo < 0.65) & (bridge > 0.42) & (bridge * 0.88 > bo)
+        out[y0:y1][fix] = bridge[fix] * 0.88
+    return out, fg, sm
+
+
+def _h_maxima_by_strips(d: np.ndarray, core: np.ndarray, h: float) -> np.ndarray:
+    """``h_maxima(d, h) & core``, where ``d`` is 0 outside ``core``. Images over
+    ``2 * BAND_PIXELS`` are done in strips of whole core regions (each region in exactly one
+    strip, the others set to 0), as ``objects._split_touching`` does: the h-maxima search needs
+    several full-size double-precision arrays (50 MP: about 2 GB)."""
+    from scipy import ndimage as ndi
+    from skimage.morphology import h_maxima
+
+    if d.size <= 2 * BAND_PIXELS:
+        return h_maxima(d, h) & core
+    rows, cols = d.shape
+    comp, _ = ndi.label(core, structure=np.ones((3, 3)))
+    boxes = ndi.find_objects(comp)
+    order = sorted(range(len(boxes)), key=lambda i: boxes[i][0].start if boxes[i] is not None else rows)
+    height = max(256, BAND_PIXELS // max(cols, 1))
+    out = np.zeros(d.shape, bool)
+    i = 0
+    while i < len(order) and boxes[order[i]] is not None:
+        start = boxes[order[i]][0].start
+        end, ids = start, []
+        while i < len(order) and boxes[order[i]] is not None and (not ids or boxes[order[i]][0].start < start + height):
+            ids.append(order[i] + 1)
+            end = max(end, boxes[order[i]][0].stop)
+            i += 1
+        m = np.isin(comp[start:end], ids)
+        out[start:end] |= h_maxima(np.where(m, d[start:end], 0), h).astype(bool) & m
+    return out
 
 
 def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float = 16.0, edge_strength: float = 0.7, split: float = 0.55,
@@ -157,6 +221,7 @@ def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float =
     g = to_grey255(a, feature)
     b, fg, sm = barrier_map(g, min_diameter=min_diameter, edge_strength=edge_strength, mask=mask)
     h, w = g.shape
+    del g  # full-size arrays no longer needed are freed as soon as possible (50 MP: 200 MB each)
     core_t = float(np.clip(0.60 - 0.30 * split, 0.24, 0.76))
     core = fg & (b < core_t)
     core = ndi.binary_opening(core, iterations=1)
@@ -165,8 +230,6 @@ def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float =
     d_fg = ndi.distance_transform_edt(fg).astype(np.float32)
     # seeds: each core region bounded by rims is one particle, unless it has a clear neck (two
     # distance maxima more than ``h`` above the saddle between them)
-    from skimage.morphology import h_maxima
-
     min_area = math.pi * (min_diameter / 2) ** 2
     cl, nc = ndi.label(core)
     if nc:
@@ -175,15 +238,20 @@ def edge_labels(a: np.ndarray, *, feature: str = "bright", min_diameter: float =
         small[0] = True
         core &= ~small[cl]
         d_core *= core
+        del sizes, small
+    del cl
     hh = max(1.0, min_diameter * (0.32 - 0.22 * split))
-    peaks_mask = h_maxima(d_core, hh) & core if core.any() else core
+    peaks_mask = _h_maxima_by_strips(d_core, core, hh) if core.any() else core
     markers, nseed = ndi.label(peaks_mask, structure=np.ones((3, 3)))
+    del peaks_mask, d_core, core
     if not nseed:
         return np.zeros((h, w), np.int32)
     s = float(edge_strength)
     bar_w = 0.62 + 0.32 * s
     cost = b * bar_w + (1 - d_fg / max(float(d_fg.max()), 1.0)) * (1 - bar_w)
+    del d_fg
     lab = watershed(cost, markers, mask=fg)
+    del cost, markers
     return merge_weak(lab, b, sm, cutoff=float(np.clip(0.42 - 0.22 * split + 0.2 * (merge - 0.5), 0.12, 0.6)))
 
 

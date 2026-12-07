@@ -56,6 +56,10 @@ train = [
     "onnxscript>=0.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
+# training on Modal from the desktop (the direct version, docs/deploy_cloud_training.md 1.4)
+cloud = [
+    "modal>=1.0",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]  # httpx: FastAPI's test client

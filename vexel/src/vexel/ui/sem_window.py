@@ -3047,12 +3047,12 @@ class SemWindow(QMainWindow):
             self._train_where.addButton(b)
             wrow.addWidget(b)
         self.train_local_btn.setChecked(True)
-        from vexel.train.remote import configured as _worker
+        from vexel.ui.train_panel import cloud_possible
 
-        online = _worker() is not None
+        online = cloud_possible()
         self.train_online_btn.setEnabled(online)
-        self.train_online_btn.setToolTip(tr("在更强的 GPU 上训练，图像上传到训练服务器，训练完即删除") if online
-                                         else tr("还没有设置在线训练服务器（VEXEL_TRAIN_WORKER_URL 或 ~/.vexel/train/worker.json）"))  # fmt: skip
+        self.train_online_btn.setToolTip(tr("在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号") if online
+                                         else tr("还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）"))  # fmt: skip
         ts.addLayout(wrow)
         row = QHBoxLayout()
         self.train_quality = QComboBox()
@@ -3482,6 +3482,8 @@ class SemWindow(QMainWindow):
         if customer is None:
             customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；以后上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
         quality = quality or self._train_quality_choice()
+        if quality == "cloud" and not wait and not self.ensure_cloud():
+            return None
         consent = False
         if quality == "cloud" and customer:
             consent = QMessageBox.question(self, tr("训练模型"), tr("云端训练会把这些图像上传到训练服务器（训练完即删除）。该组织是否已同意？")) == QMessageBox.StandardButton.Yes
@@ -3523,6 +3525,76 @@ class SemWindow(QMainWindow):
         self._update_train_section()
         return None
 
+    def _run_tool(self, title: str, cmd: list[str], text: str, timeout_s: int = 900) -> tuple[bool, str]:
+        """Run a command (Modal login or deploy) with a busy dialog that can be cancelled; the window
+        stays responsive. Returns (succeeded, the last lines of its output)."""
+        from qtpy.QtCore import QEventLoop, QProcess, QTimer
+        from qtpy.QtWidgets import QProgressDialog
+
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        out: list[str] = []
+        proc.readyReadStandardOutput.connect(lambda: out.append(bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")))
+        dlg = QProgressDialog(text, tr("取消"), 0, 0, self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumDuration(0)
+        loop = QEventLoop()
+        proc.finished.connect(loop.quit)
+        dlg.canceled.connect(proc.kill)
+        QTimer.singleShot(timeout_s * 1000, proc.kill)
+        proc.start(cmd[0], cmd[1:])
+        if not proc.waitForStarted(10000):
+            dlg.close()
+            return False, tr("无法启动：") + " ".join(cmd)
+        dlg.show()
+        loop.exec()
+        dlg.close()
+        tail = "\n".join("".join(out).strip().splitlines()[-8:])
+        ok = proc.exitStatus() == QProcess.ExitStatus.NormalExit and proc.exitCode() == 0
+        return ok, tail
+
+    def ensure_cloud(self) -> bool:
+        """Before 在线 GPU: Modal is installed, this computer is logged in (连接 Modal 账号 opens the
+        browser) and vexel-train is deployed (部署, from the source folder); or a training server is set up."""
+        from qtpy.QtWidgets import QApplication
+
+        from vexel.train import modal_client as mc
+        from vexel.train.remote import configured
+
+        title = tr("在线 GPU")
+        st = mc.status()
+        if st == "missing":
+            if configured() is not None:
+                return True
+            QMessageBox.information(self, title, tr("要用 Modal 训练，请先安装 modal：在 vexel 文件夹运行 uv sync --extra cloud"))
+            return False
+        if st == "login":
+            if configured() is not None and QMessageBox.question(self, title, tr("用已设置的训练服务器？选“否”则连接 Modal 账号")) == QMessageBox.StandardButton.Yes:
+                return True
+            if QMessageBox.question(self, title, tr("连接 Modal 账号：会打开浏览器，在 Modal 网页上批准这台电脑。令牌保存在这台电脑的 ~/.modal.toml，Vexel 不读取也不上传。继续？")) != QMessageBox.StandardButton.Yes:
+                return False
+            ok, tail = self._run_tool(title, mc.login_command(), tr("请在浏览器里批准这台电脑…"), timeout_s=600)
+            if not ok or mc.status() != "ready":
+                QMessageBox.warning(self, title, tr("没有连接成功：") + "\n" + tail)
+                return False
+            self.say(tr("已连接 Modal 账号"))
+        self.statusBar().showMessage(tr("检查 Modal 上的训练程序…"), 5000)
+        QApplication.processEvents()
+        if mc.deployed():
+            return True
+        cmd = mc.deploy_command()
+        if cmd is None:
+            QMessageBox.warning(self, title, tr("Modal 上还没有部署 Vexel 的训练程序（vexel-train），请联系管理员部署"))
+            return False
+        if QMessageBox.question(self, title, tr("Modal 上还没有部署 Vexel 的训练程序。现在部署？第一次要构建镜像，约 5–10 分钟；只在发布新版本时需要再部署。")) != QMessageBox.StandardButton.Yes:
+            return False
+        ok, tail = self._run_tool(title, cmd, tr("正在部署到 Modal（构建镜像，约 5–10 分钟）…"), timeout_s=1800)
+        if not ok or not mc.deployed():
+            QMessageBox.warning(self, title, tr("部署没有完成：") + "\n" + tail)
+            return False
+        self.say(tr("已部署到 Modal"))
+        return True
+
     def cancel_training(self) -> None:
         if self._train_job is not None:
             self._train_job.cancelled = True
@@ -3558,6 +3630,8 @@ class SemWindow(QMainWindow):
                                          f"经典方法 {t['classical']['f1']:.2f}；") + verdict)  # fmt: skip
         else:
             self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：没有留出的区域，无法比较；已启用"))
+        if res.get("cost_usd") is not None:
+            self.train_result.setText(self.train_result.text() + tr(f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"))
         self.train_result.show()
         self.train_use_btn.setVisible(bool(res["enabled"]))
         self._update_train_section()

@@ -206,6 +206,9 @@ def traces(a: np.ndarray, *, feature: str = "bright", method: str = "threshold",
         xs_, ys_ = g["_pts"]
         g["net"] = int(np.bincount(nets[ys_, xs_]).argmax()) if len(xs_) else 0
 
+    # full-size arrays the clearances do not need (50 MP: about 1.4 GB)
+    del a, sm, dist, skel, pad_core, pad_mask, plab, near_mask, zone, excl, trace_fg
+
     # clearance between nets: the conductors' outlines at the threshold (marching squares, the
     # same edge as the widths), the closest points of every two neighbouring nets
     from scipy.spatial import cKDTree
@@ -215,6 +218,7 @@ def traces(a: np.ndarray, *, feature: str = "bright", method: str = "threshold",
     ndi.distance_transform_edt(~fg, return_distances=False, return_indices=True, indices=idx)
     iy, ix = idx
     near_net = nets[iy, ix]  # the nearest conductor of every pixel
+    del idx, iy, ix  # 50 MP: 400 MB, not needed for the contours below
     verts: dict[int, list[np.ndarray]] = {}
     for c in find_contours(np.where(mask, s.min(), s) if mask is not None else s, t):
         if len(c) < 3:

@@ -65,6 +65,25 @@ def base_checkpoint(model_ref: str | None) -> tuple[str, str] | None:
     return None
 
 
+def cloud_target() -> Any:
+    """Where 在线 GPU trains: ``"modal"`` when this computer is logged in to Modal (the direct
+    version), else the training server set up here (``vexel.train.remote``), else None."""
+    from vexel.train import modal_client
+    from vexel.train.remote import configured
+
+    if modal_client.status() == "ready":
+        return "modal"
+    return configured()
+
+
+def cloud_possible() -> bool:
+    """在线 GPU can be offered: Modal is installed (logging in is one click) or a server is set up."""
+    from vexel.train import modal_client
+    from vexel.train.remote import configured
+
+    return modal_client.installed() or configured() is not None
+
+
 class Cancelled(Exception):
     pass
 
@@ -197,13 +216,23 @@ class TrainJob(QObject):
             est = estimate_minutes(job, "local", local_mpx_per_s(amp=True))
             self.progress.emit(f"预计约 {est:.1f} 分钟（{local_device_label()}，{arch}）"
                                + ("；这台电脑没有可用的 GPU，大一些的训练建议用云端" if local_device_label() == "CPU only" and est > 15 else ""))
+        cost = None
         if remote:
-            from vexel.train.remote import RemoteError, configured, run_remote
+            from vexel.train.remote import RemoteError, run_remote
 
-            worker = configured()
-            if worker is None:
-                raise RemoteError("没有设置云端训练服务器（VEXEL_TRAIN_WORKER_URL 或 ~/.vexel/train/worker.json）")
-            r = run_remote(job, worker, home / "out", log=self._log, customer_consent=self.consent)
+            where = cloud_target()
+            if where is None:
+                raise RemoteError("没有设置云端训练：连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）")
+            if where == "modal":
+                from vexel.train.backends import GPUS, estimate_minutes, price
+                from vexel.train.modal_client import run_modal
+
+                est = estimate_minutes(job, "modal")
+                self.progress.emit(f"预计约 {est:.0f} 分钟（Modal，{GPUS['modal']['gpu']}），约 {est / 60 * price('modal'):.2f} 美元")
+                r = run_modal(job, home / "out", log=self._log, customer_consent=self.consent)
+                cost = r["cost_usd"]
+            else:
+                r = run_remote(job, where, home / "out", log=self._log, customer_consent=self.consent)
             out, scores, minutes = r["out"], r["scores"], r["minutes"]
         else:
             r = run(job, home / "out", log=self._log)
@@ -211,6 +240,8 @@ class TrainJob(QObject):
         check = import_model(out, replace=True)
         res = {"ref": check.card.ref, "scores": scores, "minutes": minutes, "fine_tuned": bool(self.base), "samples": len(self.samples),
                "out": str(out), "test": None, "engine": "cloud" if remote else "mixed"}  # fmt: skip
+        if cost is not None:
+            res["cost_usd"] = cost
         if self.test:
             self.progress.emit("在留出的区域上比较新模型与经典方法…")
             res["test"] = score_on_test(check.card.ref, self.test, self.classical)

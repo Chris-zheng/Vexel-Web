@@ -1635,5 +1635,21 @@
  "核对区域里的颗粒：删掉错的，SAM 点选或画笔补上漏掉的；核对完点“本区域已标完”": "Check the particles in the region: delete wrong ones, add missed ones with a SAM click or the brush; then click “Region complete”",
  "：区域里保留自动结果，删掉错的、补上漏的": ": the automatic result is kept in each region; delete wrong particles, add missed ones",
  "卷帘": "Curtain",
- "左右对比卷帘：黄线左侧显示原图，右侧显示处理后的图；在每个步骤都可以开关，切换步骤时保持": "Before/after curtain: the original left of the yellow line, the processed image right of it; can be switched on and off on every step and stays when you change steps"
+ "左右对比卷帘：黄线左侧显示原图，右侧显示处理后的图；在每个步骤都可以开关，切换步骤时保持": "Before/after curtain: the original left of the yellow line, the processed image right of it; can be switched on and off on every step and stays when you change steps",
+ "在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号": "Trains on a stronger GPU (Modal or a training server); the images are uploaded and deleted when done. The first time, you are asked to connect a Modal account",
+ "还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）": "Online training is not set up: install modal (uv sync --extra cloud) to connect a Modal account, or set up a training server (VEXEL_TRAIN_WORKER_URL)",
+ "要用 Modal 训练，请先安装 modal：在 vexel 文件夹运行 uv sync --extra cloud": "To train on Modal, install modal first: run uv sync --extra cloud in the vexel folder",
+ "用已设置的训练服务器？选“否”则连接 Modal 账号": "Use the training server that is set up? Choose No to connect a Modal account instead",
+ "连接 Modal 账号：会打开浏览器，在 Modal 网页上批准这台电脑。令牌保存在这台电脑的 ~/.modal.toml，Vexel 不读取也不上传。继续？": "Connect a Modal account: your browser opens; approve this computer on the Modal page. The token is kept on this computer in ~/.modal.toml; Vexel neither reads nor uploads it. Continue?",
+ "请在浏览器里批准这台电脑…": "Approve this computer in your browser…",
+ "没有连接成功：": "Could not connect: ",
+ "已连接 Modal 账号": "Modal account connected",
+ "检查 Modal 上的训练程序…": "Checking the training program on Modal…",
+ "Modal 上还没有部署 Vexel 的训练程序（vexel-train），请联系管理员部署": "Vexel's training program (vexel-train) is not deployed on Modal yet; ask your administrator to deploy it",
+ "Modal 上还没有部署 Vexel 的训练程序。现在部署？第一次要构建镜像，约 5–10 分钟；只在发布新版本时需要再部署。": "Vexel's training program is not deployed on Modal yet. Deploy it now? The first time builds the image (about 5–10 minutes); it only needs deploying again for a new release.",
+ "正在部署到 Modal（构建镜像，约 5–10 分钟）…": "Deploying to Modal (building the image, about 5–10 minutes)…",
+ "部署没有完成：": "Deployment did not finish: ",
+ "已部署到 Modal": "Deployed to Modal",
+ "无法启动：": "Could not start: ",
+ "（Modal 费用约 {} 美元）": " (Modal cost about ${})"
 }

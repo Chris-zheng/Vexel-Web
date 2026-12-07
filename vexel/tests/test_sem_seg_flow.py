@@ -135,7 +135,9 @@ def test_training_page_hides_results_and_needs_three_complete_regions(sem, app):
     app.processEvents()
     assert w.train_page.isVisible() and not w.seg_page.isVisible() and w.train_page_btn.isChecked()
     assert w._auto_shapes() == [] and w.view.tool == "train_roi"  # the segmentation is hidden, a region is asked for
-    assert not w.train_online_btn.isEnabled() and w.train_local_btn.isChecked() and w._train_quality_choice() == "quick"
+    from vexel.ui.train_panel import cloud_possible
+
+    assert w.train_online_btn.isEnabled() == cloud_possible() and w.train_local_btn.isChecked() and w._train_quality_choice() == "quick"
     boxes = [[10, 10, 200, 130], [200, 130, 390, 250], [10, 130, 200, 250]]
     for k, box in enumerate(boxes, start=1):
         r = w.add_training_roi(box)

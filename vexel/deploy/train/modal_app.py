@@ -16,7 +16,7 @@ The gateway (or a test) calls it by name::
 
     import modal
     train = modal.Function.from_name("vexel-train", "train")
-    call = train.spawn(job_json_text)          # returns at once
+    call = train.spawn(job_json_text, files, queue)  # returns at once; files: {sha256: bytes}
     archive = call.get(timeout=...)            # tar.gz bytes of the output folder
     call.cancel()                              # stop it (billing stops)
 
@@ -48,35 +48,52 @@ image = (
         ROOT / "src", "/app/src", copy=True, ignore=["**/__pycache__", "**/*.pyc"]
     )
     .run_commands("cd /app && uv sync --locked --no-dev --extra train --extra sem")
+    # the function itself runs in Modal's Python: it needs only vexel.train.modal_client (standard library)
+    .env({"PYTHONPATH": "/app/src"})
 )
 
 app = modal.App("vexel-train")
 
 
 @app.function(image=image, gpu=GPU, region=REGION, timeout=HARD_STOP_S)
-def train(job_json: str) -> bytes:
-    """Run one training job; return the output folder (model.onnx, card.json, metrics.json, best.pt)
-    as tar.gz bytes. Synthetic-data jobs need nothing else; bundles are fetched by the job itself."""
+def train(job_json: str, files: dict[str, bytes] | None = None, progress: modal.Queue | None = None) -> bytes:
+    """Run one training job; return the output folder (model.onnx, card.json, metrics.json, best.pt,
+    log.txt) as tar.gz bytes. ``files``: the job's bundles and starting weights by SHA-256 (sent by the
+    desktop, deleted with the container); ``progress``: each log line is put there as it is printed."""
     import io
+    import json
     import subprocess
     import tarfile
     import tempfile
 
+    from vexel.train.modal_client import localise
+
     with tempfile.TemporaryDirectory() as d:
-        job, out = Path(d) / "job.json", Path(d) / "out"
-        job.write_text(job_json, encoding="utf-8")
-        p = subprocess.run(["/app/.venv/bin/vexel", "train", "run", str(job), "--out", str(out)],
-                           capture_output=True, text=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
-        (out / "log.txt").parent.mkdir(parents=True, exist_ok=True)
-        (out / "log.txt").write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
-        if p.returncode != 0:
-            raise RuntimeError(
-                "vexel train run failed: "
-                + " ".join((p.stderr or p.stdout).strip().splitlines()[-5:])
-            )
+        job = localise(json.loads(job_json), files or {}, Path(d) / "files")
+        job_path, out = Path(d) / "job.json", Path(d) / "out"
+        job_path.write_text(json.dumps(job), encoding="utf-8")
+        lines: list[str] = []
+        p = subprocess.Popen(["/app/.venv/bin/vexel", "train", "run", str(job_path), "--out", str(out)], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
+        assert p.stdout is not None
+        for line in p.stdout:
+            line = line.rstrip()
+            lines.append(line)
+            if progress is not None and line:
+                try:
+                    progress.put(line)
+                except Exception:  # noqa: BLE001 - the log is a convenience; training goes on
+                    pass
+        code = p.wait()
+        if code != 0:
+            raise RuntimeError("vexel train run failed: " + " ".join(lines[-5:]))
+        # the run writes its model into out/<job id>/
+        folders = [f for f in out.iterdir() if f.is_dir()] if out.is_dir() else []
+        model = folders[0] if len(folders) == 1 else out
+        (model / "log.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            tar.add(out, arcname="out")
+            tar.add(model, arcname="out")
         return buf.getvalue()
 
 

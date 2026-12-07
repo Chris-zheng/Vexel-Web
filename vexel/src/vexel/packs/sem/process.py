@@ -213,14 +213,28 @@ def destripe(a: np.ndarray, *, direction: str = "horizontal", width: float = 3.0
     t = direction == "vertical"
     x = a.T if t else a
     r, c = x.shape
-    p = np.pad(x, ((r // 2, r // 2), (c // 2, c // 2)), mode="symmetric")  # mirror: no seam at the borders
-    pr, pc = p.shape
-    fy = np.fft.fftfreq(pr)[:, None]
-    kx = np.fft.rfftfreq(pc)[None, :] * pc  # in frequency bins
-    across = 1 - np.exp(-((fy * keep) ** 2) / 2) if keep > 0 else (fy != 0).astype(float)
-    damp = np.exp(-(kx**2) / (2 * max(width, 1e-3) ** 2)) * across
-    spec = np.fft.rfft2(p) * (1 - strength * damp)
-    out = np.fft.irfft2(spec, s=p.shape)[r // 2 : r // 2 + r, c // 2 : c // 2 + c]
+    # The filter is a product of a factor along the stripes (g, over horizontal frequency) and one
+    # across them (h, over vertical frequency), so it is applied as two 1-D passes over the mirrored
+    # image, a block of rows (then of columns) at a time: the same result as one 2-D FFT of the
+    # padded image (to rounding), with about 1/8 of the memory (50 MP: under 1 GB instead of 8 GB).
+    # out = x - strength * crop(H(G(pad(x)))); G acts on rows, H on columns, both are linear.
+    pr, pc = r + 2 * (r // 2), c + 2 * (c // 2)
+    kx = np.fft.rfftfreq(pc) * pc  # in frequency bins
+    g = np.exp(-(kx**2) / (2 * max(width, 1e-3) ** 2))
+    fy = np.fft.rfftfreq(pr)  # h is even in fy: a real filter on real columns
+    h = 1 - np.exp(-((fy * keep) ** 2) / 2) if keep > 0 else (fy != 0).astype(float)
+    y = np.empty((r, c), np.float64)
+    step = max(1, (64 << 20) // (16 * pc))  # rows per block: ~64 MB of spectrum
+    for i in range(0, r, step):  # along the stripes: only the centre columns are needed afterwards
+        rows = np.pad(np.asarray(x[i : i + step], np.float64), ((0, 0), (c // 2, c // 2)), mode="symmetric")
+        y[i : i + step] = np.fft.irfft(np.fft.rfft(rows, axis=1) * g, n=pc, axis=1)[:, c // 2 : c // 2 + c]
+    step = max(1, (64 << 20) // (16 * pr))
+    for j in range(0, c, step):  # across the stripes, on the mirrored columns
+        cols = np.pad(y[:, j : j + step], ((r // 2, r // 2), (0, 0)), mode="symmetric")
+        y[:, j : j + step] = np.fft.irfft(np.fft.rfft(cols, axis=0) * h[:, None], n=pr, axis=0)[r // 2 : r // 2 + r]
+    y *= -strength
+    y += x
+    out = y
     return out.T if t else out
 
 
