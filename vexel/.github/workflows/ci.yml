@@ -173,3 +173,39 @@ jobs:
           "$t/bin/vexel" synth demo --frames 80 --cells 1.0
           "$t/bin/vexel" run demo/droplets.ome.tif -r droplet_encapsulation -o run --no-input-hash
           test -f run/report.html
+
+  directml:
+    # Weekly and on demand (docs/plan_dl_platform.md D4): does a Vexel model run with ONNX Runtime's
+    # DirectML provider on Windows, with the same result as the CPU? Hosted runners have no GPU, so
+    # this checks that DirectML loads and agrees (via the software DirectX device if there is one);
+    # speed has to be measured on a Windows computer with a graphics card.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --extra sem --extra train
+      - name: A small model, trained here
+        shell: bash
+        run: |
+          uv run --locked python -c "
+          from vexel.train.job import example
+          from vexel.train.run import run
+          job = example('dml-check', epochs=1, batch=8)
+          job.synthetic = {'n_train': 64, 'n_val': 8, 'size': 128, 'seed': 0}
+          print(run(job, 'dml-out', log=print).out)"
+      - name: DirectML against the CPU
+        shell: bash
+        run: |
+          uv pip uninstall onnxruntime
+          uv pip install onnxruntime-directml
+          uv run --no-sync python scripts/directml_check.py dml-out/dml-check --size 1024 --out directml.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: directml-report
+          path: directml.json

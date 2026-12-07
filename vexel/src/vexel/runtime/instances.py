@@ -218,8 +218,11 @@ def score(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> InstanceSco
 
 def normalise(image: np.ndarray, sample: int = 1_000_000) -> np.ndarray:
     """The model's input: the whole image scaled by its 0.5 / 99.5 % levels (one scaling for the
-    whole image, so tiles agree), float32 in about 0-1."""
+    whole image, so tiles agree), float32 in about 0-1. A (C, H, W) image: each channel on its
+    own (channels have unrelated units: DAPI and a membrane stain)."""
     a = np.asarray(image, np.float32)
+    if a.ndim == 3:
+        return np.stack([normalise(c, sample) for c in a])
     flat = a.ravel()
     if flat.size > sample:
         flat = flat[:: flat.size // sample + 1]
@@ -228,9 +231,9 @@ def normalise(image: np.ndarray, sample: int = 1_000_000) -> np.ndarray:
 
 
 class OnnxInstanceModel:
-    """An instance model exported by ``vexel.train`` (ONNX: (N, 1, H, W) -> (N, 3 k, H, W) logits
+    """An instance model exported by ``vexel.train`` (ONNX: (N, C, H, W) -> (N, 3 k, H, W) logits
     for k heads, e.g. droplets and cells), run tile by tile with feathered overlaps on any image
-    size."""
+    size. Images: (H, W) for a one-channel model, (C, H, W) for C channels."""
 
     MULTIPLE = 16  # the network halves the image four times
 
@@ -240,20 +243,32 @@ class OnnxInstanceModel:
         from vexel.runtime.inference import select_onnx_providers
 
         self.session = ort.InferenceSession(str(path), providers=select_onnx_providers(device))
-        self.input = self.session.get_inputs()[0].name
+        inp = self.session.get_inputs()[0]
+        self.input = inp.name
+        self.channels = inp.shape[1] if len(inp.shape) == 4 and isinstance(inp.shape[1], int) else 1
         self.tile, self.overlap = tile, overlap
 
     def _tile(self, patch: np.ndarray) -> np.ndarray:
-        h, w = patch.shape
+        """One tile, (h, w) or (h, w, C) (channels last while tiling) -> (3 k, h, w) probabilities."""
+        h, w = patch.shape[:2]
         ph, pw = -h % self.MULTIPLE, -w % self.MULTIPLE
-        x = np.pad(patch, ((0, ph), (0, pw)), mode="reflect") if ph or pw else patch
-        logits = self.session.run(None, {self.input: x[None, None].astype(np.float32)})[0][0]
+        pad = ((0, ph), (0, pw)) + ((0, 0),) * (patch.ndim - 2)
+        x = np.pad(patch, pad, mode="reflect") if ph or pw else patch
+        x = x[None, None] if x.ndim == 2 else np.moveaxis(x, -1, 0)[None]
+        logits = self.session.run(None, {self.input: np.ascontiguousarray(x, np.float32)})[0][0]
         return (1 / (1 + np.exp(-logits[:, :h, :w]))).astype(np.float32)
 
     def maps(self, image: np.ndarray) -> np.ndarray:
         from vexel.runtime.inference import TileSpec, run_tiled_probability
 
-        x = normalise(image)
+        a = np.asarray(image)
+        got = 1 if a.ndim == 2 else a.shape[0]
+        if a.ndim not in (2, 3) or got != self.channels:
+            raise ValueError(f"the model takes {self.channels} channel(s) per pixel; this image has "
+                             f"{got if a.ndim in (2, 3) else 'shape ' + str(a.shape)}")  # fmt: skip
+        x = normalise(a)
+        if x.ndim == 3:
+            x = np.moveaxis(x, 0, -1)  # the tiler cuts (H, W, ...) arrays
         return run_tiled_probability(x, self._tile, TileSpec(self.tile, self.overlap))
 
     def instances(self, image: np.ndarray, head: int = 0, *, maps: np.ndarray | None = None, **kw) -> np.ndarray:

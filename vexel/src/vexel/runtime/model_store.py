@@ -236,6 +236,10 @@ def check(folder: str | Path) -> Check:
         raise ImportError_("验收图片与模型卡的 SHA-256 不一致")
     heads = card.output.get("heads") or ["objects"]
     min_area = card.output.get("min_area_px") or [12] * len(heads)
+    try:
+        channels = int(card.input.get("channels", 1))
+    except (TypeError, ValueError):
+        raise ImportError_(f"模型卡的输入通道数无法读取：{card.input.get('channels')!r}") from None
     with np.load(acc_path) as z:
         images, maps, counts = z["images"], z["maps"], z["counts"]
     t0 = time.perf_counter()
@@ -245,6 +249,8 @@ def check(folder: str | Path) -> Check:
     except Exception as e:  # noqa: BLE001
         raise ImportError_(f"模型在这台电脑上无法运行：{type(e).__name__}: {e}") from None
     seconds = time.perf_counter() - t0
+    if model.channels != channels:
+        raise ImportError_(f"模型要 {model.channels} 个输入通道，模型卡写的是 {channels} 个")
     if any(g.shape != m.shape for g, m in zip(got, maps)):
         raise ImportError_(f"模型输出 {got[0].shape[0]} 张图，模型卡说有 {len(heads)} 个输出（每个 3 张）")
     diff = max(float(np.abs(g - m.astype(np.float32) / 255).max()) for g, m in zip(got, maps))

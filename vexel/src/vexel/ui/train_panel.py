@@ -130,10 +130,16 @@ class TrainJob(QObject):
 
         from vexel.train.roi_finetune import RoiSample, RoiTrainConfig, finetune_from_rois
 
+        from vexel.train.roi_finetune import _resolve_base_checkpoint
+        from vexel.train.speed import arch_of_checkpoint, finetune_minutes, local_device_label
+
         epochs, crops, limit = FINETUNE[self.quality]
         rois = [RoiSample(f"r{i}", (0, 0, smp.image.shape[1], smp.image.shape[0]), np.asarray(smp.image, np.float32),
                           np.asarray(smp.labels["particles"], np.int32), smp.note) for i, smp in enumerate(self.samples)]  # fmt: skip
-        cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch="unet_s", epochs=epochs, patch_size=192,
+        arch = arch_of_checkpoint(_resolve_base_checkpoint(self.base_ref)) or "unet_s"  # fine-tuning keeps the base model's network
+        est = finetune_minutes(len(rois), crops, epochs, 192, arch)
+        self.progress.emit(f"预计约 {max(est, 0.1):.1f} 分钟（{local_device_label()}，{arch}；最多 {limit / 60:.0f} 分钟）")
+        cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch=arch, epochs=epochs, patch_size=192,
                              crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True)  # fmt: skip
         cancel = threading.Event()
         self._cancel_event = cancel
@@ -170,8 +176,12 @@ class TrainJob(QObject):
         (home / "bundles").mkdir(parents=True, exist_ok=True)
         bundle_path = home / "bundles" / f"{self.job_id}.zip"
         sha = write(bundle_path, Bundle("sem_particles", ["particles"], self.license, self.customer, self.samples, "SEM window"))
+        from vexel.train.speed import arch_of_checkpoint, default_arch, local_device_label
+
         n_syn, ep_ft, ep_scratch = QUALITY[self.quality]
-        model: dict[str, Any] = {"arch": "unet_s"}
+        # from a checkpoint: its network; from scratch: unet_xs on a computer without a GPU (docs/plan_dl_platform.md D4)
+        arch = (arch_of_checkpoint(self.base[0]) if self.base else None) or (default_arch() if not remote else "unet_s")
+        model: dict[str, Any] = {"arch": arch}
         if self.base:
             model["init"] = {"path": self.base[0], "sha256": self.base[1]}
         job = parse({"format": "vexel-train-job/1", "id": self.job_id, "task": "sem_particles", "model": model,
@@ -180,6 +190,13 @@ class TrainJob(QObject):
                      "train": {"epochs": ep_ft if self.base else ep_scratch, "batch": 16, "lr": 1e-3 if self.base else 2e-3, "seed": 0},
                      "limits": {"max_minutes": 120 if remote else 60, "max_cost_usd": 0}, "backend": "local"})  # fmt: skip
         self.progress.emit(f"{len(self.samples)} 个修正过的测量，{'从当前模型继续训练' if self.base else '从头训练'}")
+        if not remote:
+            from vexel.train.backends import estimate_minutes
+            from vexel.train.speed import local_mpx_per_s
+
+            est = estimate_minutes(job, "local", local_mpx_per_s(amp=True))
+            self.progress.emit(f"预计约 {est:.1f} 分钟（{local_device_label()}，{arch}）"
+                               + ("；这台电脑没有可用的 GPU，大一些的训练建议用云端" if local_device_label() == "CPU only" and est > 15 else ""))
         if remote:
             from vexel.train.remote import RemoteError, configured, run_remote
 
@@ -250,6 +267,22 @@ def record(res: dict[str, Any]) -> None:
     history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def enable(ref: str) -> bool:
+    """Switch a model trained here in as 我的模型 (the person kept it after seeing its result)."""
+    import json
+
+    h = history()
+    hit = False
+    for e in h:
+        if e["ref"] == ref:
+            e["enabled"] = True
+            e["kept"] = True
+            hit = True
+    if hit:
+        history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
+    return hit
+
+
 def my_model() -> str | None:
     """The newest model trained here that was switched in and is still installed."""
     from vexel.runtime.model_store import supported, with_head
@@ -263,4 +296,4 @@ def my_model() -> str | None:
     return None
 
 
-__all__ = ["QUALITY", "TrainJob", "base_checkpoint", "history", "my_model", "record", "score_on_test", "torch_missing", "train_home"]
+__all__ = ["QUALITY", "TrainJob", "base_checkpoint", "enable", "history", "my_model", "record", "score_on_test", "torch_missing", "train_home"]

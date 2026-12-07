@@ -19,17 +19,28 @@ from vexel.train.job import ARCHS, Job
 
 IMAGE = "vexel-train:0.8"  # built from deploy/train/Dockerfile; pushed to each provider's registry in step D
 
-# GPU per backend and its price in USD per hour: PLACEHOLDERS until step D - check the
-# providers' price lists and set VEXEL_GPU_PRICE_<BACKEND> (e.g. VEXEL_GPU_PRICE_AUTODL=0.35).
+# GPU per backend and its price in USD per hour, from the providers' price lists on 2026-12-04
+# (docs/plan_0.9_cloud_gpu_and_fluorescence.md 1.3: AutoDL about 1.9-2.0 CNY/h, RunPod Secure Cloud
+# about $0.69/h, Modal L4 $0.80/h). Prices change: check before ordering, override with
+# VEXEL_GPU_PRICE_<BACKEND> (e.g. VEXEL_GPU_PRICE_AUTODL=0.28).
 GPUS: dict[str, dict[str, Any]] = {
     "local": {"gpu": "this computer", "usd_per_hour": 0.0, "speed": 1.0},
-    "autodl": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.35, "speed": 6.0},
+    "autodl": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.28, "speed": 6.0},
     "modal": {"gpu": "L4 24 GB", "usd_per_hour": 0.80, "speed": 3.0},
-    "runpod": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.70, "speed": 6.0},
+    "runpod": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.69, "speed": 6.0},
 }
-# megapixels a second through unet_s on this computer's GPU (Apple M5 Pro: 6.8 measured in step B);
-# ``speed`` above is relative to it (estimates, refined after the first real runs)
+# ``speed`` above: relative to unet_s on an Apple M5 Pro GPU (``speed.REFERENCE_MPX_S``, measured);
+# the rented GPUs' are estimates, refined after the first real runs. This computer's own speed is
+# measured once (``vexel.train.speed``); until then, or without PyTorch, this fallback is used.
 LOCAL_MPX_PER_S = float(os.environ.get("VEXEL_TRAIN_LOCAL_MPX_S", "6.0"))
+CLOUD_STARTUP_MIN = 4.0  # start the instance, pull the image, upload: estimate (2-5 min), measured in D5
+SYNTH_PER_S = 60.0  # synthetic training images generated a second (several processes; SEM ~90, droplets ~40)
+CLOUD_ADVICE_MINUTES = 15.0  # advise a rented GPU when this computer would take longer (docs/plan_dl_platform.md 5)
+# mainland China: AutoDL (data stays in China). Elsewhere Modal (decided 2026-12-07): our jobs are minutes
+# long and irregular, Modal bills per second with nothing when idle and never runs on third-party hosts;
+# RunPod Secure Cloud stays an option for long jobs (cheaper per hour). docs/deploy_cloud_training.md
+REGION_BACKEND = {"cn": "autodl", "intl": "modal"}
+REGION_OPTIONS = {"cn": ["local", "autodl"], "intl": ["local", "modal", "runpod"]}  # what each region may use
 SECRETS = {
     "local": [],
     "autodl": ["AUTODL_TOKEN"],
@@ -68,13 +79,25 @@ def price(backend: str) -> float:
         return float(GPUS[backend]["usd_per_hour"])
 
 
-def estimate_minutes(job: Job, backend: str) -> float:
-    """Training time from pixels seen (data generation and export add a few minutes)."""
+def rate_mpx_per_s(backend: str, local: float | None = None) -> float:
+    """Megapixels a second through unet_s: this computer's measured speed (``local``, or the cached
+    measurement, or the fallback), or the rented GPU's estimate."""
+    from vexel.train.speed import REFERENCE_MPX_S, local_mpx_per_s
+
+    if backend == "local":
+        return local or local_mpx_per_s(measure_if_missing=False) or LOCAL_MPX_PER_S
+    return REFERENCE_MPX_S * float(GPUS[backend]["speed"])
+
+
+def estimate_minutes(job: Job, backend: str, local: float | None = None) -> float:
+    """Training time from pixels seen, plus making the synthetic data, plus (rented GPU) starting
+    the machine. ``local``: this computer's measured Mpx/s (``vexel.train.speed``)."""
     s = job.synthetic
     mpx = s["n_train"] * s["size"] ** 2 * job.train["epochs"] / 1e6
     width = ARCHS[job.arch]["width"] / ARCHS["unet_s"]["width"]
-    seconds = mpx / LOCAL_MPX_PER_S * width**2 / GPUS[backend]["speed"]
-    return round(seconds / 60 + 3, 1)
+    seconds = mpx / rate_mpx_per_s(backend, local) * width**2
+    seconds += (s["n_train"] + s["n_val"]) * (s["size"] / 256) ** 2 / SYNTH_PER_S
+    return round(seconds / 60 + (CLOUD_STARTUP_MIN if backend != "local" else 0.5), 1)
 
 
 def plan(job: Job, backend: str | None = None) -> Submission:
@@ -99,13 +122,13 @@ def plan(job: Job, backend: str | None = None) -> Submission:
     steps = {
         "local": ["run in this process: `vexel train run job.json --out out/`"],
         "autodl": [
-            "create a container instance (GPU above) from the Vexel image in AutoDL's image registry",
-            "copy job.json to /job, run the command, then copy /out (model.onnx, card.json, metrics.json) to the gateway",
-            "release the instance (billing stops)",
+            "create an elastic deployment (type Container, GPU above) from the saved Vexel image; it starts `vexel train worker` on port 6006",
+            "send job.json to the worker at the container's service_6006 URL, wait, then download /out (model.onnx, card.json, metrics.json)",
+            "delete the deployment (billing stops; the container's disk is released at once)",
         ],
         "modal": [
-            "call the deployed Modal function `vexel-train` (GPU above, image built from the same Dockerfile) with job.json",
-            "the function returns /out as a tar archive; the gateway stores it",
+            "spawn the deployed Modal function `vexel-train`/`train` (deploy/train/modal_app.py: GPU above, same install as the Dockerfile) with job.json",
+            "the function returns /out as a tar.gz archive; the gateway stores it (Modal stops billing when the function returns)",
         ],
         "runpod": [
             "start a serverless job on the `vexel-train` endpoint (image above) with job.json as input",
@@ -114,12 +137,61 @@ def plan(job: Job, backend: str | None = None) -> Submission:
     }[backend] + ([] if backend == "local" else common)
     notes = [] if backend == "local" else [
         "dry run: nothing was sent; real submission comes with step D (servers and accounts)",
-        f"price ${price(backend):.2f}/h is {'from VEXEL_GPU_PRICE_' + backend.upper() if os.environ.get('VEXEL_GPU_PRICE_' + backend.upper()) else 'a placeholder: check the provider and set VEXEL_GPU_PRICE_' + backend.upper()}",
-        "time is estimated from this computer's speed; it is refined after the first real run",
+        f"price ${price(backend):.2f}/h is {'from VEXEL_GPU_PRICE_' + backend.upper() if os.environ.get('VEXEL_GPU_PRICE_' + backend.upper()) else 'from the price list of 2026-12-04: check the provider, or set VEXEL_GPU_PRICE_' + backend.upper()}",
+        "time is estimated from the GPU's expected speed and a few minutes to start it; refined after the first real run",
     ]  # fmt: skip
     return Submission(backend=backend, dry_run=backend != "local", gpu=GPUS[backend]["gpu"], image=IMAGE if backend != "local" else "",
                       command=command, data=data, est_minutes=minutes, est_cost_usd=cost, secrets=SECRETS[backend], steps=steps,
                       notes=notes)  # fmt: skip
+
+
+@dataclass
+class Advice:
+    """Where to train ``job``: here or on a rented GPU, and why."""
+
+    backend: str  # "local" or a rented one
+    reason: str
+    local_minutes: float
+    local_device: str
+    options: list[Submission] = field(default_factory=list)  # every backend within the job's limits
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def advise(job: Job, region: str = "intl", *, local: float | None = None, threshold_min: float = CLOUD_ADVICE_MINUTES) -> Advice:
+    """Train here unless this computer would take longer than ``threshold_min`` minutes; then the
+    rented GPU of the ``region`` ("cn": AutoDL, the data stays in mainland China; "intl": Modal).
+    Jobs with an organisation's own images are advised to stay here unless it has agreed."""
+    from vexel.train.speed import local_device_label
+
+    if region not in REGION_BACKEND:
+        raise ValueError(f"region: one of {', '.join(REGION_BACKEND)}")
+    options = []
+    for name in REGION_OPTIONS[region]:
+        try:
+            options.append(plan(job, name) if name != "local" else _local_plan(job, local))
+        except LimitExceeded:
+            continue
+    here = estimate_minutes(job, "local", local)
+    dev = local_device_label()
+    cloud = REGION_BACKEND[region]
+    if here <= threshold_min:
+        return Advice("local", f"about {here:.0f} min on this computer ({dev}): no need to rent a GPU", here, dev, options)
+    if job.customer_data:
+        return Advice("local", f"about {here:.0f} min here ({dev}), but the data includes the organisation's own images: "
+                               "rent a GPU only with its consent", here, dev, options)  # fmt: skip
+    rented = next((o for o in options if o.backend == cloud), None)
+    if rented is None:
+        return Advice("local", f"about {here:.0f} min here ({dev}); {cloud} is over the job's time or cost limit", here, dev, options)
+    return Advice(cloud, f"about {here:.0f} min on this computer ({dev}) against about {rented.est_minutes:.0f} min "
+                         f"(${rented.est_cost_usd:.2f}) on {cloud} ({rented.gpu})", here, dev, options)  # fmt: skip
+
+
+def _local_plan(job: Job, local: float | None) -> Submission:
+    sub = plan(job, "local")
+    sub.est_minutes = estimate_minutes(job, "local", local)
+    return sub
 
 
 def submit(job: Job, backend: str | None = None) -> Submission:
@@ -130,4 +202,5 @@ def submit(job: Job, backend: str | None = None) -> Submission:
     return sub
 
 
-__all__ = ["GPUS", "IMAGE", "LimitExceeded", "Submission", "estimate_minutes", "plan", "price", "submit"]
+__all__ = ["GPUS", "IMAGE", "REGION_BACKEND", "REGION_OPTIONS", "Advice", "LimitExceeded", "Submission", "advise", "estimate_minutes", "plan", "price",
+           "rate_mpx_per_s", "submit"]

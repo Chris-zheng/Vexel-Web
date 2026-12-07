@@ -4,7 +4,8 @@ A bundle is a zip:
 
 - ``bundle.json``: ``{"format": "vexel-train-bundle/1", "task", "heads", "license",
   "customer", "source", "samples": [{"file", "heads": [names annotated in it], "note"}]}``;
-- ``samples/NNNN.npz``: ``image`` (2-D, float32, the recorded grey levels) and one
+- ``samples/NNNN.npz``: ``image`` (float32, the recorded grey levels: (H, W), or (C, H, W) for a
+  task with C input channels) and one
   ``labels_<head>`` (int32 instances, 0 = background) for each head annotated in that sample.
 
 A head missing from a sample is "not annotated" (no loss for it there), not "no objects": a
@@ -59,6 +60,7 @@ def write(path: str | Path, bundle: Bundle) -> str:
     if bundle.task not in TASKS:
         raise BundleError(f"task: one of {', '.join(TASKS)}")
     heads = list(TASKS[bundle.task].heads)
+    channels = TASKS[bundle.task].channels
     if not bundle.license.strip():
         raise BundleError("license: required")
     if not bundle.samples:
@@ -70,14 +72,16 @@ def write(path: str | Path, bundle: Bundle) -> str:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         for i, s in enumerate(bundle.samples, start=1):
             img = np.asarray(s.image, np.float32)
-            if img.ndim != 2:
+            if channels == 1 and img.ndim != 2:
                 raise BundleError(f"sample {i}: the image must be 2-D (one grey channel)")
+            if channels > 1 and (img.ndim != 3 or img.shape[0] != channels):
+                raise BundleError(f"sample {i}: the image must be ({channels}, H, W): task {bundle.task} has {channels} channels")
             unknown = set(s.labels) - set(heads)
             if unknown or not s.labels:
                 raise BundleError(f"sample {i}: heads must be some of {heads}" + (f", not {sorted(unknown)}" if unknown else ""))
             arrays = {"image": img}
             for h, lab in s.labels.items():
-                if lab.shape != img.shape:
+                if lab.shape != img.shape[-2:]:
                     raise BundleError(f"sample {i}: labels_{h} is {lab.shape}, the image {img.shape}")
                 arrays[f"labels_{h}"] = np.asarray(lab, np.int32)
             buf = io.BytesIO()
@@ -148,11 +152,12 @@ def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int) 
     narrow channel stays consistent, mirrored droplets are not taught as background)."""
     out = []
     for s in bundle.samples:
-        img = s.image
-        ph, pw = max(0, size - img.shape[0]), max(0, size - img.shape[1])
+        img = s.image  # (H, W) or (C, H, W)
+        H, W = img.shape[-2:]
+        ph, pw = max(0, size - H), max(0, size - W)
         labs = dict(s.labels)
         if ph or pw:
-            img = np.pad(img, ((0, ph), (0, pw)), mode="symmetric")
+            img = np.pad(img, ((0, 0),) * (img.ndim - 2) + ((0, ph), (0, pw)), mode="symmetric")
             for h, lab in labs.items():
                 big = np.pad(lab, ((0, ph), (0, pw)), mode="symmetric")
                 copy = np.ones(big.shape, bool)
@@ -174,9 +179,9 @@ def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int) 
                     n += k
                 labs[h] = out_lab
         for _ in range(per_sample):
-            y = int(rng.integers(0, img.shape[0] - size + 1))
-            x = int(rng.integers(0, img.shape[1] - size + 1))
-            out.append((img[y : y + size, x : x + size], {h: lab[y : y + size, x : x + size] for h, lab in labs.items()}))
+            y = int(rng.integers(0, img.shape[-2] - size + 1))
+            x = int(rng.integers(0, img.shape[-1] - size + 1))
+            out.append((img[..., y : y + size, x : x + size], {h: lab[y : y + size, x : x + size] for h, lab in labs.items()}))
     return out
 
 

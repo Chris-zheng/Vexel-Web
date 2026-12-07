@@ -1,5 +1,6 @@
 """A small U-Net written here (no third-party weights, so no licence to inherit): one grey
-channel in, the three maps of ``vexel.runtime.instances.CHANNELS`` out (logits). Four
+channel in (or the task's ``channels``: fluorescence), the three maps of
+``vexel.runtime.instances.CHANNELS`` per head out (logits). Four
 halvings: inputs must be a multiple of 16 (the desktop pads tiles).
 
 Phase 2 extensions:
@@ -49,13 +50,15 @@ class UNet(nn.Module):
         levels: int = 4,
         out_channels: int = 3,
         lora_rank: int = 0,
+        in_channels: int = 1,
     ) -> None:
         super().__init__()
         self.width = width
+        self.in_channels = in_channels
         self.levels = levels
         self.out_channels = out_channels
         chans = [width * 2**i for i in range(levels + 1)]
-        self.down = nn.ModuleList([_block(1, chans[0])] + [_block(chans[i], chans[i + 1]) for i in range(levels)])
+        self.down = nn.ModuleList([_block(in_channels, chans[0])] + [_block(chans[i], chans[i + 1]) for i in range(levels)])
         self.pool = nn.MaxPool2d(2)
         self.bottleneck_adapter: LoRABottleneck | None = LoRABottleneck(chans[-1], rank=lora_rank) if lora_rank > 0 else None
         self.up = nn.ModuleList([nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False) for _ in range(levels)])
@@ -92,10 +95,10 @@ class UNet(nn.Module):
         self.bottleneck_adapter = LoRABottleneck(chans, rank=rank).to(dev) if rank > 0 else None
 
 
-def build(arch: str, out_channels: int = 3, *, lora_rank: int = 0) -> UNet:
+def build(arch: str, out_channels: int = 3, *, lora_rank: int = 0, in_channels: int = 1) -> UNet:
     from vexel.train.job import ARCHS
 
-    return UNet(width=int(ARCHS[arch]["width"]), out_channels=out_channels, lora_rank=lora_rank)
+    return UNet(width=int(ARCHS[arch]["width"]), out_channels=out_channels, lora_rank=lora_rank, in_channels=in_channels)
 
 
 def parameters_m(model: nn.Module) -> float:

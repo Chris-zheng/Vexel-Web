@@ -1032,6 +1032,15 @@ def cmd_train(args: argparse.Namespace) -> int:
         print(f"{job.id}: ok ({job.task}, {job.arch}, {job.synthetic['n_train']} synthetic + {len(job.bundles)} bundle(s), "
               f"{job.train['epochs']} epochs, limits {job.limits['max_minutes']:g} min / ${job.limits['max_cost_usd']:g})")  # fmt: skip
         return 0
+    if args.train_command == "plan" and args.advise:
+        from vexel.train.speed import local_mpx_per_s
+
+        print("measuring this computer's training speed (once, about 3 s) …" if local_mpx_per_s(measure_if_missing=False) is None else "", end="")
+        adv = backends.advise(job, args.region, local=local_mpx_per_s())
+        print(f"\nadvice: {'train on this computer' if adv.backend == 'local' else 'rent a GPU: ' + adv.backend} - {adv.reason}")
+        for sub in adv.options:
+            print(f"  {sub.backend:7s} {sub.gpu:16s} about {sub.est_minutes:.0f} min, ${sub.est_cost_usd:.2f}{'  (dry run)' if sub.dry_run else ''}")
+        return 0
     if args.train_command == "plan":
         names = [args.backend] if args.backend else list(backends.GPUS)
         for name in names:
@@ -1105,6 +1114,23 @@ def cmd_models(args: argparse.Namespace) -> int:
             return 1
         print(f"removed {args.ref}")
         return 0
+    if args.models_command in ("pack", "install-pack"):
+        from vexel.runtime import model_pack as P
+
+        try:
+            if args.models_command == "pack":
+                sha, entries = P.export_pack(args.out, args.refs or None, checkpoints=not args.no_checkpoints)
+                for e in entries:
+                    print(f"{'in ' if e.included else 'out'} {e.ref:48s} {e.reason}")
+                print(f"wrote {args.out}\nsha256 {sha}  (check it on the other computer: vexel models install-pack {Path(args.out).name} --sha256 {sha})")
+                return 0
+            res = P.install_pack(args.path, sha256=args.sha256, replace=args.replace)
+        except P.PackError as e:
+            print(f"model pack: {e}")
+            return 2
+        for r in res:
+            print(f"{r.status:18s} {r.ref}  {r.detail}")
+        return 0 if all(r.status != "failed" for r in res) else 1
     return 2
 
 
@@ -1524,6 +1550,8 @@ def build_parser() -> argparse.ArgumentParser:
     t = tsub.add_parser("plan", help="what running the job would take on each backend (GPU backends: dry run)")
     t.add_argument("job")
     t.add_argument("--backend", choices=["local", "autodl", "modal", "runpod"])
+    t.add_argument("--advise", action="store_true", help="measure this computer's speed (once) and advise: train here or rent a GPU")
+    t.add_argument("--region", choices=["cn", "intl"], default="intl", help="cn: mainland China (AutoDL); intl: elsewhere (RunPod, Modal)")
     t = tsub.add_parser("run", help="run the job on this computer")
     t.add_argument("job")
     t.add_argument("--out", default="out", help="folder for <job id>/model.onnx, card.json, metrics.json, acceptance.npz")
@@ -1552,7 +1580,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--json-out", type=Path, default=None)
     p.set_defaults(func=cmd_train)
 
-    p = sub.add_parser("models", help="imported models: import (checked and tried first), list, remove")
+    p = sub.add_parser("models", help="imported models: import (checked and tried first), list, remove, pack for offline computers")
     msub = p.add_subparsers(dest="models_command", required=True)
     m = msub.add_parser("import", help="import an exported model (folder or .zip)")
     m.add_argument("path")
@@ -1560,6 +1588,14 @@ def build_parser() -> argparse.ArgumentParser:
     msub.add_parser("list", help="imported models")
     m = msub.add_parser("remove", help="delete an imported model from this computer")
     m.add_argument("ref", help="<id>@<version>")
+    m = msub.add_parser("pack", help="a model pack (zip) of models installed here, for a computer without network")
+    m.add_argument("out", help="the pack to write (.zip)")
+    m.add_argument("refs", nargs="*", help="<id>@<version> (default: every model whose licence allows passing it on)")
+    m.add_argument("--no-checkpoints", action="store_true", help="leave out best.pt (smaller; the models cannot be fine-tuned there)")
+    m = msub.add_parser("install-pack", help="check a model pack and import its models (no network needed)")
+    m.add_argument("path")
+    m.add_argument("--sha256", help="the pack's checksum printed by 'vexel models pack'")
+    m.add_argument("--replace", action="store_true", help="replace models already installed")
     p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("brush", help="train a pixel classifier by painting strokes; writes a recipe that uses it")
@@ -1828,6 +1864,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("file")
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=cmd_sem_info)
+
+    from vexel.packs.fluo.cli import add_parser as _add_fluo
+
+    _add_fluo(sub)
 
     p = sub.add_parser("policy", help="show the organisation policy in force (offline mode, allowed hosts)")
     p.set_defaults(func=cmd_policy)

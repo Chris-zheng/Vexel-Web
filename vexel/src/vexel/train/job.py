@@ -28,8 +28,8 @@ from pathlib import Path
 from typing import Any
 
 FORMAT = "vexel-train-job/1"
-TASKS = {"sem_particles": "SEM particles: instance segmentation (foreground, outline, centre)",
-         "droplet_cells": "brightfield droplets and the cells inside them: two instance heads"}
+from vexel.train.tasks import TASKS  # noqa: E402 - the one task registry (a module registers its own there)
+
 ARCHS = {
     "unet_xs": {"width": 12, "params_m": 1.1},
     "unet_s": {"width": 16, "params_m": 2.0},
@@ -42,8 +42,9 @@ TRAIN_RANGES: dict[str, tuple[float, float, type]] = {
     "lr": (1e-5, 1e-1, float),
     "seed": (0, 2**31 - 1, int),
     "patience": (0, 100, int),  # stop when the validation loss has not improved for this many epochs (0: never)
+    "amp": (0, 1, int),  # mixed precision on a GPU (bf16, or fp16 on CUDA without bf16): 1 on, 0 full float32
 }
-TRAIN_DEFAULTS = {"epochs": 30, "batch": 16, "lr": 2e-3, "seed": 0, "patience": 0}
+TRAIN_DEFAULTS = {"epochs": 30, "batch": 16, "lr": 2e-3, "seed": 0, "patience": 0, "amp": 1}
 SYNTH_RANGES: dict[str, tuple[float, float, type]] = {
     "n_train": (0, 200_000, int),
     "n_val": (0, 20_000, int),
