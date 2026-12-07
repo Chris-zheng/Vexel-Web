@@ -33,7 +33,7 @@ def particle_labels(spec: Any, image: np.ndarray, mask: np.ndarray | None = None
     p = RECIPES["particles"].resolve(spec.params)
     a, m, (X0, Y0, X1, Y1) = analysis_input(spec, image, mask, crop_rows)  # with the measurement's own preprocessing
 
-    labels, _centres = particle_base_labels(a, m, p)  # the same way as the measurement (model, bright edge, ring)
+    labels, _centres = particle_base_labels(a, m, p, outlines=spec.outlines, origin=(X0, Y0))  # the same way as the measurement (model, bright edge, ring)
     if labels is None:
         labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
                            smooth=p["smooth"], mask=m)["labels"]  # fmt: skip
@@ -102,6 +102,23 @@ def train_rois(ms: Any) -> list[Any]:
 TEST_FRACTION = 0.25  # with fewer than three regions, the right quarter of each is held back for testing
 
 
+def label_source(spec: Any) -> str:
+    """Where a region's particle labels come from (written into each training sample's note):
+    outlined by hand from an empty region, imported outlines plus corrections, or the automatic
+    result of a workflow kept where it was not corrected plus the person's corrections."""
+    from vexel.packs.sem import outlines as O
+
+    n = len(spec.edits)
+    if spec.outlines:
+        try:
+            empty = int(np.asarray(O.load(spec.outlines)).max()) == 0
+        except (OSError, ValueError):
+            empty = False
+        return f"outlined by hand ({n} outlines)" if empty else f"imported outlines + {n} corrections"
+    how = spec.params.get("model") or spec.preset or spec.recipe
+    return f"automatic ({how}) kept where not corrected + {n} corrections"
+
+
 def split_samples(ms: Any, image: np.ndarray, name: str = "") -> tuple[list[Any], list[Any], list[str]]:
     """(training samples, held-back test samples, notes) from the record's complete training regions
     and its corrected or checked particle measurements.
@@ -125,16 +142,17 @@ def split_samples(ms: Any, image: np.ndarray, name: str = "") -> tuple[list[Any]
         order = sorted(range(len(per)), key=lambda i: per[i][3])
         held = order[len(order) // 2]
         for i, (spec, labels, img, n) in enumerate(per):
-            smp = Sample(img, {"particles": labels}, f"{name} 训练区域 A{spec.id} ({n} particles)".strip())
+            smp = Sample(img, {"particles": labels}, f"{name} 训练区域 A{spec.id} ({n} particles; labels: {label_source(spec)})".strip())
             (test if i == held else train).append(smp)
         notes.append(f"held back: training region A{per[held][0].id} ({per[held][3]} particles)")
     else:
         for spec, labels, img, n in per:
             w = labels.shape[1]
             cut = int(round(w * (1 - TEST_FRACTION))) if w >= 96 else w
-            train.append(Sample(img[:, :cut], {"particles": labels[:, :cut]}, f"{name} 训练区域 A{spec.id} left".strip()))
+            src = label_source(spec)
+            train.append(Sample(img[:, :cut], {"particles": labels[:, :cut]}, f"{name} 训练区域 A{spec.id} left (labels: {src})".strip()))
             if cut < w:
-                test.append(Sample(img[:, cut:], {"particles": labels[:, cut:]}, f"{name} 训练区域 A{spec.id} right quarter".strip()))
+                test.append(Sample(img[:, cut:], {"particles": labels[:, cut:]}, f"{name} 训练区域 A{spec.id} right quarter (labels: {src})".strip()))
         if per:
             notes.append("held back: the right quarter of each training region")
     others = [a for a in annotated(ms) if a.purpose != "train"]

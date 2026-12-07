@@ -149,10 +149,17 @@ def _profile(p: QPainter, c: QColor) -> None:
     p.drawPath(path)
 
 
+def _split(p: QPainter, c: QColor) -> None:
+    """Before/after curtain: a picture split by a vertical line with a handle."""
+    p.drawRect(QRectF(3.5, 5.5, 17, 13))
+    p.drawLine(QPointF(12, 3.5), QPointF(12, 20.5))
+    p.drawEllipse(QPointF(12, 12), 2.2, 2.2)
+
+
 PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
     "open": _open, "pan": _pan, "outline": _outline, "line": _line, "point": _point, "more": _more, "undo": _undo,
     "clear": _clear, "live": _live, "polyline": _polyline, "polygon": _polygon, "freehand": _freehand, "brush": _brush,
-    "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile,
+    "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile, "split": _split,
 }  # fmt: skip
 
 

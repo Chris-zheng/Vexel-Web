@@ -133,13 +133,13 @@ def test_preferences_presets_persistence_and_conflict_detection(tmp_path, monkey
 
 
 def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path, monkeypatch):
-    from vexel.ui.sem_window import TAB_AUTO, TAB_DATABAR, TAB_MEASURE, TAB_REPORT
+    from vexel.ui.sem_window import TAB_AUTO, TAB_CALIBRATION, TAB_DATABAR, TAB_MEASURE, TAB_REPORT
     from vexel.ui.workflow import WorkflowStep
 
     w = _open_sample(tmp_path, monkeypatch, app)
     try:
-        # First-screen control budget discipline preserved
-        assert w.tabs.currentIndex() == TAB_DATABAR
+        # First-screen control budget discipline preserved; every image opens on 标定 (2026-12-07)
+        assert w.tabs.currentIndex() == TAB_CALIBRATION
         assert _visible_controls(w) <= 17
         assert w.skip_btn.isVisible()
 

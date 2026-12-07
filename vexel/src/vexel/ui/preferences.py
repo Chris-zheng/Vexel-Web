@@ -42,7 +42,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "live_debounce_ms": 120,
     "overlay_style": "outline",  # "outline" | "fill" | "pseudocolor"
     "overlay_opacity": 0.85,
-    "open_default_step": "auto",  # "auto" | "preprocess" | "measure" | "segment"
+    "open_default_step": "preprocess",  # "preprocess" (标定 page) | "measure" | "segment"; an old "auto" reads as "preprocess"
     "shortcut_preset": "vexel",  # "vexel" | "imagej"
     "custom_shortcuts": {},
 }
@@ -210,8 +210,7 @@ class PreferencesDialog(QDialog):
         self.overlay_opacity.setSingleStep(0.05)
         self.overlay_opacity.setDecimals(2)
         self.open_step = QComboBox()
-        self.open_step.addItem(tr("智能判断（待确认时停在预处理，否则直达测量）"), "auto")
-        self.open_step.addItem(tr("始终进入 ② 预处理"), "preprocess")
+        self.open_step.addItem(tr("② 预处理 · 标定（默认）"), "preprocess")
         self.open_step.addItem(tr("跳过预处理，直接进入 ③ 测量"), "measure")
         self.open_step.addItem(tr("跳过预处理与测量，直接进入 ④ 分割"), "segment")
         f2.addRow(tr("默认分割显示样式"), self.overlay_style)
@@ -278,7 +277,7 @@ class PreferencesDialog(QDialog):
         self.debounce.setValue(int(prefs.get("live_debounce_ms", 120)))
         self.overlay_style.setCurrentIndex(max(0, self.overlay_style.findData(prefs.get("overlay_style", "outline"))))
         self.overlay_opacity.setValue(float(prefs.get("overlay_opacity", 0.85)))
-        self.open_step.setCurrentIndex(max(0, self.open_step.findData(prefs.get("open_default_step", "auto"))))
+        self.open_step.setCurrentIndex(max(0, self.open_step.findData(prefs.get("open_default_step", "preprocess"))))
         self.preset_box.blockSignals(True)
         self.preset_box.setCurrentIndex(max(0, self.preset_box.findData(prefs.get("shortcut_preset", "vexel"))))
         self.preset_box.blockSignals(False)

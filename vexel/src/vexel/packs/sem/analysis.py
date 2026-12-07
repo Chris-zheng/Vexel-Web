@@ -66,6 +66,7 @@ class AnalysisSpec(BaseModel):
     prep: list[Step] = Field(default_factory=list)  # this measurement's own preprocessing, run on its region before it segments
     preset: str = ""  # the preset (PRESETS) it was made from, if any
     purpose: str = ""  # "train": a training region - every particle inside outlined, for training a model (not a result)
+    outlines: str = ""  # particles: start from imported outlines (``outlines.store`` key) instead of finding them
 
 
 @dataclass
@@ -224,10 +225,21 @@ def _holes(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
     return an
 
 
-def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], notes: list[str] | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], notes: list[str] | None = None, *, outlines: str = "",
+                         origin: tuple[int, int] = (0, 0)) -> tuple[np.ndarray | None, np.ndarray | None]:  # fmt: skip
     """``_found_labels``, then (``refine_sam``) each particle's outline redrawn by Segment Anything
     from its centre and box (``refine``), then (``edge_rule`` "outer") every outline put at the
-    same place on the edge's flank (``edges.outer_edge``); ``notes`` collects what was done."""
+    same place on the edge's flank (``edges.outer_edge``); ``notes`` collects what was done.
+    ``outlines``: imported outlines (``outlines.store`` key) instead, cut to this region (its
+    top-left corner ``origin`` in image pixels)."""
+    if outlines:
+        from vexel.packs.sem import outlines as O
+
+        x0, y0 = origin
+        labels = O.region(outlines, (x0, y0, x0 + a.shape[1], y0 + a.shape[0]))
+        if notes is not None:
+            notes.append(f"从导入的颗粒轮廓开始（{int(labels.max())} 个颗粒），不自动查找")
+        return labels, None
     labels, centres = _found_labels(a, mask, p)
     if p.get("refine_sam"):
         labels = _sam_refined(a, mask, p, labels, notes)
@@ -301,7 +313,7 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
 
     s = math.sqrt(sx * sy)
     notes: list[str] = []
-    labels, centres = particle_base_labels(a, mask, p, notes)
+    labels, centres = particle_base_labels(a, mask, p, notes, outlines=spec.outlines, origin=(X0, Y0))
     status: list[str] = []
     if spec.edits:
         from vexel.packs.sem.corrections import apply

@@ -610,7 +610,8 @@ def test_launcher_routes_files_and_switches_modules(app, droplet_dataset, tmp_pa
     win = launcher.start(droplet_dataset / "droplets.ome.tif")
     assert isinstance(win, MainWindow) and win.path is not None and win._module_menu is not None
     titles = [a.text() for a in win._module_menu.actions()]
-    assert "微流控液滴" in titles and "SEM 扫描电镜" in titles and not any("开发中" in t for t in titles)
+    assert "微流控液滴" in titles and "SEM 扫描电镜" in titles
+    assert [t for t in titles if "开发中" in t] == ["荧光细胞（开发中）"]  # only the fluorescence module (preview, 0.9)
     assert QSettings().value("last_module") == "droplet"
 
     # a module that does not exist: the launcher explains, no error
@@ -927,6 +928,7 @@ def test_sem_window_materials_chart_pooling_and_report(app, tmp_path, monkeypatc
     w.open_path(paths[0], wait=True)
     an = w.run_analysis("particles")
     assert an.error is None and "class" in an.objects.columns
+    w.details_section.set_open(True)  # the table and the distribution are under 详细结果
     assert w.auto_chart.isVisibleTo(w) and w.auto_chart.xq.currentData().startswith("eq_diameter")
     for i in range(w.auto_chart.scale.count()):  # linear, log, log-log draw without errors
         w.auto_chart.scale.setCurrentIndex(i)
@@ -1081,7 +1083,9 @@ def test_sem_window_examples_methods_and_batch(app, tmp_path, monkeypatch):
     w.method_auto.setChecked(True)
     assert methods.auto().name == "大颗粒" and "自动套用" in w.method_box.currentText()
     w.open_path(paths[1], wait=True, plan=True)
-    assert [a.name for a in w.ms.analyses] == ["大颗粒"] and not w.plan_card.isVisibleTo(w)
+    assert w.ms.analyses == [] and not w.plan_card.isVisibleTo(w)  # opening never runs a method (2026-12-07)
+    w.apply_method("大颗粒")  # the person applies it
+    assert [a.name for a in w.ms.analyses] == ["大颗粒"]
     assert w.analyses[0].value("d50_n") == pytest.approx(60e-9, rel=0.03)
     results = w.batch_files(paths)
     assert len(results) == 3 and all(r.status == "ok" for r in results)
@@ -1304,8 +1308,10 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
     # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
     assert _visible_controls(w) <= 17
-    # the calibration came from the metadata: the first step to do is checking the data bar
-    assert w.tabs.currentIndex() == TAB_DATABAR and w.bar_confirm_btn.isVisible() and not w.bar_none_btn.isVisible()
+    # every image opens on ② 预处理 → 标定 (2026-12-07); the data bar is the next page to check
+    assert w.tabs.currentIndex() == TAB_CALIBRATION
+    w.tabs.setCurrentIndex(TAB_DATABAR)
+    assert w.bar_confirm_btn.isVisible() and not w.bar_none_btn.isVisible()
     w.tabs.setCurrentIndex(TAB_CALIBRATION)
     # calibration settled: one "change" button instead of the two ways to calibrate
     assert w.cal_change_btn.isVisible() and not w.pick_btn.isVisible()
@@ -1329,9 +1335,15 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     w.recipe.setCurrentIndex(w.recipe.findData("particles"))
     w.run_analysis()
     app.processEvents()
+    # 2026-12-07: the result's details are folded under 详细结果; correcting it is expert mode
+    assert w.details_section.isVisible() and not w.fix_section.isVisible() and w.improve_btn.isVisible()
+    w.details_section.set_open(True)
+    assert w.analyses and w.auto_list.isVisible() and w.method_save_btn.isVisible()
+    w.advanced_act.setChecked(True)
+    w._update_fix_box()
     assert w.fix_section.isVisible() and not w.example_btn.isVisible()  # the correction tools are folded away at first
     w.fix_section.set_open(True)
-    assert w.analyses and w.auto_list.isVisible() and w.example_btn.isVisible() and w.method_save_btn.isVisible()
+    assert w.example_btn.isVisible()
     assert not w.batch_btn.isVisible()  # no saved method yet
     _dispose(w)
 
@@ -1482,6 +1494,8 @@ def test_sem_outline_tool_wheel_and_particle_corrections(app, tmp_path, monkeypa
     w.run_analysis("particles", None, feature="dark" if spec.dark else "bright")
     count = lambda: dict((k, v) for k, _, v, _ in w.analyses[0].summary)["particles"]  # noqa: E731
     n0 = count()
+    w.advanced_act.setChecked(True)  # correcting a result particle by particle: expert mode
+    w._update_fix_box()
     w.fix_section.set_open(True)  # folded by default
     assert w.fix_box.isVisibleTo(w)
     w.set_tool("fix_delete")
@@ -1507,7 +1521,7 @@ def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch
     → segment (AI or a predefined workflow) → report."""
     from vexel.packs.sem import calibrate as semcal
     from vexel.synthetic.sem import write_sem
-    from vexel.ui.sem_window import TAB_AUTO, TAB_DATABAR, TAB_MEASURE, TAB_REPORT, SemWindow
+    from vexel.ui.sem_window import TAB_AUTO, TAB_CALIBRATION, TAB_DATABAR, TAB_MEASURE, TAB_REPORT, SemWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
     p = tmp_path / "a.tif"
@@ -1517,8 +1531,9 @@ def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch
     w.show()
     assert w.open_path(p, wait=True)
     app.processEvents()
-    # the data bar was found but not yet confirmed: its step comes first, the bar stays on screen
-    assert w.tabs.currentIndex() == TAB_DATABAR and w.cal.crop_rows == 300 and not w.cal.crop_confirmed
+    # every image opens on 标定; the data bar was found but not yet confirmed, the bar stays on screen
+    assert w.tabs.currentIndex() == TAB_CALIBRATION and w.cal.crop_rows == 300 and not w.cal.crop_confirmed
+    w.tabs.setCurrentIndex(TAB_DATABAR)
     assert w.step_buttons[TAB_DATABAR].isChecked() and not w.step_buttons[TAB_DATABAR].property("done")
     w.tabs.setCurrentIndex(TAB_MEASURE)
     assert w.view.crop_rows is None  # unconfirmed: nothing hidden
@@ -1536,7 +1551,7 @@ def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch
     assert w.cal.crop_rows == 290 and w.cal.crop_source == "manual" and w.ms.image["crop_rows"] == 290 and not w.bar_adjust_btn.isChecked()
     assert not w.set_databar(20)  # not in the lower half: refused
     w.open_path(p, wait=True)  # the person's line is remembered for this file
-    assert w.cal.crop_rows == 290 and w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_MEASURE
+    assert w.cal.crop_rows == 290 and w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_CALIBRATION
     # area and perimeter with the brush: paint, the wheel sizes the brush, Backspace undoes a stroke, Enter measures
     w.area_brush_btn.click()
     assert w.view.tool == "brush" and w.area_brush_btn.isChecked() and not w.area_sam_btn.isChecked()
@@ -1562,7 +1577,7 @@ def test_sem_workflow_steps_data_bar_brush_and_report(app, tmp_path, monkeypatch
     w.set_seg_mode("preset")
     w.tabs.setCurrentIndex(TAB_AUTO)
     app.processEvents()
-    assert w.seg_preset.isVisible() and not w.seg_ai.isVisible() and w.method_hint.isVisible()
+    assert w.seg_preset.isVisible() and not w.seg_ai.isVisible() and not w.method_hint.isVisible()  # nothing saved: no text
     w.set_seg_mode("ai")
     assert not w.seg_ai.isVisible() and not w.model_run_btn.isEnabled() and w.run_model_particles() is None  # no particle model imported
     # report: from the report step, also with automatic measurements only
@@ -1857,10 +1872,10 @@ def test_sem_explanations_behind_info_buttons(app, tmp_path, monkeypatch):
 
     btns = visible_buttons()
     assert len(btns) >= 5 and all(b.info_text() for b in btns)
-    assert w.recipe_info.isVisible() and "亮边" in w.recipe_info.info_text()  # the method's description
+    assert "亮边" in w.recipe_info.info_text()  # the method's description (on its tile's tooltip; the line is hidden)
     assert not long_texts(), long_texts()
     # hover shows, leaving hides; a click pins until Esc
-    b = w.recipe_info
+    b = w.workflow_info
     b.show_card(pinned=False)
     assert b.card_visible() and not b.is_pinned()
     b.hide_card()
@@ -1875,13 +1890,14 @@ def test_sem_explanations_behind_info_buttons(app, tmp_path, monkeypatch):
     # parameters with a note have their own ⓘ
     assert any("亮边屏障" in x.info_text() for x in btns)
     # inline mode: the texts show in place, the buttons go; and back
+    ib = next(x for x in btns if x.inline_label is not None)  # e.g. the ① 工作流 step's ⓘ
     w.inline_help_act.setChecked(True)
     app.processEvents()
-    assert not w.recipe_info.isVisible() and w.recipe_info.inline_label.isVisible()
+    assert not ib.isVisible() and ib.inline_label.isVisible()
     assert long_texts()
     w.inline_help_act.setChecked(False)
     app.processEvents()
-    assert w.recipe_info.isVisible() and not w.recipe_info.inline_label.isVisible()
+    assert ib.isVisible() and not ib.inline_label.isVisible()
     w.close()
 
 
@@ -1955,7 +1971,12 @@ def test_sem_panels_fold_away_and_3d_toggles_back(app, tmp_path, monkeypatch):
     w.recipe_tile["particles"].click()
     w.run_analysis()
     app.processEvents()
-    assert w.fix_section.isVisible() and w.my_model_card.isVisible() and not w.train_section.isVisible()
+    # 2026-12-07: no correction tools or model card on 分割; the way on is 标注与训练 (expert mode shows the corrections)
+    assert not w.fix_section.isVisible() and not w.my_model_card.isVisible() and w.improve_btn.isVisible() and not w.train_page.isVisible()
+    w.advanced_act.setChecked(True)
+    w._update_fix_box()
+    app.processEvents()
+    assert w.fix_section.isVisible()
     was = w.fix_section.is_open()
     w.fix_section.head.click()
     assert w.fix_section.is_open() != was and w.fix_section.content.isVisible() == (not was)
@@ -1989,26 +2010,46 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
     w._sync = True
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.recipe_tile["particles"].click()
-    assert w.my_model_card.isVisible() and "还没有模型" in w.my_model_info.text() and not w.my_model_btn.isEnabled()
-    w.train_start_btn.click()
-    assert w.view.tool == "train_roi" and w.train_section.isVisible() and w.train_section.is_open()
+    w.run_analysis()
+    assert "还没有模型" in w.my_model_info.text() and not w.my_model_btn.isEnabled()
+    w.improve_btn.click()  # 结果不满意？→ 标注与训练
+    assert w.view.tool == "train_roi" and w.train_page.isVisible() and w.train_section.is_open()
+
+    def outline(box):  # what the person does with SAM clicks: every particle in the (empty) region
+        from skimage import filters, measure
+
+        x0, y0, x1, y1 = box
+        a = np.asarray(w.image, np.float32)[y0:y1, x0:x1]
+        lab = measure.label(a > filters.threshold_otsu(a))
+        for r in measure.regionprops(lab):
+            if r.area >= 12 and min(r.bbox[:2]) > 0 and r.bbox[2] < lab.shape[0] and r.bbox[3] < lab.shape[1]:
+                c = max(measure.find_contours((lab == r.label).astype(float), 0.5), key=len)
+                w.add_particle_edit({"kind": "add", "polygon": [(float(x + x0), float(y + y0)) for y, x in c[:: max(1, len(c) // 24)]], "source": "drawn"})
+
     r1 = w.add_training_roi([10, 10, 210, 140])
     assert r1.purpose == "train" and w.view.tool == "fix_outline" and w.roi_list.count() == 1 and not w.train_btn.isEnabled()
+    outline([10, 10, 210, 140])
     w.roi_done_btn.setChecked(True)
     assert r1.checked and "再框选" in w.train_info.text()
     r2 = w.add_training_roi([200, 140, 390, 280])
+    outline([200, 140, 390, 280])
     w.check_roi()  # the completeness check runs (whatever it finds on this image)
     w.roi_done_btn.setChecked(True)
-    assert r2.checked and w.train_btn.isEnabled() and "可以训练" in w.train_info.text()
+    assert r2.checked and not w.train_btn.isEnabled()  # three regions are needed
+    w.add_training_roi([10, 150, 190, 280])
+    outline([10, 150, 190, 280])
+    w.roi_done_btn.setChecked(True)
+    assert w.train_btn.isEnabled() and "可以训练" in w.train_info.text()
     res = w.train_model(license="test images", customer=False, quality="quick", wait=True)
     assert res is not None and res["test"] is not None and {"model", "classical"} <= set(res["test"])
-    assert res["test"]["model"]["objects"] > 0 and w.train_result.isVisible() and "经典方法" in w.train_result.text()
+    assert res["test"]["model"]["objects"] > 0 and "经典方法" in w.train_result.text()
+    assert w.seg_page.isVisible() and w.train_outcome.isVisible()  # the new model's result is shown on 分割
     hist = train_panel.history()
     assert hist[-1]["ref"] == res["ref"] and hist[-1]["enabled"] == res["enabled"]
     if res["enabled"]:  # a one-epoch model is rarely better; when it is, it becomes 我的模型
         assert w._particle_model() == res["ref"] and w.my_model_btn.isEnabled()
     else:
-        assert "未启用" in w.train_result.text() and w._particle_model() != res["ref"]
+        assert "未启用" in w.train_result.text() and train_panel.my_model() != res["ref"]  # shown, but not switched in
     assert res.get("engine") != "roi_finetune"  # no checkpoint to start from: synthetic images and the regions
     # again: the model just trained kept its checkpoint, so this run fine-tunes it on the regions only
     monkeypatch.setitem(train_panel.FINETUNE, "quick", (1, 2, 5.0))
@@ -2061,6 +2102,7 @@ def test_sem_ai_result_leads_to_correcting_with_sam_and_brush(app, tmp_path, mon
     assert w.open_path(p, wait=True, plan=False)
     w.confirm_databar()
     w._sync = True
+    w.advanced_act.setChecked(True)  # correcting a result particle by particle: expert mode (2026-12-07)
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("ai")
     assert w.plan_card.accept_btn.text() == "采用并修正" and w.plan_card.adjust_btn.text() == "改参数"
@@ -2076,7 +2118,7 @@ def test_sem_ai_result_leads_to_correcting_with_sam_and_brush(app, tmp_path, mon
     spec = w._shown_analysis()
     assert spec is not None and spec.recipe == "particles"
     assert w.fix_section.is_open() and w.view.tool == "fix_outline" and w.fix_buttons["fix_outline"].isChecked()
-    assert w.train_section.isVisible() and not w.train_btn.isEnabled()
+    assert not w.train_btn.isEnabled()
     # brush in: a painted disc in empty background becomes an added particle
     w.set_tool("fix_brush")
     w._brush_size = 6.0
