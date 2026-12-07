@@ -72,6 +72,17 @@ MODULES: tuple[Module, ...] = (
         batch_metrics="vexel.batch.stats:SEM_METRICS",
         op_prefixes=("sem.",),
     ),
+    Module(
+        id="fluo",
+        name="荧光细胞",
+        name_en="Fluorescence cells",
+        description="多通道荧光图像：校正（平场、背景、串扰、配准），细胞核与细胞分割，强度与 CTCF、阳性判读、核质比、斑点计数、共定位。",
+        packs=("fluo",),
+        window="vexel.ui.fluo_window:FluoWindow",
+        status="preview",
+        detect="vexel.packs.fluo.detect:score",
+        op_prefixes=("fluo.",),
+    ),
 )
 
 

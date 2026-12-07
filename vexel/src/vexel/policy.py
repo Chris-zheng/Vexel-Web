@@ -19,6 +19,8 @@ or points the environment variable ``VEXEL_POLICY`` at one. Example::
   a local Ollama on ``localhost`` or a company-internal model gateway).
 - ``allowed_hosts``: hosts that remain reachable when ``offline`` is set.
 - ``allow_images``: false forbids sending the diagnostic picture to any model.
+- ``allow_noncommercial_models``: false stops Vexel from using models whose weights are licensed
+  for non-commercial use only (CellSAM in the fluorescence module); the free alternatives run.
 
 The user's own settings (``~/.vexel/config.json``, the settings dialog, ``VEXEL_OFFLINE``)
 can make Vexel stricter, never less strict than the policy. Vexel makes no other network
@@ -40,6 +42,7 @@ class Policy:
     offline: bool = False
     allowed_hosts: tuple[str, ...] = ()
     allow_images: bool = True
+    allow_noncommercial_models: bool = True  # false: models licensed for non-commercial use only (CellSAM) are not used
     note: str = ""
     source: str | None = None  # file it came from; None: no policy
     error: str = ""  # a policy file that could not be read is treated as the strictest policy
@@ -60,6 +63,8 @@ class Policy:
             parts.append("禁止向外发送任何请求" + (f"；允许的内部服务：{', '.join(self.allowed_hosts)}" if self.allowed_hosts else ""))
         if not self.allow_images:
             parts.append("禁止发送图像")
+        if not self.allow_noncommercial_models:
+            parts.append("不使用仅限非商业的模型")
         text = "管理员策略（" + self.source + "）：" + ("；".join(parts) or "无限制")
         return text + (f"。{self.note}" if self.note else "")
 
@@ -77,16 +82,17 @@ def load_policy() -> Policy:
     path = Path(env) if env else default_path()
     if not path.exists():
         if env:  # named but missing: refuse to fall back to "no policy"
-            return Policy(offline=True, allow_images=False, source=str(path), error="file not found")
+            return Policy(offline=True, allow_images=False, allow_noncommercial_models=False, source=str(path), error="file not found")
         return Policy()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
         return Policy(offline=bool(data.get("offline", False)), allowed_hosts=tuple(str(h) for h in data.get("allowed_hosts", [])),
-                      allow_images=bool(data.get("allow_images", True)), note=str(data.get("note", "")), source=str(path))  # fmt: skip
+                      allow_images=bool(data.get("allow_images", True)), note=str(data.get("note", "")), source=str(path),
+                      allow_noncommercial_models=bool(data.get("allow_noncommercial_models", True)))  # fmt: skip
     except (OSError, ValueError, TypeError) as e:
-        return Policy(offline=True, allow_images=False, source=str(path), error=f"{type(e).__name__}: {e}")
+        return Policy(offline=True, allow_images=False, allow_noncommercial_models=False, source=str(path), error=f"{type(e).__name__}: {e}")
 
 
 __all__ = ["Policy", "default_path", "load_policy", "field"]
