@@ -652,6 +652,38 @@ def register(app: Any, manager: DlRuntimeManager | None = None) -> DlRuntimeMana
             raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
         return state.to_dict()
 
+    @app.get("/api/v1/dl/train/jobs/{job_id}/events")
+    async def dl_train_job_events(job_id: str) -> Any:
+        import asyncio
+        import json as _json
+
+        from fastapi.responses import StreamingResponse
+
+        if mgr.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
+
+        async def _event_stream() -> Any:
+            last_sig = ""
+            for _ in range(3600):  # up to ~30 min at 0.5s check cadence
+                st = mgr.get_job(job_id)
+                if st is None:
+                    break
+                payload = st.to_dict()
+                sig = f"{payload.get('status')}:{payload.get('epoch')}:{payload.get('progress')}:{len(payload.get('history') or [])}"
+                if sig != last_sig:
+                    last_sig = sig
+                    yield f"event: progress\ndata: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+                if payload.get("status") in ("completed", "failed", "cancelled"):
+                    yield f"event: done\ndata: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+                    break
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.post("/api/v1/dl/train/jobs/{job_id}/cancel")
     def dl_train_job_cancel(job_id: str) -> dict[str, Any]:
         state = mgr.cancel_job(job_id)

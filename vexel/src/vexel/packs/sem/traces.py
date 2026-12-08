@@ -190,10 +190,15 @@ def traces(a: np.ndarray, *, feature: str = "bright", method: str = "threshold",
                      "diameter_px": 2 * fr / math.sqrt(sx * sy), "roundness_rms": res, "edge_share": len(P) / n_rays,
                      "at_border": bool(touches), "_outline": P})  # fmt: skip
 
+    # Free large 50 MP intermediates before calling fibres() (~1.2 GB peak RAM reduction)
+    del dist, skel, pad_core, plab, near_mask
+
     # trace width, as for fibres, away from the pads
     zone = ndi.binary_dilation(pad_mask, iterations=2)
+    del pad_mask
     excl = zone if mask is None else (zone | mask)
     trace_fg = fg & ~zone
+    del zone
     width: dict[str, Any] = {"samples": {"x": np.zeros(0), "y": np.zeros(0), "diameter": np.zeros(0), "length": np.zeros(0)}, "segments": [], "summary": {}}
     if trace_fg.sum() > 20:
         try:
@@ -206,8 +211,8 @@ def traces(a: np.ndarray, *, feature: str = "bright", method: str = "threshold",
         xs_, ys_ = g["_pts"]
         g["net"] = int(np.bincount(nets[ys_, xs_]).argmax()) if len(xs_) else 0
 
-    # full-size arrays the clearances do not need (50 MP: about 1.4 GB)
-    del a, sm, dist, skel, pad_core, pad_mask, plab, near_mask, zone, excl, trace_fg
+    # full-size arrays the clearances do not need
+    del a, sm, excl, trace_fg
 
     # clearance between nets: the conductors' outlines at the threshold (marching squares, the
     # same edge as the widths), the closest points of every two neighbouring nets

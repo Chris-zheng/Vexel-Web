@@ -1,0 +1,50 @@
+{
+  "schema_version": "vexel-ui-visual-tokens/1",
+  "instance_palette": [
+    "#06B6D4",
+    "#F59E0B",
+    "#F43F5E",
+    "#10B981",
+    "#A855F7",
+    "#F97316",
+    "#3B82F6",
+    "#84CC16",
+    "#EC4899",
+    "#14B8A6",
+    "#EAB308",
+    "#6366F1"
+  ],
+  "defaults": {
+    "overlay_style": "pseudocolor",
+    "mask_fill_opacity": 0.6,
+    "mask_fill_opacity_min": 0.0,
+    "mask_fill_opacity_max": 0.95,
+    "overlay_opacity": 0.85
+  },
+  "outline": {
+    "halo_rgba": [2, 6, 23, 185],
+    "halo_width_px": 3.0,
+    "stroke_width_px": 1.9
+  },
+  "roi": {
+    "analysis_accent": "#22d3ee",
+    "analysis_corner": "#67e8f9",
+    "analysis_badge_text": "#ecfeff",
+    "train_accent": "#fde047",
+    "train_fill_rgba": [245, 158, 11, 28],
+    "analysis_fill_rgba": [34, 211, 238, 24],
+    "halo_rgba": [2, 6, 23, 240],
+    "scrim_rgba": [4, 7, 15, 130],
+    "halo_width_px": 5.6,
+    "stroke_width_px": 3.0
+  },
+  "shortcuts": {
+    "cancel_draw": "Escape",
+    "toggle_overlay": "H",
+    "cycle_style": "Shift+C",
+    "fit_window": "Ctrl+0",
+    "peek_original": "\\",
+    "open_preferences": "Ctrl+,",
+    "show_shortcuts": "F1"
+  }
+}

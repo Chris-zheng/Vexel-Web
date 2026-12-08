@@ -408,9 +408,10 @@ class SemWindow(QMainWindow):
         self._param_timer.setInterval(int(self._prefs.get("live_debounce_ms", 120)))
         self._param_timer.timeout.connect(self._apply_params)
 
+        from vexel.ui.sem_overlay_controls import apply_display_prefs
+
         self.view = ImageView()
-        self.view.set_overlay_opacity(float(self._prefs.get("overlay_opacity", 0.85)))
-        self.view.set_auto_style(str(self._prefs.get("overlay_style", "pseudocolor")))
+        apply_display_prefs(self.view, self._prefs)
         self.view.shape_done.connect(self._shape_done)
         self.view.point_moved.connect(self._point_moved)
         self.view.item_clicked.connect(self._select)
@@ -421,6 +422,7 @@ class SemWindow(QMainWindow):
         self.view.brush_paint.connect(self.brush_paint)
         self.view.threshold_wheel.connect(self.adjust_threshold_by_wheel)
         self.view.opacity_wheel.connect(self.adjust_overlay_opacity)
+        self.view.fill_opacity_changed.connect(self._on_fill_opacity_changed)
         self.view.escape_pressed.connect(self._on_canvas_escape)
         self.view.delete_pressed.connect(self._on_canvas_delete)
         self.view.split_moved.connect(self._on_split_moved)
@@ -6572,6 +6574,13 @@ class SemWindow(QMainWindow):
         self.view.hud.flash(tr(f"标注透明度：{int(round(new_alpha * 100))}%"))
         return new_alpha
 
+    def _on_fill_opacity_changed(self, opacity: float) -> None:
+        from vexel.ui.preferences import save_prefs
+
+        self._prefs["mask_fill_opacity"] = round(max(0.0, min(0.95, float(opacity))), 2)
+        save_prefs(self._prefs)
+        self.view.hud.flash(tr(f"掩膜填充透明度：{int(round(self._prefs['mask_fill_opacity'] * 100))}%"))
+
     _THRESHOLD_PARAM_ORDER: tuple[str, ...] = (
         "threshold",
         "sensitivity",
@@ -6730,13 +6739,13 @@ class SemWindow(QMainWindow):
 
     def _apply_preferences(self, prefs: dict[str, Any], *, save: bool = True) -> None:
         from vexel.ui.preferences import save_prefs
+        from vexel.ui.sem_overlay_controls import apply_display_prefs
 
         self._prefs = save_prefs(prefs) if save else dict(prefs)
         debounce = int(self._prefs.get("live_debounce_ms", 120))
         self._live_timer.setInterval(debounce)
         self._param_timer.setInterval(debounce)
-        self.view.set_overlay_opacity(float(self._prefs.get("overlay_opacity", 0.85)))
-        self.view.set_auto_style(str(self._prefs.get("overlay_style", "outline")))
+        apply_display_prefs(self.view, self._prefs)
         if self._prefs.get("live_preview_mode") == "manual":
             self._sync_live_toggle(False)
         keys = resolved_shortcuts(self._prefs)

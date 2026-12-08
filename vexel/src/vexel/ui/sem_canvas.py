@@ -87,17 +87,47 @@ TOOL_HINTS = {
 }
 
 
+from vexel.ui.visual_tokens import (
+    DEFAULT_FILL_ALPHA,
+    DEFAULT_MASK_FILL_OPACITY,
+    DEFAULT_OVERLAY_OPACITY,
+    DEFAULT_OVERLAY_STYLE,
+    INSTANCE_PALETTE_HEX,
+    fill_opacity_to_alpha,
+)
+
+
 def to_qimage(img: np.ndarray, stretch: bool = True) -> QImage:
     """Grey image to QImage: stretched 0.5-99.5 % to black-white, or (``stretch`` False,
-    uint8 already prepared for display) as it is."""
+    uint8 already prepared for display) as it is.
+
+    For large micrographs (e.g. 50 MP), estimates percentiles on a strided ~1 MP sample
+    and uses a 1-D LUT for uint8/uint16 (or in-place float32 for float images) to cut
+    open latency and peak RAM dramatically.
+    """
     if img.ndim == 3:  # RGB, prepared (a height map in colour)
         rgb = np.ascontiguousarray(img[..., :3].astype(np.uint8))
         return QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()
     if img.dtype == bool:
         img = img.astype(np.uint8) * 255
     if stretch or img.dtype != np.uint8:
-        lo, hi = float(np.percentile(img, 0.5)), float(np.percentile(img, 99.5))
-        gray = np.clip((img.astype(np.float64) - lo) / max(hi - lo, 1e-9) * 255, 0, 255).astype(np.uint8)
+        step = max(1, int(math.sqrt(img.size / 1_000_000))) if img.size > 1_000_000 else 1
+        sample = img[::step, ::step] if step > 1 else img
+        lo_v, hi_v = np.percentile(sample, (0.5, 99.5))
+        lo, hi = float(lo_v), float(hi_v)
+        span = max(hi - lo, 1e-9)
+        if img.dtype == np.uint8:
+            lut = np.clip((np.arange(256, dtype=np.float32) - lo) * (255.0 / span), 0, 255).astype(np.uint8)
+            gray = lut[img]
+        elif img.dtype == np.uint16:
+            lut = np.clip((np.arange(65536, dtype=np.float32) - lo) * (255.0 / span), 0, 255).astype(np.uint8)
+            gray = lut[img]
+        else:
+            buf = img.astype(np.float32, copy=True)
+            buf -= np.float32(lo)
+            buf *= np.float32(255.0 / span)
+            np.clip(buf, 0.0, 255.0, out=buf)
+            gray = buf.astype(np.uint8)
     else:
         gray = img
     gray = np.ascontiguousarray(gray)
@@ -177,6 +207,7 @@ class ImageView(QGraphicsView):
     object_clicked = Signal(float, float, bool)  # x, y, shift_multi (multi-select segmented objects)
     threshold_wheel = Signal(int, bool)  # wheel steps, fine (Alt+Wheel or wheel-threshold mode)
     opacity_wheel = Signal(int)  # Shift+Wheel: adjust overlay opacity
+    fill_opacity_changed = Signal(float)  # independent mask fill opacity (0.0..0.95)
     escape_pressed = Signal()
     delete_pressed = Signal()
     peek_original_changed = Signal(bool)
@@ -227,8 +258,9 @@ class ImageView(QGraphicsView):
         self._highlight_layer = "measure"
         self._hover_items: list[Any] = []  # lightweight contour preview under mouse
         self._spotlight_active = False
-        self.overlay_opacity = 0.85
-        self.auto_style = "pseudocolor"  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
+        self.overlay_opacity = DEFAULT_OVERLAY_OPACITY
+        self.mask_fill_opacity = DEFAULT_MASK_FILL_OPACITY
+        self.auto_style = DEFAULT_OVERLAY_STYLE  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
         self.wheel_threshold_mode = False
         self._peek_original = False
         self._saved_overlays_on: bool | None = None
@@ -247,6 +279,13 @@ class ImageView(QGraphicsView):
             act.setChecked(True)
             act.toggled.connect(lambda on, k=key: self.set_layer(k, on))
             self.layer_actions[key] = act
+        self.layer_menu.addSeparator()
+        from vexel.ui.sem_overlay_controls import build_fill_opacity_menu_action
+
+        fill_act, self._fill_opacity_slider, self._fill_opacity_label = build_fill_opacity_menu_action(
+            self.layer_menu, self.mask_fill_opacity, lambda val: self.set_fill_opacity(val, emit=True)
+        )
+        self.layer_menu.addAction(fill_act)
         self.layer_menu.addSeparator()
         self.layer_menu.addAction(tr("全部显示"), lambda: self.show_all_layers(True))
         self.layer_menu.addAction(tr("全部隐藏"), lambda: self.show_all_layers(False))
@@ -793,11 +832,25 @@ class ImageView(QGraphicsView):
             self._drawn[item_id] = drawn
         self._apply_overlays()
 
-    INSTANCE_PALETTE: tuple[str, ...] = (
-        "#06b6d4", "#f59e0b", "#f43f5e", "#10b981", "#a855f7", "#f97316",
-        "#3b82f6", "#84cc16", "#ec4899", "#14b8a6", "#eab308", "#6366f1",
-    )
-    DEFAULT_FILL_ALPHA: int = 153  # 60% opacity (0.60 * 255) for distinct semi-transparent particle masks
+    INSTANCE_PALETTE: tuple[str, ...] = INSTANCE_PALETTE_HEX
+    DEFAULT_FILL_ALPHA: int = DEFAULT_FILL_ALPHA  # 60% opacity (0.60 * 255) from shared visual_tokens.json
+
+    def set_fill_opacity(self, opacity: float, *, emit: bool = False) -> None:
+        """Set independent mask fill opacity (0.0..0.95, default 0.60) and refresh segmentation masks."""
+        clamped = round(max(0.0, min(0.95, float(opacity))), 2)
+        changed = abs(clamped - self.mask_fill_opacity) > 1e-6
+        self.mask_fill_opacity = clamped
+        pct = int(round(clamped * 100))
+        if hasattr(self, "_fill_opacity_slider") and self._fill_opacity_slider.value() != pct:
+            self._fill_opacity_slider.blockSignals(True)
+            self._fill_opacity_slider.setValue(pct)
+            self._fill_opacity_slider.blockSignals(False)
+        if hasattr(self, "_fill_opacity_label"):
+            self._fill_opacity_label.setText(f"{pct}%")
+        if changed and self._auto_shapes:
+            self.show_analysis(self._auto_shapes)
+        if emit and changed:
+            self.fill_opacity_changed.emit(clamped)
 
     @classmethod
     def _instance_color(cls, index: int) -> QColor:
@@ -875,17 +928,18 @@ class ImageView(QGraphicsView):
         neighbor_colors = self._assign_neighbor_colors(shapes) if self.auto_style in ("pseudocolor", "fill") else {}
         halo_pen = QPen(QColor(2, 6, 23, 185), 3.0)
         halo_pen.setCosmetic(True)
+        fill_alpha = fill_opacity_to_alpha(self.mask_fill_opacity)
         for idx, (kind, geom, colour, anchor, label) in enumerate(shapes):
             if self.auto_style == "pseudocolor" and kind == "polygon":
                 qcol = neighbor_colors.get(idx) or self._instance_color(idx)
                 pen = QPen(qcol, 1.9)
                 pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), self.DEFAULT_FILL_ALPHA))
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
             elif self.auto_style == "fill" and kind == "polygon":
                 qcol = neighbor_colors.get(idx) or QColor(colour)
                 pen = QPen(qcol, 1.8)
                 pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), self.DEFAULT_FILL_ALPHA))
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
             else:
                 qcol = QColor(colour)
                 pen = _pen(colour, 1.6)

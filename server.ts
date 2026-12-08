@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -1053,11 +1054,15 @@ Analyze the uploaded image honestly and return strict JSON:
     }
   });
 
-  // Declarative GPU Training Presets & Hardware Tiers (allowlist-only metadata)
+  // Declarative GPU Training Presets & Hardware Tiers (allowlist-only metadata, unified with vexel-train-job/1)
   app.get('/api/v1/train/presets', (_req, res) => {
-    const endpointConfigured = hasSecret(process.env.VEXEL_GPU_TRAIN_ENDPOINT);
+    const endpointConfigured =
+      hasSecret(process.env.VEXEL_TRAIN_WORKER_URL) ||
+      hasSecret(process.env.VEXEL_GPU_TRAIN_ENDPOINT);
     res.json({
       endpointConfigured,
+      jobContract: 'vexel-train-job/1',
+      canonicalDeployDir: 'vexel/deploy/train',
       presets: GPU_PROVIDER_PRESETS,
       allowlist: {
         backbones: Array.from(ALLOWED_BACKBONES),
@@ -1234,8 +1239,33 @@ Analyze the uploaded image honestly and return strict JSON:
           'Sanitized pure-pixel PNG dataset bundle (0 EXIF/metadata) + signed sandbox manifest ready.';
       }
 
-      // Optional dispatch to operator-configured server-side GPU worker endpoint
-      const gpuEndpoint = process.env.VEXEL_GPU_TRAIN_ENDPOINT?.trim();
+      // Canonical vexel-train-job/1 descriptor shared with Python vexel/train/worker.py & Modal
+      const vexelTrainJob = {
+        format: 'vexel-train-job/1',
+        id: baseJob.jobId,
+        task: 'sem_particles',
+        backend: baseJob.provider === 'local_cuda' ? 'local' : baseJob.provider,
+        model: { arch: 'unet_s', backbone: baseJob.backbone, lora_rank: baseJob.loraRank },
+        train: { epochs: baseJob.epochs, loss: baseJob.loss, precision: baseJob.precision },
+        limits: {
+          max_minutes: Math.max(1, Math.ceil(baseJob.maxWallClockSec / 60)),
+          max_cost_usd: Math.max(0.5, Number((estCostUsd * 2).toFixed(2))),
+        },
+        data: {
+          image_sha256: sanitizationReport?.imageSanitizedSha256 ?? baseJob.imageSha256,
+          dataset_bundle_sha256: sanitizationReport?.datasetBundleSha256 ?? null,
+        },
+      };
+
+      // Optional dispatch to operator-configured canonical GPU worker endpoint
+      const canonicalWorkerBase = process.env.VEXEL_TRAIN_WORKER_URL?.trim();
+      const legacyEndpoint = process.env.VEXEL_GPU_TRAIN_ENDPOINT?.trim();
+      const gpuEndpoint =
+        canonicalWorkerBase && hasSecret(canonicalWorkerBase)
+          ? `${canonicalWorkerBase.replace(/\/+$/, '')}/v1/jobs`
+          : legacyEndpoint;
+      const useCanonicalContract = Boolean(canonicalWorkerBase && hasSecret(canonicalWorkerBase));
+
       if (gpuEndpoint && hasSecret(gpuEndpoint)) {
         const isSafeHttps = /^https:\/\//i.test(gpuEndpoint);
         const isLocalCuda =
@@ -1246,26 +1276,32 @@ Analyze the uploaded image honestly and return strict JSON:
           const timer = setTimeout(() => controller.abort(), 8000);
           try {
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (hasSecret(process.env.VEXEL_GPU_TRAIN_TOKEN)) {
-              headers.Authorization = `Bearer ${process.env.VEXEL_GPU_TRAIN_TOKEN!.trim()}`;
+            const workerToken = process.env.VEXEL_TRAIN_WORKER_TOKEN || process.env.VEXEL_GPU_TRAIN_TOKEN;
+            if (hasSecret(workerToken)) {
+              headers.Authorization = `Bearer ${workerToken!.trim()}`;
             }
             const r = await fetch(gpuEndpoint, {
               method: 'POST',
               headers,
               signal: controller.signal,
-              body: JSON.stringify({
-                manifest: manifestPayload,
-                ...(sanitizedImageBuf
-                  ? { imagePngBase64: sanitizedImageBuf.toString('base64') }
-                  : {}),
-                ...(sanitizedMaskBuf
-                  ? { maskPngBase64: sanitizedMaskBuf.toString('base64') }
-                  : {}),
-              }),
+              body: JSON.stringify(
+                useCanonicalContract
+                  ? { job: vexelTrainJob, manifest: manifestPayload }
+                  : {
+                      job: vexelTrainJob,
+                      manifest: manifestPayload,
+                      ...(sanitizedImageBuf
+                        ? { imagePngBase64: sanitizedImageBuf.toString('base64') }
+                        : {}),
+                      ...(sanitizedMaskBuf
+                        ? { maskPngBase64: sanitizedMaskBuf.toString('base64') }
+                        : {}),
+                    }
+              ),
             });
             if (r.ok) {
               status = 'dispatched';
-              message = `Declarative LoRA job dispatched with pure-pixel sanitized payload to GPU worker (${baseJob.provider}).`;
+              message = `Job dispatched via unified vexel-train-job/1 contract to GPU worker (${baseJob.provider}).`;
             } else {
               message = `GPU worker returned HTTP ${r.status}; signed offline sandbox bundle generated as fallback.`;
             }
@@ -1307,6 +1343,7 @@ Analyze the uploaded image honestly and return strict JSON:
       return res.json({
         ok: true,
         job: record,
+        vexelTrainJob,
         manifest: manifestPayload,
         pythonScript,
         sanitization: sanitizationReport,
@@ -1315,6 +1352,18 @@ Analyze the uploaded image honestly and return strict JSON:
       });
     } finally {
       activeTrainByClient.delete(clientKey);
+    }
+  });
+
+  // Shared Web <-> Python UI visual tokens & recipes contract (read-only fixed workspace JSON)
+  app.get('/api/v1/contracts/ui', (_req, res) => {
+    try {
+      const contractRoot = path.resolve(process.cwd(), 'shared', 'ui_contract');
+      const visualTokens = JSON.parse(fs.readFileSync(path.join(contractRoot, 'visual_tokens.json'), 'utf8'));
+      const recipesSchema = JSON.parse(fs.readFileSync(path.join(contractRoot, 'recipes_schema.json'), 'utf8'));
+      res.json({ visual_tokens: visualTokens, recipes_schema: recipesSchema });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to load shared UI contracts.' });
     }
   });
 

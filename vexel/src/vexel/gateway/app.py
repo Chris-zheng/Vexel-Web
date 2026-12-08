@@ -77,11 +77,13 @@ def create_app(store: Any = None) -> Any:
         return request.client.host if request.client else "?"
 
     @app.get("/v1/health")
+    @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
         mock = os.environ.get("VEXEL_GATEWAY_MOCK", "").strip() in ("1", "true")
         return {"ok": True, "version": __version__, "providers": ["mock"] if mock else [p.name for p in (DeepSeek(), Gemini()) if p.available()]}
 
     @app.post("/v1/auth/redeem")
+    @app.post("/api/v1/auth/redeem")
     async def redeem(request: Request) -> Any:
         if not redeem_limit.allow(_client(request)):
             return JSONResponse({"error": "too many attempts, wait a minute"}, status_code=429)
@@ -96,11 +98,13 @@ def create_app(store: Any = None) -> Any:
         return {"token": token, "org": user.org.name if user else ""}
 
     @app.get("/v1/quota")
+    @app.get("/api/v1/quota")
     def quota(request: Request) -> Any:
         out = service.quota(store, _token(request))
         return JSONResponse(out.body, status_code=out.status)
 
     @app.post("/v1/plan")
+    @app.post("/api/v1/plan")
     async def plan(request: Request) -> Any:
         token = _token(request)
         if not plan_limit.allow(token or _client(request)):
@@ -117,6 +121,7 @@ def create_app(store: Any = None) -> Any:
         return JSONResponse(out.body, status_code=out.status)
 
     @app.post("/v1/train/jobs")
+    @app.post("/api/v1/train/jobs")
     async def train_submit(request: Request) -> Any:
         from vexel.gateway import training
 
@@ -133,6 +138,7 @@ def create_app(store: Any = None) -> Any:
         return JSONResponse(out.body, status_code=out.status)
 
     @app.get("/v1/train/jobs/{tid}")
+    @app.get("/api/v1/train/jobs/{tid}")
     def train_status(tid: str, request: Request) -> Any:
         from vexel.gateway import training
 

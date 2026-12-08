@@ -34,14 +34,20 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import _config_path, tr
+from vexel.ui.visual_tokens import (
+    DEFAULT_MASK_FILL_OPACITY,
+    DEFAULT_OVERLAY_OPACITY,
+    DEFAULT_OVERLAY_STYLE,
+)
 
 DEFAULT_PREFS: dict[str, Any] = {
     "wheel_mode": "zoom",  # "zoom" (Alt+Wheel = threshold) | "threshold" (Wheel = threshold on segment)
     "wheel_sensitivity": "medium",  # "coarse" | "medium" | "fine"
     "live_preview_mode": "realtime",  # "realtime" | "release" | "manual"
     "live_debounce_ms": 120,
-    "overlay_style": "pseudocolor",  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
-    "overlay_opacity": 0.85,
+    "overlay_style": DEFAULT_OVERLAY_STYLE,  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
+    "overlay_opacity": DEFAULT_OVERLAY_OPACITY,
+    "mask_fill_opacity": DEFAULT_MASK_FILL_OPACITY,  # independent mask fill opacity (0.0..0.95, default 0.60)
     "open_default_step": "preprocess",  # "preprocess" (标定 page) | "measure" | "segment"; an old "auto" reads as "preprocess"
     "shortcut_preset": "vexel",  # "vexel" | "imagej"
     "custom_shortcuts": {},
@@ -114,11 +120,12 @@ def load_prefs() -> dict[str, Any]:
             elif k in raw:
                 out[k] = raw[k]
     out["live_debounce_ms"] = max(40, min(1500, int(out.get("live_debounce_ms", 120))))
-    out["overlay_opacity"] = max(0.1, min(1.0, float(out.get("overlay_opacity", 0.85))))
+    out["overlay_opacity"] = max(0.1, min(1.0, float(out.get("overlay_opacity", DEFAULT_OVERLAY_OPACITY))))
+    out["mask_fill_opacity"] = max(0.0, min(0.95, float(out.get("mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY))))
     if out.get("wheel_sensitivity") not in SENSITIVITY_FACTOR:
         out["wheel_sensitivity"] = "medium"
     if out.get("overlay_style") not in ("outline", "fill", "pseudocolor"):
-        out["overlay_style"] = "outline"
+        out["overlay_style"] = DEFAULT_OVERLAY_STYLE
     return out
 
 
@@ -128,6 +135,7 @@ def save_prefs(prefs: dict[str, Any]) -> dict[str, Any]:
     clean.update(prefs)
     clean["live_debounce_ms"] = max(40, min(1500, int(clean["live_debounce_ms"])))
     clean["overlay_opacity"] = max(0.1, min(1.0, float(clean["overlay_opacity"])))
+    clean["mask_fill_opacity"] = max(0.0, min(0.95, float(clean.get("mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY))))
     clean["custom_shortcuts"] = dict(clean.get("custom_shortcuts") or {})
     cfg = _read_config()
     cfg["sem_prefs"] = clean
@@ -209,12 +217,17 @@ class PreferencesDialog(QDialog):
         self.overlay_opacity.setRange(0.1, 1.0)
         self.overlay_opacity.setSingleStep(0.05)
         self.overlay_opacity.setDecimals(2)
+        self.mask_fill_opacity = QDoubleSpinBox()
+        self.mask_fill_opacity.setRange(0.0, 0.95)
+        self.mask_fill_opacity.setSingleStep(0.05)
+        self.mask_fill_opacity.setDecimals(2)
         self.open_step = QComboBox()
         self.open_step.addItem(tr("② 预处理 · 标定（默认）"), "preprocess")
         self.open_step.addItem(tr("跳过预处理，直接进入 ③ 测量"), "measure")
         self.open_step.addItem(tr("跳过预处理与测量，直接进入 ④ 分割"), "segment")
         f2.addRow(tr("默认分割显示样式"), self.overlay_style)
-        f2.addRow(tr("标注与掩膜透明度"), self.overlay_opacity)
+        f2.addRow(tr("标注与轮廓透明度"), self.overlay_opacity)
+        f2.addRow(tr("掩膜填充透明度（默认 0.60）"), self.mask_fill_opacity)
         f2.addRow(tr("导入图片后默认步骤"), self.open_step)
         tabs.addTab(t_disp, tr("显示与工作流"))
 
@@ -275,8 +288,9 @@ class PreferencesDialog(QDialog):
         self.wheel_sens.setCurrentIndex(max(0, self.wheel_sens.findData(prefs.get("wheel_sensitivity", "medium"))))
         self.live_mode.setCurrentIndex(max(0, self.live_mode.findData(prefs.get("live_preview_mode", "realtime"))))
         self.debounce.setValue(int(prefs.get("live_debounce_ms", 120)))
-        self.overlay_style.setCurrentIndex(max(0, self.overlay_style.findData(prefs.get("overlay_style", "outline"))))
-        self.overlay_opacity.setValue(float(prefs.get("overlay_opacity", 0.85)))
+        self.overlay_style.setCurrentIndex(max(0, self.overlay_style.findData(prefs.get("overlay_style", DEFAULT_OVERLAY_STYLE))))
+        self.overlay_opacity.setValue(float(prefs.get("overlay_opacity", DEFAULT_OVERLAY_OPACITY)))
+        self.mask_fill_opacity.setValue(float(prefs.get("mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)))
         self.open_step.setCurrentIndex(max(0, self.open_step.findData(prefs.get("open_default_step", "preprocess"))))
         self.preset_box.blockSignals(True)
         self.preset_box.setCurrentIndex(max(0, self.preset_box.findData(prefs.get("shortcut_preset", "vexel"))))
@@ -334,6 +348,7 @@ class PreferencesDialog(QDialog):
             "live_debounce_ms": int(self.debounce.value()),
             "overlay_style": self.overlay_style.currentData(),
             "overlay_opacity": float(self.overlay_opacity.value()),
+            "mask_fill_opacity": float(self.mask_fill_opacity.value()),
             "open_default_step": self.open_step.currentData(),
             "shortcut_preset": preset,
             "custom_shortcuts": custom,

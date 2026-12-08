@@ -69,7 +69,17 @@ def _small(a: np.ndarray) -> tuple[np.ndarray, float]:
     f = max(a.shape) / MAX_SIDE
     if f <= 1:
         return a.astype(np.float32), 1.0
-    return ndi.zoom(ndi.gaussian_filter(a.astype(np.float32), 0.5 * f), 1 / f, order=1), f
+    # Pre-decimate large images (e.g. 50 MP) via zero-copy strided slice before float32 cast & smoothing
+    k = max(1, int(f // 2))
+    sub = a[::k, ::k] if k > 1 else a
+    if sub.ndim == 3:
+        sub = sub[..., :3].astype(np.float32).mean(axis=2)
+    else:
+        sub = sub.astype(np.float32)
+    rem = f / k
+    if rem <= 1.05:
+        return sub, float(k)
+    return ndi.zoom(ndi.gaussian_filter(sub, 0.5 * rem), 1.0 / rem, order=1), f
 
 
 def _noise(a: np.ndarray) -> float:
@@ -219,10 +229,8 @@ def appearance(image: np.ndarray, *, mask: np.ndarray | None = None, min_diamete
     ``mask``: pixels to leave out (True = ignore). ``min_diameter`` in pixels of ``image``."""
     from scipy import ndimage as ndi
 
-    a0 = np.asarray(image, np.float32)
-    if a0.ndim == 3:
-        a0 = a0.mean(axis=2)
-    a, f = _small(a0)
+    raw_shape = image.shape[:2]
+    a, f = _small(image)
     lo, hi = np.percentile(a, (1, 99))
     a = (a - lo) / max(hi - lo, 1e-12)
     noise = _noise(a)
@@ -230,9 +238,12 @@ def appearance(image: np.ndarray, *, mask: np.ndarray | None = None, min_diamete
     noise_sm = max(noise / 3.0, 1e-4)  # a 1.5-px Gaussian divides white noise by about 3 (per pixel)
     if mask is not None:
         m = np.asarray(mask, bool)
-        if m.shape != a0.shape:
+        if m.shape != raw_shape:
             return Appearance("unclear", 0.0, {}, "dispersed", None, 0, 0.0, ["掩膜大小与图像不符"])
-        m = ndi.zoom(m.astype(np.float32), [a.shape[0] / m.shape[0], a.shape[1] / m.shape[1]], order=0) > 0.5 if f > 1 else m
+        if f > 1:
+            ys = np.linspace(0, m.shape[0] - 1, a.shape[0]).round().astype(int)
+            xs = np.linspace(0, m.shape[1] - 1, a.shape[1]).round().astype(int)
+            m = m[np.ix_(ys, xs)]
     cands = _candidates(sm, max(min_diameter / f, 4.0))
     if mask is not None:
         cands = [c for c in cands if not m[min(int(c[0]), m.shape[0] - 1), min(int(c[1]), m.shape[1] - 1)]]

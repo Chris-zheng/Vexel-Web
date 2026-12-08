@@ -84,10 +84,37 @@ def create_app() -> Any:
             "engine": "vexel-python",
             "version": __version__,
             "auth_required": bool(api_token),
-            "capabilities": ["sem", "dl_roi_train", "dl_onnx_infer", "dl_sam_prompt"],
+            "capabilities": [
+                "sem",
+                "sem_calibrate",
+                "sem_encapsulin",
+                "fluo",
+                "dl_roi_train",
+                "dl_sse",
+                "dl_onnx_infer",
+                "dl_sam_prompt",
+            ],
             "readers": list_readers(),
             "modules": [{"id": m.id, "name": m.name, "name_en": m.name_en, "status": m.status} for m in list_modules()],
         }
+
+    @app.get("/api/v1/contracts/ui")
+    def ui_contracts() -> dict[str, Any]:
+        import json
+
+        from vexel.ui.visual_tokens import TOKENS
+
+        recipes_contract: dict[str, Any] = {}
+        here = Path(__file__).resolve()
+        for parent in here.parents:
+            cand = parent / "shared" / "ui_contract" / "recipes_schema.json"
+            if cand.is_file():
+                try:
+                    recipes_contract = json.loads(cand.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+                break
+        return {"visual_tokens": TOKENS, "recipes_schema": recipes_contract}
 
     @app.get("/api/v1/operators")
     def operators() -> dict[str, Any]:
@@ -134,10 +161,12 @@ def create_app() -> Any:
             raise HTTPException(status_code=400, detail=f"{type(e).__name__}: {e}") from e
 
     from vexel.server.dl_api import register as register_dl
+    from vexel.server.fluo_api import register as register_fluo
     from vexel.server.sem_api import register as register_sem
 
     register_sem(app)
     register_dl(app)
+    register_fluo(app)
 
     # P1 Dual-End Sync: serve the unified React/Vite build (../dist) directly on the local Python server
     ui_dist = _resolve_ui_dist()

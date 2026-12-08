@@ -26,7 +26,7 @@ from qtpy.QtCore import QObject, Qt, QThread, Signal
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                             QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-                            QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+                            QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
                             QWidget)  # fmt: skip
 
 from vexel.i18n import tr
@@ -37,11 +37,12 @@ from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.task_bar import TaskBar
+from vexel.ui.visual_tokens import DEFAULT_MASK_FILL_OPACITY
 from vexel.ui.widgets import heading, muted
 
 ROLES = [("nuclear", "细胞核"), ("cytoplasm", "胞质或膜"), ("marker", "标记"), ("none", "不使用")]
-METHODS = [("auto", "自动（CellSAM，否则 StarDist / InstanSeg，否则经典方法）"), ("classical", "经典方法（阈值与分水岭）"),
-           ("cellsam", "CellSAM"), ("stardist", "StarDist"), ("instanseg", "InstanSeg")]  # fmt: skip
+METHODS = [("auto", "自动（InstanSeg / StarDist 可商用优先，否则 CellSAM / 经典方法）"), ("classical", "经典方法（阈值与分水岭）"),
+           ("instanseg", "InstanSeg"), ("stardist", "StarDist"), ("cellsam", "CellSAM")]  # fmt: skip
 MAX_TABLE_ROWS = 2000
 
 
@@ -206,6 +207,28 @@ class FluoWindow(QMainWindow):
         self.image_label = muted("")
         self.image_label.setWordWrap(True)
         pl.addWidget(self.image_label)
+
+        # Mask fill opacity control (matches Web 0-95%, default 60%)
+        op_row = QHBoxLayout()
+        op_row.setContentsMargins(0, 0, 0, 0)
+        op_row.addWidget(muted(tr("掩膜填充透明度")))
+        self.fill_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.fill_opacity_slider.setRange(0, 95)
+        init_pct = int(round(float(_config().get("fluo_mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)) * 100))
+        self.fill_opacity_slider.setValue(max(0, min(95, init_pct)))
+        self.fill_opacity_value = QLabel(f"{self.fill_opacity_slider.value()}%")
+        self.fill_opacity_value.setMinimumWidth(36)
+        self.view.set_fill_opacity(self.fill_opacity_slider.value() / 100.0)
+
+        def _on_fill_opacity(val: int) -> None:
+            self.fill_opacity_value.setText(f"{val}%")
+            self.view.set_fill_opacity(val / 100.0)
+            _set_config("fluo_mask_fill_opacity", round(val / 100.0, 2))
+
+        self.fill_opacity_slider.valueChanged.connect(_on_fill_opacity)
+        op_row.addWidget(self.fill_opacity_slider, 1)
+        op_row.addWidget(self.fill_opacity_value)
+        pl.addLayout(op_row)
 
         # workflows
         pl.addWidget(heading(tr("工作流程")))

@@ -598,8 +598,11 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
 
     a = np.asarray(a, IMAGE_DTYPE)
     rows, cols = a.shape
-    d = np.diff(a, axis=1)
+    noise_step = max(1, int(math.ceil(a.size / 4_000_000)))
+    a_noise = a[::noise_step] if noise_step > 1 and rows > 3 * noise_step else a
+    d = np.diff(a_noise, axis=1)
     noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2)
+    del d, a_noise
     sm = ndi.gaussian_filter(a, smooth) if smooth else a
     min_area = math.pi * (min_diameter / 2) ** 2
     warnings: list[str] = []
@@ -612,6 +615,7 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
         from skimage.filters import apply_hysteresis_threshold
 
         lines = apply_hysteresis_threshold(line, lo_l + 0.5 * (t - lo_l), t)
+        del line
         ll, nl = ndi.label(lines, structure=np.ones((3, 3)))
         if nl:
             ext = np.zeros(nl + 1)
@@ -621,7 +625,9 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
             short = ext < min_diameter / 2
             short[0] = False
             lines &= ~short[ll]
+        del ll
         lab, n = ndi.label(~lines)
+        del lines
         sizes = np.bincount(lab.ravel(), minlength=n + 1)
         small = sizes < min_area / 4
         small[0] = True
@@ -643,6 +649,7 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
         ridge += hrr
         del hcc, hrc, hrr
         lab = watershed(ridge, lab)
+        del ridge
     elif parent in ("bright", "dark"):
         t, lo, hi = _mid_threshold(sm if mask is None else sm[~mask])
         fg = sm > t if parent == "bright" else sm < t

@@ -1,31 +1,19 @@
 import type { DetectionObject, Lang, OverlayShape } from '../types/vexel';
+import visualTokens from '../../shared/ui_contract/visual_tokens.json';
 
 /**
  * 12 perceptually distinct, vivid qualitative colors curated for microscopy
  * instance segmentation overlays over both dark (SEM/fluorescence) and bright
- * (brightfield/optical) backgrounds.
+ * (brightfield/optical) backgrounds — sourced from shared/ui_contract/visual_tokens.json.
  */
-export const INSTANCE_PALETTE: readonly string[] = [
-  '#06B6D4', // Cyan
-  '#F59E0B', // Amber
-  '#F43F5E', // Rose
-  '#10B981', // Emerald
-  '#A855F7', // Purple
-  '#F97316', // Orange
-  '#3B82F6', // Blue
-  '#84CC16', // Lime
-  '#EC4899', // Pink
-  '#14B8A6', // Teal
-  '#EAB308', // Yellow
-  '#6366F1', // Indigo
-] as const;
+export const INSTANCE_PALETTE: readonly string[] = visualTokens.instance_palette;
 
 /**
  * Default alpha for semi-transparent segmentation mask fill (60% opacity).
  * High enough to make adjacent particles unmistakably distinct in dense fields
  * while still allowing underlying micrograph texture to show through cleanly.
  */
-export const MASK_FILL_ALPHA = 0.6;
+export const MASK_FILL_ALPHA: number = visualTokens.defaults.mask_fill_opacity;
 
 /**
  * Convert a CSS hex / rgb / hsl color into an RGBA/HSLA string with explicit alpha.

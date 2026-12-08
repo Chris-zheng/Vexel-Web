@@ -1,0 +1,139 @@
+{
+  "schema_version": "vexel-recipes-contract/1",
+  "recipes": [
+    {
+      "id": "encapsulin_nanocages",
+      "category": "particles",
+      "label_zh": "负染球形颗粒 / 封装蛋白（Encapsulin）",
+      "label_en": "Negative-Stain Protein Cages (Encapsulin)",
+      "python_recipe": "particles",
+      "python_preset": "particles_spheres",
+      "python_endpoint": "/api/v1/sem/encapsulin",
+      "web_op": "sem.encapsulin",
+      "default_params": {
+        "separation": "spheres",
+        "sphere_diameter": 0.0,
+        "sphere_sensitivity": 0.5,
+        "min_diameter": 20.0,
+        "detect_cargo": true
+      }
+    },
+    {
+      "id": "sem_particles",
+      "category": "particles",
+      "label_zh": "颗粒粒度与形态分析",
+      "label_en": "Particle Size & Morphology",
+      "python_recipe": "particles",
+      "python_preset": "particles",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.particles",
+      "default_params": {
+        "separation": "threshold",
+        "min_diameter": 4.0,
+        "smooth": 0.5
+      }
+    },
+    {
+      "id": "sem_particles_edge",
+      "category": "particles",
+      "label_zh": "叠压晶体（亮边）",
+      "label_en": "Stacked Crystals (Bright Rim)",
+      "python_recipe": "particles",
+      "python_preset": "particles_edge",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.particles",
+      "default_params": {
+        "separation": "edge",
+        "min_diameter": 16.0
+      }
+    },
+    {
+      "id": "sem_particles_rim",
+      "category": "particles",
+      "label_zh": "环形颗粒（空心球 / 囊泡）",
+      "label_en": "Hollow Rim Particles / Vesicles",
+      "python_recipe": "particles",
+      "python_preset": "particles_rim",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.particles",
+      "default_params": {
+        "separation": "rim",
+        "min_diameter": 12.0
+      }
+    },
+    {
+      "id": "sem_nested_cell",
+      "category": "cells",
+      "label_zh": "细胞 → 细胞核（核质比）",
+      "label_en": "Cell & Nucleus Hierarchy (N/C Ratio)",
+      "python_recipe": "nested",
+      "python_preset": "nested_cell",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "region.parent_boundary",
+      "default_params": {
+        "parent": "ring",
+        "child_method": "robust",
+        "min_diameter": 40.0,
+        "child_max": 0.65
+      }
+    },
+    {
+      "id": "sem_pores",
+      "category": "materials",
+      "label_zh": "孔隙率与孔径分布",
+      "label_en": "Porosity & Pore Size Distribution",
+      "python_recipe": "pores",
+      "python_preset": "pores",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.particles",
+      "default_params": {
+        "feature": "dark",
+        "min_diameter": 3.0
+      }
+    },
+    {
+      "id": "sem_fibres",
+      "category": "materials",
+      "label_zh": "纳米纤维直径与取向",
+      "label_en": "Nanofiber Diameter & Orientation",
+      "python_recipe": "fibres",
+      "python_preset": "fibres",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.fibres",
+      "default_params": {
+        "feature": "bright",
+        "method": "gradient",
+        "min_diameter": 2.0
+      }
+    },
+    {
+      "id": "sem_traces",
+      "category": "semiconductor",
+      "label_zh": "导线与焊盘（PCB / 芯片）",
+      "label_en": "Conductor Traces & Pads",
+      "python_recipe": "traces",
+      "python_preset": "traces",
+      "python_endpoint": "/api/v1/sem/measure",
+      "web_op": "sem.traces",
+      "default_params": {
+        "feature": "bright",
+        "min_width": 3.0,
+        "pad_factor": 1.5
+      }
+    },
+    {
+      "id": "fluo_cells",
+      "category": "fluorescence",
+      "label_zh": "多通道荧光细胞分割与定量",
+      "label_en": "Multichannel Fluorescence Cell Analysis",
+      "python_recipe": "fluo.cells",
+      "python_preset": "cells",
+      "python_endpoint": "/api/v1/fluo/segment",
+      "web_op": "fluo.cells",
+      "default_params": {
+        "method": "auto",
+        "auto_order": ["instanseg", "stardist", "cellsam"]
+      }
+    }
+  ]
+}

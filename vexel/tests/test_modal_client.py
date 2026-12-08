@@ -382,3 +382,39 @@ def test_droplet_online_training_sends_the_droplet_task(tmp_path, monkeypatch):
     assert done and done[0]["ref"].startswith("vexel-droplet-cells@") and done[0]["cost_usd"] == 0.02
     j = sent["job"]
     assert j.task == "droplet_cells" and j.bundles and "se_fraction" not in j.synthetic and j.id.startswith("droplet-cells-ui-")
+
+
+def test_modal_app_requests_cpu_ram_and_price_includes_them(monkeypatch):
+    """N1 + N6: modal_app declares explicit CPU/RAM and backends.price('modal') includes GPU+CPU+RAM."""
+    from vexel.train import backends
+
+    monkeypatch.delenv("VEXEL_GPU_PRICE_MODAL", raising=False)
+    monkeypatch.delenv("VEXEL_MODAL_CPU", raising=False)
+    monkeypatch.delenv("VEXEL_MODAL_MEMORY_MB", raising=False)
+
+    captured: dict = {}
+    fake = _fake_modal({})
+    orig_app = fake.App
+
+    class CapturingApp(orig_app):
+        def function(self, **kw):
+            captured.update(kw)
+            return lambda f: f
+
+    fake.App = CapturingApp
+    monkeypatch.setitem(sys.modules, "modal", fake)
+    spec = importlib.util.spec_from_file_location("modal_app_resources_test", ROOT / "deploy" / "train" / "modal_app.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert captured.get("cpu", 0) >= 8
+    assert captured.get("memory", 0) >= 16384
+
+    bd = backends.modal_hourly_breakdown()
+    assert bd["cpu_usd_h"] > 0 and bd["memory_usd_h"] > 0
+    assert backends.price("modal") == pytest.approx(bd["total_usd_h"])
+    assert backends.price("modal") > backends.GPUS["modal"]["usd_per_hour"]
+
+    monkeypatch.setenv("VEXEL_GPU_PRICE_MODAL", "2.5")
+    assert backends.price("modal") == pytest.approx(2.5)
+

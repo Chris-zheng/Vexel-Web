@@ -871,3 +871,163 @@ export async function runPythonInstanceInference(
   }
   return (await res.json()) as PythonInstanceInferResult;
 }
+
+/**
+ * Subscribe to real-time SSE training telemetry (`GET /api/v1/dl/train/jobs/{jobId}/events`),
+ * gracefully falling back to polling if the server does not expose SSE.
+ */
+export async function streamPythonRoiTrainJob(
+  baseUrl: string,
+  jobId: string,
+  onUpdate: (job: PythonRoiTrainJob) => void,
+  options: { apiToken?: string; signal?: AbortSignal } = {}
+): Promise<PythonRoiTrainJob> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const url = `${clean}/api/v1/dl/train/jobs/${encodeURIComponent(jobId)}/events`;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { ...buildDlHeaders(options.apiToken, false), Accept: 'text/event-stream' },
+      signal: options.signal,
+    });
+    if (res.ok && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let lastJob: PythonRoiTrainJob | null = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split('\n\n');
+        buf = frames.pop() ?? '';
+        for (const frame of frames) {
+          const dataLine = frame
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trim())
+            .join('\n');
+          if (!dataLine) continue;
+          const parsed = JSON.parse(dataLine) as PythonRoiTrainJob;
+          lastJob = parsed;
+          onUpdate(parsed);
+          if (parsed.status === 'completed' || parsed.status === 'failed' || parsed.status === 'cancelled') {
+            return parsed;
+          }
+        }
+      }
+      if (lastJob) return lastJob;
+    }
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+  }
+  // Fallback to single status poll if SSE unavailable
+  const fallback = await getPythonRoiTrainJob(clean, jobId, options.apiToken);
+  onUpdate(fallback);
+  return fallback;
+}
+
+export interface PythonCalibrateResult {
+  engine: 'vexel-python';
+  version: string;
+  ok: boolean;
+  confirmed: boolean;
+  source: string;
+  pixel_size_m: number | null;
+  pixel_size: number | null;
+  unit: string;
+  crop_rows: number | null;
+  label: string | null;
+  text: string;
+  warnings: string[];
+}
+
+/** Run Zeiss/FEI/TESCAN metadata & databar OCR calibration on the Python engine (`POST /api/v1/sem/calibrate`). */
+export async function calibratePythonSem(
+  baseUrl: string,
+  fileBase64: string,
+  filename: string,
+  options: { useOcr?: boolean; useMetadata?: boolean; lang?: 'zh' | 'en'; apiToken?: string } = {}
+): Promise<PythonCalibrateResult> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${clean}/api/v1/sem/calibrate`, {
+    method: 'POST',
+    headers: buildDlHeaders(options.apiToken, true),
+    body: JSON.stringify({
+      file: fileBase64,
+      filename,
+      use_ocr: options.useOcr ?? true,
+      use_metadata: options.useMetadata ?? true,
+      lang: options.lang ?? 'zh',
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python calibrate HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as PythonCalibrateResult;
+}
+
+/** Run Python concentric-ring encapsulin segmentation + cargo loading analysis (`POST /api/v1/sem/encapsulin`). */
+export async function runPythonEncapsulin(
+  baseUrl: string,
+  specimen: Specimen,
+  options: {
+    workingGray?: Float32Array;
+    sphereDiameter?: number;
+    sphereSensitivity?: number;
+    minDiameter?: number;
+    detectCargo?: boolean;
+    lang?: 'zh' | 'en';
+    apiToken?: string;
+  } = {}
+): Promise<Record<string, unknown>> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const pixels = options.workingGray ?? specimen.gray;
+  const res = await fetch(`${clean}/api/v1/sem/encapsulin`, {
+    method: 'POST',
+    headers: buildDlHeaders(options.apiToken, true),
+    body: JSON.stringify({
+      pixels: float32ToBase64(pixels),
+      width: specimen.width,
+      height: specimen.height,
+      crop_rows: specimen.calibration.cropRows ?? null,
+      pixel_size: specimen.calibration.confirmed ? specimen.calibration.pixelSize : null,
+      unit: specimen.calibration.spaceUnit,
+      sphere_diameter: options.sphereDiameter ?? 0,
+      sphere_sensitivity: options.sphereSensitivity ?? 0.5,
+      min_diameter: options.minDiameter ?? 20,
+      detect_cargo: options.detectCargo ?? true,
+      lang: options.lang ?? 'zh',
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python encapsulin HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as Record<string, unknown>;
+}
+
+/** Query available Python fluorescence models & commercial-safe priority (`GET /api/v1/fluo/models`). */
+export async function getPythonFluoModels(
+  baseUrl: string,
+  apiToken?: string
+): Promise<{
+  auto_priority: string[];
+  models: Array<{ id: string; name: string; available: boolean; reason: string; commercial_safe: boolean }>;
+}> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${clean}/api/v1/fluo/models`, {
+    method: 'GET',
+    headers: buildDlHeaders(apiToken, false),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Python fluo models HTTP ${res.status}: ${txt.slice(0, 200)}`);
+  }
+  return (await res.json()) as {
+    auto_priority: string[];
+    models: Array<{ id: string; name: string; available: boolean; reason: string; commercial_safe: boolean }>;
+  };
+}
+

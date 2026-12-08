@@ -160,7 +160,14 @@ def load_image(path: str | Path) -> np.ndarray:
     while img.ndim > (3 if colour else 2):  # frames, pages or slices first: the first one
         img = img[0]
     if colour:
-        img = img[..., 0] if img.shape[-1] == 2 else img[..., :3].astype(np.float32).mean(-1)
+        if img.shape[-1] == 2:
+            img = img[..., 0]
+        else:
+            acc = img[..., 0].astype(np.float32, copy=True)
+            acc += img[..., 1]
+            acc += img[..., 2]
+            acc *= np.float32(1.0 / 3.0)
+            img = acc
     if img.dtype == bool:  # a mask saved as an image: black and white
         img = img.astype(np.uint8) * 255
     if img.ndim != 2 or min(img.shape) < MIN_SIDE:

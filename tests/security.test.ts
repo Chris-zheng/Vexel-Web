@@ -404,12 +404,12 @@ describe('G-10 & G-11 Security: Signed GPU Callback HMAC, Deploy Pack, Private-I
     expect(updated?.estCostUsd).toBeCloseTo(0.0094, 4);
     store.close();
 
-    // Confirm production GPU worker deployment pack exists on disk
+    // Confirm canonical unified GPU worker deployment pack exists on disk (vexel/deploy/train/)
     for (const rel of [
-      'deploy/gpu-worker/Dockerfile',
-      'deploy/gpu-worker/train_worker.py',
-      'deploy/gpu-worker/modal_app.py',
-      'deploy/gpu-worker/runpod_handler.py',
+      'vexel/deploy/train/Dockerfile',
+      'vexel/deploy/train/modal_app.py',
+      'vexel/src/vexel/train/worker.py',
+      'vexel/src/vexel/train/modal_client.py',
     ]) {
       expect(fs.existsSync(path.resolve(process.cwd(), rel))).toBe(true);
     }

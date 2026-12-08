@@ -9,6 +9,9 @@ from the repository folder ``vexel/``::
 Optional, read at deploy time:
 
 - ``VEXEL_MODAL_GPU``: the GPU type (default ``L4``; e.g. ``A10G``, ``L40S``, ``A100``);
+- ``VEXEL_MODAL_CPU``: physical/vCPU cores (default ``8``) so multiprocessing synthetic generation
+  and data augmentation do not starve the GPU;
+- ``VEXEL_MODAL_MEMORY_MB``: container RAM in MiB (default ``16384``, i.e. 16 GiB);
 - ``VEXEL_MODAL_REGION``: where the GPU runs, e.g. ``eu`` or ``us`` (Modal charges 1.15x for a broad
   region, 1.75x for a narrow one such as ``eu-west``; unset: anywhere, no surcharge).
 
@@ -35,6 +38,8 @@ import modal
 # (in the container this file is /root/modal_app.py and the image is already built: ROOT is unused)
 ROOT = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/app")
 GPU = os.environ.get("VEXEL_MODAL_GPU", "L4")
+CPU = float(os.environ.get("VEXEL_MODAL_CPU", "8"))
+MEMORY_MB = int(os.environ.get("VEXEL_MODAL_MEMORY_MB", "16384"))
 REGION = os.environ.get("VEXEL_MODAL_REGION") or None
 HARD_STOP_S = 4 * 3600
 
@@ -61,7 +66,7 @@ image = (
 app = modal.App("vexel-train")
 
 
-@app.function(image=image, gpu=GPU, region=REGION, timeout=HARD_STOP_S)
+@app.function(image=image, gpu=GPU, cpu=CPU, memory=MEMORY_MB, region=REGION, timeout=HARD_STOP_S)
 def train(job_json: str, files: dict[str, bytes] | None = None, progress: modal.Queue | None = None) -> bytes:
     """Run one training job; return the output folder (model.onnx, card.json, metrics.json, best.pt,
     log.txt) as tar.gz bytes. ``files``: the job's bundles and starting weights by SHA-256 (sent by the

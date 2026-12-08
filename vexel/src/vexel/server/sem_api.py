@@ -64,6 +64,32 @@ class ProcessRequest(BaseModel):
     lang: str = "zh"
 
 
+class CalibrateRequest(BaseModel):
+    file: str
+    filename: str = "image.tif"
+    use_ocr: bool = True
+    use_metadata: bool = True
+    lang: str = "zh"
+
+
+class EncapsulinRequest(BaseModel):
+    pixels: str | None = None
+    width: int | None = None
+    height: int | None = None
+    file: str | None = None
+    filename: str = "encapsulin.png"
+    region: list[float] | None = None
+    pixel_size: float | None = None
+    unit: str = "nm"
+    crop_rows: int | None = None
+    sphere_diameter: float = 0.0
+    sphere_sensitivity: float = 0.5
+    min_diameter: float = 20.0
+    detect_cargo: bool = True
+    cargo_z_threshold: float = 1.2
+    lang: str = "zh"
+
+
 def _decode(text: str) -> bytes:
     try:
         raw = base64.b64decode(text, validate=True)
@@ -284,6 +310,131 @@ def measure(req: MeasureRequest) -> dict[str, Any]:
             "settings": RECIPES[req.recipe].resolve(dict(req.params))}  # fmt: skip
 
 
+def calibrate_image(req: CalibrateRequest) -> dict[str, Any]:
+    """Run Zeiss/FEI/TESCAN metadata & databar OCR calibration on an uploaded SEM file."""
+    from vexel.i18n import tr_in
+    from vexel.packs.sem import calibrate as semcal
+
+    lang = "en" if req.lang == "en" else "zh"
+    raw = _decode(req.file)
+    suffix = Path(req.filename).suffix.lower() if Path(req.filename).suffix else ".tif"
+    if suffix not in (".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp", ".dm3", ".dm4"):
+        suffix = ".tif"
+    with tempfile.TemporaryDirectory(prefix="vexel-sem-cal-") as d:
+        path = Path(d) / f"image{suffix}"
+        path.write_bytes(raw)
+        cal = semcal.calibrate(path, use_ocr=req.use_ocr, use_metadata=req.use_metadata)
+    unit, factor = _unit_for(cal.pixel_size, cal.image_shape[1] if cal.image_shape else 1024)
+    return {
+        "engine": "vexel-python",
+        "version": __version__,
+        "ok": bool(cal.ok),
+        "confirmed": bool(cal.confirmed),
+        "source": cal.source,
+        "pixel_size_m": cal.pixel_size,
+        "pixel_size": round(cal.pixel_size / factor, 6) if cal.pixel_size else None,
+        "unit": unit if cal.pixel_size else "px",
+        "crop_rows": cal.crop_rows,
+        "crop_source": cal.crop_source,
+        "label": cal.label,
+        "scale_bar": cal.scale_bar,
+        "image_shape": list(cal.image_shape) if cal.image_shape else None,
+        "text": tr_in(cal.describe(), lang),
+        "warnings": [tr_in(w, lang) for w in cal.warnings],
+    }
+
+
+def encapsulin_measure(req: EncapsulinRequest) -> dict[str, Any]:
+    """Concentric-ring protein cage (encapsulin) segmentation + optional inner dark-cargo quantification."""
+    mreq = MeasureRequest(
+        recipe="particles",
+        params={
+            "separation": "spheres",
+            "sphere_diameter": float(req.sphere_diameter),
+            "sphere_sensitivity": float(req.sphere_sensitivity),
+            "min_diameter": float(req.min_diameter),
+            "smooth": 0.0,
+        },
+        region=req.region,
+        pixels=req.pixels,
+        width=req.width,
+        height=req.height,
+        file=req.file,
+        filename=req.filename,
+        pixel_size=req.pixel_size,
+        unit=req.unit,
+        crop_rows=req.crop_rows,
+        lang=req.lang,
+    )
+    out = measure(mreq)
+    out["recipe"] = "encapsulin"
+
+    if req.detect_cargo and out.get("objects") and out.get("shapes"):
+        image, _ = _load_request_image(
+            file_b64=req.file,
+            filename=req.filename,
+            pixels_b64=req.pixels,
+            width=req.width,
+            height=req.height,
+            want_calibration=False,
+        )
+        work = image[: req.crop_rows] if req.crop_rows else image
+        h, w = work.shape[:2]
+        g = np.asarray(work, dtype=np.float32)
+        loaded_count = 0
+        for obj, shp in zip(out["objects"], out["shapes"]):
+            pts = shp.get("points") if isinstance(shp, dict) else None
+            if not pts or len(pts) < 3:
+                continue
+            arr = np.asarray(pts, dtype=np.float32)
+            cx, cy = float(arr[:, 0].mean()), float(arr[:, 1].mean())
+            rad = float(np.median(np.hypot(arr[:, 0] - cx, arr[:, 1] - cy)))
+            if rad < 4.0:
+                continue
+            y0, y1 = max(0, int(cy - rad)), min(h, int(cy + rad) + 1)
+            x0, x1 = max(0, int(cx - rad)), min(w, int(cx + rad) + 1)
+            patch = g[y0:y1, x0:x1]
+            if patch.size < 9:
+                continue
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            dist = np.hypot(xx - cx, yy - cy)
+            inner = patch[dist <= rad * 0.62]
+            shell = patch[(dist >= rad * 0.68) & (dist <= rad * 0.96)]
+            if inner.size < 6 or shell.size < 6:
+                continue
+            shell_med = float(np.median(shell))
+            inner_med = float(np.median(inner))
+            inner_mad = max(1.4826 * float(np.median(np.abs(inner - inner_med))), 1e-3)
+            dark_cut = inner_med - float(req.cargo_z_threshold) * inner_mad
+            cargo_frac = float(np.mean(inner < dark_cut))
+            # A cage with a distinct dark cargo core shows both darker spots and inner-vs-shell contrast
+            is_loaded = cargo_frac >= 0.08 and (shell_med - float(np.percentile(inner, 10))) > 1.5 * inner_mad
+            if is_loaded:
+                loaded_count += 1
+            obj["cargo_loaded"] = bool(is_loaded)
+            obj["cargo_area_fraction"] = round(cargo_frac, 4)
+        total = len(out["objects"])
+        out["summary"].append(
+            {
+                "key": "cargo_loaded_count",
+                "label": "载药/含颗粒封装体" if req.lang != "en" else "Loaded Cages",
+                "value": loaded_count,
+                "unit": "",
+                "kind": "count",
+            }
+        )
+        out["summary"].append(
+            {
+                "key": "cargo_loading_rate",
+                "label": "装载率" if req.lang != "en" else "Loading Rate",
+                "value": round(loaded_count / max(total, 1) * 100.0, 1),
+                "unit": "%",
+                "kind": "percent",
+            }
+        )
+    return out
+
+
 def register(app: Any) -> None:
     from fastapi import HTTPException
 
@@ -294,6 +445,13 @@ def register(app: Any) -> None:
     @app.get("/api/v1/sem/recipes")
     def sem_recipes(lang: str = "zh") -> dict[str, Any]:
         return {"recipes": recipes("en" if lang == "en" else "zh")}
+
+    @app.post("/api/v1/sem/calibrate")
+    def sem_calibrate(req: CalibrateRequest) -> dict[str, Any]:
+        try:
+            return calibrate_image(req)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     @app.post("/api/v1/sem/process")
     def sem_process(req: ProcessRequest) -> dict[str, Any]:
@@ -309,5 +467,25 @@ def register(app: Any) -> None:
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
+    @app.post("/api/v1/sem/encapsulin")
+    def sem_encapsulin(req: EncapsulinRequest) -> dict[str, Any]:
+        try:
+            return encapsulin_measure(req)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
-__all__ = ["MeasureRequest", "ProcessRequest", "ProcessingStepPayload", "measure", "ops", "process_image", "recipes", "register"]
+
+__all__ = [
+    "CalibrateRequest",
+    "EncapsulinRequest",
+    "MeasureRequest",
+    "ProcessRequest",
+    "ProcessingStepPayload",
+    "calibrate_image",
+    "encapsulin_measure",
+    "measure",
+    "ops",
+    "process_image",
+    "recipes",
+    "register",
+]

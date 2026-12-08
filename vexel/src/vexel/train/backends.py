@@ -54,6 +54,14 @@ SECRETS = {
 DISK_LIMIT_GB: dict[str, float | None] = {"local": None, "autodl": 50.0, "modal": None, "runpod": None}
 DISK_RESERVE_GB = 5.0
 
+# Modal bills GPU + CPU + RAM separately per second (2026-12 standard list rates):
+# L4 GPU $0.80/h + CPU $0.0472/core·h ($0.0000131/core·s) + RAM $0.0080/GiB·h ($0.00000222/GiB·s).
+# Defaults match deploy/train/modal_app.py (8 cores, 16384 MiB = 16 GiB).
+MODAL_DEFAULT_CPU = 8.0
+MODAL_DEFAULT_MEMORY_MB = 16384
+MODAL_CPU_USD_PER_CORE_H = 0.0472
+MODAL_MEM_USD_PER_GIB_H = 0.0080
+
 
 class LimitExceeded(ValueError):
     pass
@@ -78,12 +86,40 @@ class Submission:
         return asdict(self)
 
 
+def modal_hourly_breakdown() -> dict[str, float]:
+    """Return Modal hourly cost breakdown (GPU + CPU + RAM) matching deploy/train/modal_app.py."""
+    try:
+        cpu = max(0.25, float(os.environ.get("VEXEL_MODAL_CPU", str(MODAL_DEFAULT_CPU))))
+    except ValueError:
+        cpu = MODAL_DEFAULT_CPU
+    try:
+        mem_mb = max(256.0, float(os.environ.get("VEXEL_MODAL_MEMORY_MB", str(MODAL_DEFAULT_MEMORY_MB))))
+    except ValueError:
+        mem_mb = float(MODAL_DEFAULT_MEMORY_MB)
+    mem_gib = mem_mb / 1024.0
+    gpu_h = float(GPUS["modal"]["usd_per_hour"])
+    cpu_h = cpu * MODAL_CPU_USD_PER_CORE_H
+    mem_h = mem_gib * MODAL_MEM_USD_PER_GIB_H
+    return {
+        "cpu_cores": cpu,
+        "memory_gib": round(mem_gib, 2),
+        "gpu_usd_h": round(gpu_h, 4),
+        "cpu_usd_h": round(cpu_h, 4),
+        "memory_usd_h": round(mem_h, 4),
+        "total_usd_h": round(gpu_h + cpu_h + mem_h, 4),
+    }
+
+
 def price(backend: str) -> float:
     env = os.environ.get(f"VEXEL_GPU_PRICE_{backend.upper()}")
-    try:
-        return float(env) if env else float(GPUS[backend]["usd_per_hour"])
-    except ValueError:
-        return float(GPUS[backend]["usd_per_hour"])
+    if env:
+        try:
+            return float(env)
+        except ValueError:
+            pass
+    if backend == "modal":
+        return modal_hourly_breakdown()["total_usd_h"]
+    return float(GPUS[backend]["usd_per_hour"])
 
 
 def rate_mpx_per_s(backend: str, local: float | None = None) -> float:
@@ -168,6 +204,12 @@ def plan(job: Job, backend: str | None = None) -> Submission:
         f"price ${price(backend):.2f}/h is {'from VEXEL_GPU_PRICE_' + backend.upper() if os.environ.get('VEXEL_GPU_PRICE_' + backend.upper()) else 'from the price list of 2026-12-04: check the provider, or set VEXEL_GPU_PRICE_' + backend.upper()}",
         "time is estimated from the GPU's expected speed and a few minutes to start it; refined after the first real run",
     ]  # fmt: skip
+    if backend == "modal" and not os.environ.get("VEXEL_GPU_PRICE_MODAL"):
+        bd = modal_hourly_breakdown()
+        notes.append(
+            f"Modal hourly rate ${bd['total_usd_h']:.2f}/h = GPU ${bd['gpu_usd_h']:.2f}/h "
+            f"+ {bd['cpu_cores']:g} CPU ${bd['cpu_usd_h']:.2f}/h + {bd['memory_gib']:g} GiB RAM ${bd['memory_usd_h']:.2f}/h"
+        )
     if disk_limit is not None:
         notes.append(f"estimated disk footprint ~{disk_gb:.1f} GB (fixed {disk_limit:g} GB container disk)")
     return Submission(backend=backend, dry_run=backend != "local", gpu=GPUS[backend]["gpu"], image=IMAGE if backend != "local" else "",
@@ -233,4 +275,4 @@ def submit(job: Job, backend: str | None = None) -> Submission:
 
 
 __all__ = ["DISK_LIMIT_GB", "GPUS", "IMAGE", "REGION_BACKEND", "REGION_OPTIONS", "Advice", "LimitExceeded", "Submission", "advise",
-           "estimate_disk_gb", "estimate_minutes", "plan", "price", "rate_mpx_per_s", "submit"]
+           "estimate_disk_gb", "estimate_minutes", "modal_hourly_breakdown", "plan", "price", "rate_mpx_per_s", "submit"]

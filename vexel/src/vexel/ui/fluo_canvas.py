@@ -45,21 +45,12 @@ def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
-INSTANCE_PALETTE: tuple[tuple[int, int, int], ...] = (
-    (6, 182, 212),    # Cyan
-    (245, 158, 11),   # Amber
-    (244, 63, 94),    # Rose
-    (16, 185, 129),   # Emerald
-    (168, 85, 247),   # Purple
-    (249, 115, 22),   # Orange
-    (59, 130, 246),   # Blue
-    (132, 204, 22),   # Lime
-    (236, 72, 153),   # Pink
-    (20, 184, 166),   # Teal
-    (234, 179, 8),    # Yellow
-    (99, 102, 241),   # Indigo
+from vexel.ui.visual_tokens import (
+    DEFAULT_FILL_ALPHA,
+    DEFAULT_MASK_FILL_OPACITY,
+    INSTANCE_PALETTE_RGB as INSTANCE_PALETTE,
+    fill_opacity_to_alpha,
 )
-DEFAULT_FILL_ALPHA: int = 153  # 60% opacity (0.60 * 255)
 
 
 def outline_rgba(labels: np.ndarray, colour: str, alpha: int = 230) -> np.ndarray:
@@ -147,6 +138,9 @@ class FluoView(QGraphicsView):
         self.shape: tuple[int, int] | None = None
         self.show_outlines = True
         self.show_spots = True
+        self.fill_opacity: float = DEFAULT_MASK_FILL_OPACITY
+        self._last_cells: np.ndarray | None = None
+        self._last_nuclei: np.ndarray | None = None
 
     def set_composite(self, rgb: np.ndarray) -> None:
         first = self.shape is None or self.shape != rgb.shape[:2]
@@ -156,8 +150,20 @@ class FluoView(QGraphicsView):
         if first:
             self.fit()
 
+    def set_fill_opacity(self, opacity: float) -> None:
+        """Update cell mask fill opacity (0.0..0.95) and redraw active cell overlay immediately."""
+        self.fill_opacity = max(0.0, min(0.95, float(opacity)))
+        if self._last_cells is not None:
+            alpha = fill_opacity_to_alpha(self.fill_opacity)
+            self.cells_item.setPixmap(QPixmap.fromImage(_qimage(mask_overlay_rgba(self._last_cells, fill_alpha=alpha))))
+
     def set_outlines(self, cells: np.ndarray | None, nuclei: np.ndarray | None) -> None:
-        self.cells_item.setPixmap(QPixmap.fromImage(_qimage(mask_overlay_rgba(cells))) if cells is not None else QPixmap())
+        self._last_cells = cells
+        self._last_nuclei = nuclei
+        alpha = fill_opacity_to_alpha(self.fill_opacity)
+        self.cells_item.setPixmap(
+            QPixmap.fromImage(_qimage(mask_overlay_rgba(cells, fill_alpha=alpha))) if cells is not None else QPixmap()
+        )
         self.nuclei_item.setPixmap(QPixmap.fromImage(_qimage(outline_rgba(nuclei, "#f8fafc", 220))) if nuclei is not None else QPixmap())
         self._apply_visibility()
 
