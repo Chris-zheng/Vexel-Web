@@ -1054,15 +1054,13 @@ Analyze the uploaded image honestly and return strict JSON:
     }
   });
 
-  // Declarative GPU Training Presets & Hardware Tiers (allowlist-only metadata, unified with vexel-train-job/1)
+  // Declarative GPU Training Presets & Hardware Tiers (allowlist-only metadata)
+  // The Web LoRA job is its own format: the desktop's vexel-train-job/1 worker (vexel/deploy/train)
+  // trains a different model from uploaded bundles and does not accept it.
   app.get('/api/v1/train/presets', (_req, res) => {
-    const endpointConfigured =
-      hasSecret(process.env.VEXEL_TRAIN_WORKER_URL) ||
-      hasSecret(process.env.VEXEL_GPU_TRAIN_ENDPOINT);
+    const endpointConfigured = hasSecret(process.env.VEXEL_GPU_TRAIN_ENDPOINT);
     res.json({
       endpointConfigured,
-      jobContract: 'vexel-train-job/1',
-      canonicalDeployDir: 'vexel/deploy/train',
       presets: GPU_PROVIDER_PRESETS,
       allowlist: {
         backbones: Array.from(ALLOWED_BACKBONES),
@@ -1239,33 +1237,8 @@ Analyze the uploaded image honestly and return strict JSON:
           'Sanitized pure-pixel PNG dataset bundle (0 EXIF/metadata) + signed sandbox manifest ready.';
       }
 
-      // Canonical vexel-train-job/1 descriptor shared with Python vexel/train/worker.py & Modal
-      const vexelTrainJob = {
-        format: 'vexel-train-job/1',
-        id: baseJob.jobId,
-        task: 'sem_particles',
-        backend: baseJob.provider === 'local_cuda' ? 'local' : baseJob.provider,
-        model: { arch: 'unet_s', backbone: baseJob.backbone, lora_rank: baseJob.loraRank },
-        train: { epochs: baseJob.epochs, loss: baseJob.loss, precision: baseJob.precision },
-        limits: {
-          max_minutes: Math.max(1, Math.ceil(baseJob.maxWallClockSec / 60)),
-          max_cost_usd: Math.max(0.5, Number((estCostUsd * 2).toFixed(2))),
-        },
-        data: {
-          image_sha256: sanitizationReport?.imageSanitizedSha256 ?? baseJob.imageSha256,
-          dataset_bundle_sha256: sanitizationReport?.datasetBundleSha256 ?? null,
-        },
-      };
-
-      // Optional dispatch to operator-configured canonical GPU worker endpoint
-      const canonicalWorkerBase = process.env.VEXEL_TRAIN_WORKER_URL?.trim();
-      const legacyEndpoint = process.env.VEXEL_GPU_TRAIN_ENDPOINT?.trim();
-      const gpuEndpoint =
-        canonicalWorkerBase && hasSecret(canonicalWorkerBase)
-          ? `${canonicalWorkerBase.replace(/\/+$/, '')}/v1/jobs`
-          : legacyEndpoint;
-      const useCanonicalContract = Boolean(canonicalWorkerBase && hasSecret(canonicalWorkerBase));
-
+      // Optional dispatch to an operator-configured server-side GPU worker endpoint (Web LoRA job format)
+      const gpuEndpoint = process.env.VEXEL_GPU_TRAIN_ENDPOINT?.trim();
       if (gpuEndpoint && hasSecret(gpuEndpoint)) {
         const isSafeHttps = /^https:\/\//i.test(gpuEndpoint);
         const isLocalCuda =
@@ -1276,32 +1249,26 @@ Analyze the uploaded image honestly and return strict JSON:
           const timer = setTimeout(() => controller.abort(), 8000);
           try {
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            const workerToken = process.env.VEXEL_TRAIN_WORKER_TOKEN || process.env.VEXEL_GPU_TRAIN_TOKEN;
-            if (hasSecret(workerToken)) {
-              headers.Authorization = `Bearer ${workerToken!.trim()}`;
+            if (hasSecret(process.env.VEXEL_GPU_TRAIN_TOKEN)) {
+              headers.Authorization = `Bearer ${process.env.VEXEL_GPU_TRAIN_TOKEN!.trim()}`;
             }
             const r = await fetch(gpuEndpoint, {
               method: 'POST',
               headers,
               signal: controller.signal,
-              body: JSON.stringify(
-                useCanonicalContract
-                  ? { job: vexelTrainJob, manifest: manifestPayload }
-                  : {
-                      job: vexelTrainJob,
-                      manifest: manifestPayload,
-                      ...(sanitizedImageBuf
-                        ? { imagePngBase64: sanitizedImageBuf.toString('base64') }
-                        : {}),
-                      ...(sanitizedMaskBuf
-                        ? { maskPngBase64: sanitizedMaskBuf.toString('base64') }
-                        : {}),
-                    }
-              ),
+              body: JSON.stringify({
+                manifest: manifestPayload,
+                ...(sanitizedImageBuf
+                  ? { imagePngBase64: sanitizedImageBuf.toString('base64') }
+                  : {}),
+                ...(sanitizedMaskBuf
+                  ? { maskPngBase64: sanitizedMaskBuf.toString('base64') }
+                  : {}),
+              }),
             });
             if (r.ok) {
               status = 'dispatched';
-              message = `Job dispatched via unified vexel-train-job/1 contract to GPU worker (${baseJob.provider}).`;
+              message = `Declarative LoRA job dispatched with pure-pixel sanitized payload to GPU worker (${baseJob.provider}).`;
             } else {
               message = `GPU worker returned HTTP ${r.status}; signed offline sandbox bundle generated as fallback.`;
             }
@@ -1343,7 +1310,6 @@ Analyze the uploaded image honestly and return strict JSON:
       return res.json({
         ok: true,
         job: record,
-        vexelTrainJob,
         manifest: manifestPayload,
         pythonScript,
         sanitization: sanitizationReport,

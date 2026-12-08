@@ -12,4 +12,4 @@ All cloud and remote GPU training jobs now use the unified **`vexel-train-job/1`
 - **`vexel/src/vexel/train/modal_client.py`** — Direct Modal execution & log streaming
 - **`vexel/docs/deploy_cloud_training.md`** — Deployment, billing, and security guide
 
-Configure `VEXEL_TRAIN_WORKER_URL` (or `VEXEL_GPU_TRAIN_ENDPOINT`) in `.env` to connect the Web BFF (`server.ts`) to the same canonical worker.
+The Web BFF (`server.ts`) does not talk to this worker: its LoRA job (manifest + sanitized PNGs) is a different format. With `VEXEL_GPU_TRAIN_ENDPOINT` set it posts that job to an operator-provided endpoint; otherwise it returns the signed offline bundle and script. Web development is frozen (0.8: the desktop is the product).

@@ -44,6 +44,8 @@ from qtpy.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QP
 from vexel.i18n import tr
 from qtpy.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                             QMenu, QToolButton)
+from vexel.ui.visual_tokens import (DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACITY, DEFAULT_OVERLAY_OPACITY, DEFAULT_OVERLAY_STYLE,
+                                     INSTANCE_PALETTE_HEX, fill_opacity_to_alpha)
 
 AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "train_roi": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
                "fix_delete": 1, "fix_split": 2}  # fmt: skip
@@ -85,16 +87,6 @@ TOOL_HINTS = {
     "box_lower": tr("框选台阶的下平面：点击两个对角"),
     "box_upper": tr("框选台阶的上平面：点击两个对角"),
 }
-
-
-from vexel.ui.visual_tokens import (
-    DEFAULT_FILL_ALPHA,
-    DEFAULT_MASK_FILL_OPACITY,
-    DEFAULT_OVERLAY_OPACITY,
-    DEFAULT_OVERLAY_STYLE,
-    INSTANCE_PALETTE_HEX,
-    fill_opacity_to_alpha,
-)
 
 
 def to_qimage(img: np.ndarray, stretch: bool = True) -> QImage:

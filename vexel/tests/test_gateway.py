@@ -152,7 +152,9 @@ def test_http_api(store):
     assert client.post("/v1/plan", json={"plan_id": "x", "context": _ctx()}).status_code == 401
     assert client.post("/v1/plan", headers={**h, "content-length": "5000000"}, content=b"{}").status_code == 413
     paths = {r.path for r in client.app.routes}
-    assert paths == {"/v1/health", "/v1/auth/redeem", "/v1/quota", "/v1/plan", "/v1/train/jobs", "/v1/train/jobs/{tid}"}  # nothing else: no chat, no docs
+    base = {"/v1/health", "/v1/auth/redeem", "/v1/quota", "/v1/plan", "/v1/train/jobs", "/v1/train/jobs/{tid}"}
+    assert paths == base | {"/api" + p for p in base}  # the same endpoints also under /api (web proxy); nothing else: no chat, no docs
+    assert client.get("/api/v1/health").json()["providers"] == ["mock"]
 
 
 def test_redteam_seed_prompts():

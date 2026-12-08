@@ -66,9 +66,9 @@ class Appearance:
 def _small(a: np.ndarray) -> tuple[np.ndarray, float]:
     from scipy import ndimage as ndi
 
-    f = max(a.shape) / MAX_SIDE
+    f = max(a.shape[:2]) / MAX_SIDE
     if f <= 1:
-        return a.astype(np.float32), 1.0
+        return (a[..., :3].astype(np.float32).mean(axis=2) if a.ndim == 3 else a.astype(np.float32)), 1.0
     # Pre-decimate large images (e.g. 50 MP) via zero-copy strided slice before float32 cast & smoothing
     k = max(1, int(f // 2))
     sub = a[::k, ::k] if k > 1 else a

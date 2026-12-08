@@ -66,7 +66,7 @@ Vexel Web Workbench 采用 **“浏览器端确定性计算 + Web Worker 异步�
 | `src/server/imageSanitizer.ts` | 纯 Node.js PNG 魔数/CRC32/尺寸与防解压炸弹校验、扫描线解码与最小规范 PNG 重编码（剥离所有 EXIF/`tEXt`/尾部多态载荷）、PKZIP 安全训练集打包器 |
 | `src/server/governanceStore.ts` | Node 22 原生 SQLite（WAL 模式）多用户鉴权（`scrypt` 加盐哈希 + 首次管理员认领锁定 + RBAC）、持久化配额与日/月 USD 费用熔断台账 |
 | `src/server/omeZarrBridge.ts` | OME-NGFF v0.4 / Zarr v3 多尺度金字塔解析器、浏览器 3D 预算最优层选择、受限本地目录路径边界校验与公开 HTTPS 安全探测 |
-| `deploy/gpu-worker/*` | 生产云端/本地 GPU LoRA 隔离执行包：`Dockerfile`、`train_worker.py`（`timm` + LoRA 注入 + ONNX 导出 + HMAC 回调）、`modal_app.py`、`runpod_handler.py` |
+| `deploy/gpu-worker/README.md` | 原网页 LoRA 训练包已于 2026-12-08 删除；GPU 训练统一用桌面端的 `vexel/deploy/train`（`vexel-train-job/1`）。网页只在设置了 `VEXEL_GPU_TRAIN_ENDPOINT` 时把 LoRA 任务发给运维方自备的端点，否则生成离线包 |
 | `recipeCatalog.ts` | 6 大场景分类配方目录（颗粒、材料、半导体/PCB、生物/液滴、通用/手工、我的配方），统一维护简短命名、适用范围与语义图标键 |
 | `roiTraining.ts` | 多 ROI 增量精修管线：已有分割轮廓自动导入 ROI、闭合手绘路径自动填充（`tryConvertStrokeToClosedPolygon`）、ROI 紧密裁剪框与 3 类边界感知训练样本合成 |
 | `pythonBridge.ts` | 浏览器 ↔ Python `vexel serve` 桥接：桌面壳自动探测、SEM 算子翻译，以及 Phase 2 深度学习任务提交、进度轮询、取消与 `.onnx` 自动回传客户端 |

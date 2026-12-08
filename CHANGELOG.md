@@ -7,14 +7,22 @@ All notable changes to **Vexel Scientific Image Analysis Workbench** (Web Workbe
 ## [0.9.2-dev] — 2026-12-07
 
 ### P0–P2 Stabilization, Cloud Safety & Licensing Hardening
-- **Review Window Thread Safety (D3)** (`vexel/src/vexel/ui/review.py`):
+- **Review Window Thread Safety (D3)** (`vexel/src/vexel/ui/review.py`, in eeb458a):
   - Replaced cross-thread lambda progress handler with a main-thread `ReviewWindow._on_progress` bound slot so Qt guarantees queued GUI updates during background re-runs.
+- **Modal resources and price** (`vexel/deploy/train/modal_app.py`, `vexel/src/vexel/train/backends.py`):
+  - The training function asks for 8 CPU cores and 16 GiB (`VEXEL_MODAL_CPU`, `VEXEL_MODAL_MEMORY_MB`); the price estimate counts GPU + CPU + RAM (L4 about $1.31/h instead of $0.80/h).
 - **AutoDL 50 GB Fixed Disk Budget Guard (D5 Prep)** (`vexel/src/vexel/train/backends.py`):
   - Added `estimate_disk_gb` and `DISK_LIMIT_GB` (`50 GB` with `5 GB` reserve) so `plan()` rejects oversized synthetic datasets with `LimitExceeded` before provisioning remote AutoDL containers.
 - **Commercial-Safe Fluorescence Default Priority** (`vexel/src/vexel/packs/fluo/segment.py`, `models.py`):
   - Prioritized Apache-2.0 **InstanSeg** and BSD-3 **StarDist** ahead of opt-in non-commercial **CellSAM** in `method="auto"` mode while keeping explicit CellSAM opt-in intact.
 - **Web Hardening Verified (E1–E3)**:
   - Confirmed `isAllowedEngineUrl` SSRF protection, honest `missing` status on weightless built-in model cards, and unified `package.json` scripts (`69/69` tests and `tsc --noEmit` passing).
+
+### Fixes after review (2026-12-08)
+- `vexel/uv.lock` again includes `modal` (the `cloud` extra): without it `uv sync --locked` and the Modal image build failed.
+- Web training dispatch: the "vexel-train-job/1" descriptor sent by `server.ts` was not a valid job for the desktop training server (unknown keys, no data) and was removed; the Web LoRA job goes to `VEXEL_GPU_TRAIN_ENDPOINT` as before.
+- `nested` measures noise from every row again (same values as before, one buffer); `appearance` accepts small colour images.
+- English strings for the new fill-opacity controls and the fluorescence "auto" method; tests updated for the `/api/v1` gateway aliases and the pseudocolour default.
 
 ### Segmentation Visualization Upgrade (Web & Qt Desktop)
 - **High-Contrast Prominent ROI Boundaries** (`src/components/ScientificCanvas.tsx`, `src/components/canvas/canvasOverlays.ts`, `vexel/src/vexel/ui/sem_canvas.py`):

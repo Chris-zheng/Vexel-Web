@@ -598,11 +598,13 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
 
     a = np.asarray(a, IMAGE_DTYPE)
     rows, cols = a.shape
-    noise_step = max(1, int(math.ceil(a.size / 4_000_000)))
-    a_noise = a[::noise_step] if noise_step > 1 and rows > 3 * noise_step else a
-    d = np.diff(a_noise, axis=1)
-    noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2)
-    del d, a_noise
+    # noise from every row (the same value as before); one float32 buffer, medians in place
+    d = np.diff(a, axis=1)
+    med = np.median(d, overwrite_input=True)
+    d -= med
+    np.abs(d, out=d)
+    noise = 1.4826 * float(np.median(d, overwrite_input=True)) / math.sqrt(2)
+    del d
     sm = ndi.gaussian_filter(a, smooth) if smooth else a
     min_area = math.pi * (min_diameter / 2) ** 2
     warnings: list[str] = []

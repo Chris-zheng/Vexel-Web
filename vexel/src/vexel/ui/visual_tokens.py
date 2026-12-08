@@ -79,7 +79,7 @@ INSTANCE_PALETTE_RGB: tuple[tuple[int, int, int], ...] = tuple(_hex_to_rgb(c) fo
 _DEFAULTS = TOKENS.get("defaults", _FALLBACK_TOKENS["defaults"])
 DEFAULT_OVERLAY_STYLE: str = str(_DEFAULTS.get("overlay_style", "pseudocolor"))
 DEFAULT_MASK_FILL_OPACITY: float = float(_DEFAULTS.get("mask_fill_opacity", 0.6))
-DEFAULT_FILL_ALPHA: int = int(round(max(0.0, min(1.0, DEFAULT_MASK_FILL_OPACITY)) * 255))
+DEFAULT_FILL_ALPHA: int = round(max(0.0, min(1.0, DEFAULT_MASK_FILL_OPACITY)) * 255)
 DEFAULT_OVERLAY_OPACITY: float = float(_DEFAULTS.get("overlay_opacity", 0.85))
 OUTLINE_TOKENS: dict[str, Any] = dict(TOKENS.get("outline", _FALLBACK_TOKENS["outline"]))
 ROI_TOKENS: dict[str, Any] = dict(TOKENS.get("roi", _FALLBACK_TOKENS["roi"]))
@@ -87,7 +87,7 @@ ROI_TOKENS: dict[str, Any] = dict(TOKENS.get("roi", _FALLBACK_TOKENS["roi"]))
 
 def fill_opacity_to_alpha(opacity: float) -> int:
     """Convert a 0.0..1.0 fill opacity fraction to an 8-bit alpha channel value (0..255)."""
-    return int(round(max(0.0, min(1.0, float(opacity))) * 255))
+    return round(max(0.0, min(1.0, float(opacity))) * 255)
 
 
 __all__ = [

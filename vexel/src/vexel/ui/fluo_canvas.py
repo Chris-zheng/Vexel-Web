@@ -15,6 +15,9 @@ from qtpy.QtCore import QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import QGraphicsEllipseItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView
 
+from vexel.ui.visual_tokens import DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACITY, fill_opacity_to_alpha
+from vexel.ui.visual_tokens import INSTANCE_PALETTE_RGB as INSTANCE_PALETTE
+
 
 def hex_rgb(colour: str) -> tuple[float, float, float]:
     c = colour.lstrip("#")
@@ -43,14 +46,6 @@ def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float
         out[..., 1] += v * g
         out[..., 2] += v * b
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
-
-
-from vexel.ui.visual_tokens import (
-    DEFAULT_FILL_ALPHA,
-    DEFAULT_MASK_FILL_OPACITY,
-    INSTANCE_PALETTE_RGB as INSTANCE_PALETTE,
-    fill_opacity_to_alpha,
-)
 
 
 def outline_rgba(labels: np.ndarray, colour: str, alpha: int = 230) -> np.ndarray:

@@ -298,10 +298,11 @@ def test_sem_wheel_threshold_opacity_style_and_peek(app, tmp_path, monkeypatch):
         assert w.toggle_wheel_threshold_mode() is False
         assert not w.view.wheel_threshold_mode and not w.view.wheel_mode_btn.isVisible()
 
-        # Cycle outline -> fill -> pseudocolor -> outline
+        # default is pseudocolor (shared visual tokens); cycle pseudocolor -> outline -> fill -> pseudocolor
+        assert w.view.auto_style == "pseudocolor"
+        assert w.cycle_segmentation_style() == "outline"
         assert w.cycle_segmentation_style() == "fill"
         assert w.cycle_segmentation_style() == "pseudocolor"
-        assert w.cycle_segmentation_style() == "outline"
 
         # Peek original temporarily hides overlays and restores them on release
         assert w.view.overlays_on

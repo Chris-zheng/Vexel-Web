@@ -30,7 +30,7 @@ def build_fill_opacity_menu_action(parent: Any, initial_opacity: float, on_chang
     slider = QSlider(Qt.Orientation.Horizontal)
     slider.setRange(0, 95)
     slider.setMinimumWidth(110)
-    pct = max(0, min(95, int(round(float(initial_opacity) * 100))))
+    pct = max(0, min(95, round(float(initial_opacity) * 100)))
     slider.setValue(pct)
     val_lbl = QLabel(f"{pct}%")
     val_lbl.setMinimumWidth(34)
