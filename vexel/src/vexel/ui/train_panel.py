@@ -170,14 +170,14 @@ def estimate(quality: str, n_regions: int, base_ref: str | None, base: tuple[str
 
 def describe(est: dict[str, Any]) -> str:
     """One line for the panel: where, about how long, about how much."""
-    from vexel.train.backends import CLOUD_STARTUP_MIN
+    from vexel.train.backends import startup_minutes
 
     if est["where"] == "local":
         text = f"本机（{est['device']}）约 {max(est['minutes'], 0.1):.0f} 分钟，图像不离开本机"
     elif est["minutes"] is None:
         text = "在线（训练服务器）：时间与费用由服务器决定"
     else:
-        text = f"在线 GPU（{est['device']}）做更大的训练，约 {est['minutes']:.0f} 分钟（含约 {CLOUD_STARTUP_MIN:.0f} 分钟启动），约 {est['cost_usd']:.2f} 美元"
+        text = f"在线 GPU（{est['device']}）做更大的训练，约 {est['minutes']:.0f} 分钟（含约 {startup_minutes(est['where']):.0f} 分钟启动），约 {est['cost_usd']:.2f} 美元"
     return text + (f"。{est['advice']}" if est.get("advice") else "")
 
 

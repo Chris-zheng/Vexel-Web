@@ -148,4 +148,74 @@ def generate(n: int, size: int, seed: int, *, task: str, se_fraction: float = 0.
     return SynthSet(got["x"], got["y"], got.get("labels"), on_disk)
 
 
-__all__ = ["DEFAULT_BUDGET_GB", "DiskArray", "SynthSet", "budget_bytes", "generate", "row_bytes"]
+CACHE_KEEP = 4  # cached sets kept (newest first): a few job sizes of the current source
+
+
+def _source_hash() -> str:
+    """The generator's version: a hash of the vexel package's Python files, so a set made by
+    other code is never reused (each deployment with changed code makes its sets once)."""
+    import hashlib
+
+    import vexel
+
+    h = hashlib.sha256()
+    root = Path(vexel.__file__).parent
+    for f in sorted(root.rglob("*.py")):
+        h.update(str(f.relative_to(root)).encode())
+        h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def cache_root() -> Path | None:
+    """Where finished synthetic sets are kept between jobs (``VEXEL_SYNTH_CACHE``; the Modal
+    worker sets it to its volume). None: no cache (the desktop makes them each time)."""
+    got = os.environ.get("VEXEL_SYNTH_CACHE")
+    return Path(got) if got else None
+
+
+def generate_cached(n: int, size: int, seed: int, *, task: str, se_fraction: float = 0.0, workers: int = 0, labels: bool = True,
+                    cache_dir: Path | None = None, log: Callable[[str], None] = lambda s: None) -> SynthSet:  # fmt: skip
+    """``generate``, but a set that fits in memory is read from / saved to ``cache_root()``. The
+    data is the same either way: a sample depends only on its seed and the generator's code."""
+    import hashlib
+    import json
+    import time
+    import uuid
+
+    root = cache_root()
+    if root is None or not n or n * row_bytes(task, size, labels) > budget_bytes():
+        return generate(n, size, seed, task=task, se_fraction=se_fraction, workers=workers, labels=labels, cache_dir=cache_dir, log=log)
+    spec = {"task": task, "n": n, "size": size, "seed": seed, "se_fraction": se_fraction, "labels": labels, "source": _source_hash()}
+    key = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:24]
+    folder = root / key
+    keys = ["x", "y"] + (["labels"] if labels else [])
+    if all((folder / f"{k}.npy").is_file() for k in keys):
+        t = time.monotonic()
+        try:
+            got = {k: np.load(folder / f"{k}.npy") for k in keys}
+            if all(len(v) == n for v in got.values()):
+                os.utime(folder)  # recently used: kept by the pruning below
+                log(f"data: {n} synthetic samples read from the cache in {time.monotonic() - t:.0f} s")
+                return SynthSet(got["x"], got["y"], got.get("labels"), False)
+        except (OSError, ValueError):
+            pass
+    got_set = generate(n, size, seed, task=task, se_fraction=se_fraction, workers=workers, labels=labels)
+    try:
+        tmp = root / f".tmp-{key}-{uuid.uuid4().hex[:8]}"
+        tmp.mkdir(parents=True)
+        for k in keys:
+            np.save(tmp / f"{k}.npy", getattr(got_set, k))
+        if folder.exists():  # another job saved it meanwhile
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            os.replace(tmp, folder)
+        old = sorted((d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")), key=lambda d: d.stat().st_mtime, reverse=True)
+        stale = [d for d in root.glob(".tmp-*") if d.stat().st_mtime < time.time() - 3600]  # left by a stopped job
+        for d in old[CACHE_KEEP:] + stale:
+            shutil.rmtree(d, ignore_errors=True)
+    except OSError as e:  # the cache is a convenience: training goes on
+        log(f"data: not cached ({e})")
+    return got_set
+
+
+__all__ = ["CACHE_KEEP", "DEFAULT_BUDGET_GB", "DiskArray", "SynthSet", "budget_bytes", "cache_root", "generate", "generate_cached", "row_bytes"]

@@ -26,13 +26,16 @@ IMAGE = "vexel-train:0.8"  # built from deploy/train/Dockerfile; pushed to each 
 GPUS: dict[str, dict[str, Any]] = {
     "local": {"gpu": "this computer", "usd_per_hour": 0.0, "speed": 1.0},
     "autodl": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.28, "speed": 6.0},
-    "modal": {"gpu": "L4 24 GB", "usd_per_hour": 0.80, "speed": 1.35},  # measured 2026-12-07 (below)
+    "modal": {"gpu": "L4 24 GB", "usd_per_hour": 0.80, "speed": 2.0, "startup_min": 2.0},  # measured 2026-12-08 (below)
     "runpod": {"gpu": "RTX 4090 24 GB", "usd_per_hour": 0.69, "speed": 6.0},
 }
 # ``speed`` above: relative to unet_s on an Apple M5 Pro GPU (``speed.REFERENCE_MPX_S``, measured);
 # the rented GPUs' are estimates, refined after the first real runs. Modal L4, measured 2026-12-07: a
 # 3000-image, 30-epoch unet_s job trained in 9.97 min (9.9 Mpx/s with data generation, 1.35x the
-# reference; about 4 min more to start the GPU and upload): no faster than an Apple M5 Pro. This computer's own speed is
+# reference; about 4 min more to start the GPU and upload): no faster than an Apple M5 Pro. With the
+# training rows kept on the GPU (2026-12-08, ``loop.Pool.on_device``) the same job with two classes
+# trained in 7.0-7.7 min (about 2x the reference), 0.4-0.6 min more to start once the image was
+# built: "startup_min" 2 leaves room for a cold start. This computer's own speed is
 # measured once (``vexel.train.speed``); until then, or without PyTorch, this fallback is used.
 LOCAL_MPX_PER_S = float(os.environ.get("VEXEL_TRAIN_LOCAL_MPX_S", "6.0"))
 CLOUD_STARTUP_MIN = 4.0  # start the instance, pull the image, upload: estimate (2-5 min), measured in D5
@@ -56,9 +59,9 @@ DISK_RESERVE_GB = 5.0
 
 # Modal bills GPU + CPU + RAM separately per second (2026-12 standard list rates):
 # L4 GPU $0.80/h + CPU $0.0472/core·h ($0.0000131/core·s) + RAM $0.0080/GiB·h ($0.00000222/GiB·s).
-# Defaults match deploy/train/modal_app.py (8 cores, 16384 MiB = 16 GiB).
-MODAL_DEFAULT_CPU = 8.0
-MODAL_DEFAULT_MEMORY_MB = 16384
+# Defaults match deploy/train/modal_app.py (2 cores, 8192 MiB = 8 GiB; 8 cores gave no speed-up, plan_dl_platform.md 6.5).
+MODAL_DEFAULT_CPU = 2.0
+MODAL_DEFAULT_MEMORY_MB = 8192
 MODAL_CPU_USD_PER_CORE_H = 0.0472
 MODAL_MEM_USD_PER_GIB_H = 0.0080
 
@@ -140,7 +143,12 @@ def estimate_minutes(job: Job, backend: str, local: float | None = None) -> floa
     width = ARCHS[job.arch]["width"] / ARCHS["unet_s"]["width"]
     seconds = mpx / rate_mpx_per_s(backend, local) * width**2
     seconds += (s["n_train"] + s["n_val"]) * (s["size"] / 256) ** 2 / SYNTH_PER_S
-    return round(seconds / 60 + (CLOUD_STARTUP_MIN if backend != "local" else 0.5), 1)
+    return round(seconds / 60 + (startup_minutes(backend) if backend != "local" else 0.5), 1)
+
+
+def startup_minutes(backend: str) -> float:
+    """Starting the rented machine and uploading, as measured for ``backend`` (else the estimate)."""
+    return float(GPUS.get(backend, {}).get("startup_min", CLOUD_STARTUP_MIN))
 
 
 def estimate_disk_gb(job: Job) -> float:
@@ -275,4 +283,4 @@ def submit(job: Job, backend: str | None = None) -> Submission:
 
 
 __all__ = ["DISK_LIMIT_GB", "GPUS", "IMAGE", "REGION_BACKEND", "REGION_OPTIONS", "Advice", "LimitExceeded", "Submission", "advise",
-           "estimate_disk_gb", "estimate_minutes", "modal_hourly_breakdown", "plan", "price", "rate_mpx_per_s", "submit"]
+           "estimate_disk_gb", "estimate_minutes", "modal_hourly_breakdown", "plan", "price", "rate_mpx_per_s", "startup_minutes", "submit"]

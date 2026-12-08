@@ -307,7 +307,7 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
     import torch
 
     from vexel.train.loop import FitConfig, Part, Pool, fit
-    from vexel.train.store import generate
+    from vexel.train.store import generate_cached as generate
     from vexel.train.unet import build, parameters_m
 
     t0 = time.monotonic()
@@ -372,7 +372,7 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
                 for j in rows:
                     rows[j] += part[j]
         scores = _mean_scores(rows, job.task)
-    log(f"best epoch {f.best_epoch}: validation objects {scores}")
+    log(f"best epoch {f.best_epoch}: validation objects {scores}" + ("; training data kept on the GPU" if f.data_on_device else ""))
     for arr in (tr_set.x, tr_set.y, va_set.x, va_set.y, va_set.labels):
         if hasattr(arr, "close"):
             arr.close()

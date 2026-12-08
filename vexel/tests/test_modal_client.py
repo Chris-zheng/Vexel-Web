@@ -115,7 +115,15 @@ def _fake_modal(deployed: dict) -> types.ModuleType:
             self.calls.append(c)
             return c
 
-    m.App, m.Function = App, Function
+    class Volume:
+        @classmethod
+        def from_name(cls, name, create_if_missing=False):
+            return cls()
+
+        def commit(self):
+            pass
+
+    m.App, m.Function, m.Volume = App, Function, Volume
     return m
 
 
@@ -385,7 +393,7 @@ def test_droplet_online_training_sends_the_droplet_task(tmp_path, monkeypatch):
 
 
 def test_modal_app_requests_cpu_ram_and_price_includes_them(monkeypatch):
-    """N1 + N6: modal_app declares explicit CPU/RAM and backends.price('modal') includes GPU+CPU+RAM."""
+    """N1 + N6 + N7: modal_app declares explicit CPU/RAM and backends.price('modal') includes GPU+CPU+RAM."""
     from vexel.train import backends
 
     monkeypatch.delenv("VEXEL_GPU_PRICE_MODAL", raising=False)
@@ -407,8 +415,10 @@ def test_modal_app_requests_cpu_ram_and_price_includes_them(monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    assert captured.get("cpu", 0) >= 8
-    assert captured.get("memory", 0) >= 16384
+    # measured 2026-12-08: 8 cores gave no speed-up (the GPU is the limit); synthetic sets are cached on a volume
+    assert captured.get("cpu") == 2
+    assert captured.get("memory") == 8192
+    assert list(captured.get("volumes", {})) == [mod.CACHE]
 
     bd = backends.modal_hourly_breakdown()
     assert bd["cpu_usd_h"] > 0 and bd["memory_usd_h"] > 0

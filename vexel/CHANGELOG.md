@@ -1,5 +1,13 @@
 # 更新记录
 
+## Unreleased — faster, cheaper online training on Modal (2026-12-08)
+
+- Measured (docs/plan_dl_platform.md 6.5): 8 CPU cores gave no speed-up; the GPU and the per-step batch copy were the limits.
+- On CUDA, training rows are kept on the GPU (`loop.Pool.on_device`): about 21 → 13 s an epoch for the 3000-image SEM job, with the same batches as before.
+- Synthetic sets are cached between jobs (`store.generate_cached`, `VEXEL_SYNTH_CACHE`); the Modal worker keeps them on the volume `vexel-synth-cache`. Only synthetic images are cached, and only for the same source code.
+- Modal asks for 2 cores and 8 GiB (about $0.96/h instead of $1.31). The same job with two classes: 11.8 → 7.0–7.7 min of training, $0.27 → $0.12–0.13.
+- Estimates: Modal L4 speed 2x the reference, startup 2 min (`backends.startup_minutes`). Redeploy Modal to use the new worker.
+
 ## Unreleased — SEM 标注与训练: particle classes, painted background, partial regions (2026-12-08)
 
 - Display: a measurement's region frame and every training region are drawn as a bold unfilled outline (3 px with a dark halo) in all styles. Before, frames were filled like particles in the pseudocolour/fill styles, so each measurement laid a 60 % tint over its whole region.

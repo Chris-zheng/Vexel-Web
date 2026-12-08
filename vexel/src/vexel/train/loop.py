@@ -60,6 +60,59 @@ class Pool:
                 ms.append(p.mask[sel])
         return np.concatenate(xs), np.concatenate(ys), np.concatenate(ms)
 
+    def on_device(self, dev: str, max_bytes: int | None = None) -> DevicePool | None:
+        """The same rows kept on ``dev`` (float16, as stored), so a batch is picked there instead of
+        being gathered and copied for every step; None when a part is on disk, the parts differ in
+        size, or the data needs more than ``max_bytes`` (default: half the free GPU memory).
+        Measured on a Modal L4: 87 -> 66 ms a step (``unet_s``, batch 16; docs/plan_dl_platform.md 6.5)."""
+        import torch
+
+        if not self.parts or any(not isinstance(p.x, np.ndarray) or not isinstance(p.y, np.ndarray) for p in self.parts):
+            return None
+        if len({(p.x.shape[1:], p.y.shape[2:]) for p in self.parts}) != 1:
+            return None
+        width = max(p.y.shape[1] for p in self.parts)
+        rows = sum(len(p.x) for p in self.parts)
+        need = rows * (self.parts[0].x[0].size + width * self.parts[0].y[0, 0].size) * 2
+        if max_bytes is None:
+            max_bytes = int(torch.cuda.mem_get_info()[0] * 0.5) if dev == "cuda" else 0
+        if need > max_bytes:
+            return None
+        xs, ys, ms, rowmap = [], [], [], []
+        start = 0
+        for p in self.parts:
+            y = torch.from_numpy(np.ascontiguousarray(p.y)).to(dev)
+            if y.shape[1] < width:
+                from vexel.train.run import class_extras
+
+                pad = torch.from_numpy(class_extras(None, tuple(y.shape[-2:]))).to(dev, torch.float16)
+                y = torch.cat([y, pad.expand(len(y), -1, -1, -1)], 1)
+            xs.append(torch.from_numpy(np.ascontiguousarray(p.x)).to(dev))
+            ys.append(y)
+            ms.append(torch.from_numpy(np.ascontiguousarray(p.mask, np.float32)).to(dev))
+            rowmap.append(start + np.arange(len(p)) % len(p.x))
+            start += len(p.x)
+        return DevicePool(torch.cat(xs), torch.cat(ys), torch.cat(ms), torch.from_numpy(np.concatenate(rowmap)).to(dev))
+
+
+@dataclass
+class DevicePool:
+    """A ``Pool`` held on the training device (``Pool.on_device``): ``batch`` returns float32 tensors there."""
+
+    x: Any
+    y: Any
+    mask: Any
+    rowmap: Any  # pool row (repeats counted) -> stored row
+
+    def __len__(self) -> int:
+        return len(self.rowmap)
+
+    def batch(self, idx: np.ndarray) -> tuple:
+        import torch
+
+        r = self.rowmap[torch.from_numpy(np.asarray(idx, np.int64)).to(self.rowmap.device)]
+        return self.x[r].float(), self.y[r].float(), self.mask[r]
+
 
 @dataclass(frozen=True)
 class FitConfig:
@@ -94,6 +147,7 @@ class Fit:
     stopped: str  # "done" | "patience" | "time_limit" | "cancelled"
     device: str
     precision: str
+    data_on_device: bool = False  # the training rows were kept on the GPU (``Pool.on_device``)
 
 
 def fit(model, train: Pool, val: Pool, cfg: FitConfig, best_pt: Path, *, dev: str,  # noqa: ANN001, PLR0913
@@ -125,6 +179,7 @@ def fit(model, train: Pool, val: Pool, cfg: FitConfig, best_pt: Path, *, dev: st
     def tensors(x: np.ndarray, y: np.ndarray, m: np.ndarray) -> tuple:
         return torch.from_numpy(x).to(dev), torch.from_numpy(y).to(dev), torch.from_numpy(np.ascontiguousarray(m, np.float32)).to(dev)
 
+    resident = train.on_device(dev) if dev == "cuda" else None  # on Apple GPUs and the CPU memory is shared: nothing to gain
     for epoch in range(1, cfg.epochs + 1):
         model.train()
         order = rng.permutation(len(train))
@@ -135,7 +190,7 @@ def fit(model, train: Pool, val: Pool, cfg: FitConfig, best_pt: Path, *, dev: st
                 break
             idx = order[i : i + cfg.batch]
             idx = np.sort(idx) if cfg.sort else idx
-            x, y, m = tensors(*train.batch(idx))
+            x, y, m = resident.batch(idx) if resident is not None else tensors(*train.batch(idx))
             x, y = augment(x, y)
             with torch.autocast(device_type=dev, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
                 logits = model(x)
@@ -176,7 +231,7 @@ def fit(model, train: Pool, val: Pool, cfg: FitConfig, best_pt: Path, *, dev: st
     if best_pt.is_file():
         model.load_state_dict(torch.load(best_pt, map_location=dev, weights_only=True))
     model.eval()
-    return Fit(history, best_epoch, best, stopped, dev, str(amp_dtype or torch.float32).removeprefix("torch."))
+    return Fit(history, best_epoch, best, stopped, dev, str(amp_dtype or torch.float32).removeprefix("torch."), resident is not None)
 
 
 def val_loss(model, val: Pool, dev: str, batch: int = 32) -> float:  # noqa: ANN001
@@ -197,4 +252,4 @@ def val_loss(model, val: Pool, dev: str, batch: int = 32) -> float:  # noqa: ANN
     return total / n
 
 
-__all__ = ["Epoch", "Fit", "FitConfig", "Part", "Pool", "fit", "val_loss"]
+__all__ = ["DevicePool", "Epoch", "Fit", "FitConfig", "Part", "Pool", "fit", "val_loss"]
