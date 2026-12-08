@@ -24,11 +24,17 @@ def particle_labels(spec: Any, image: np.ndarray, mask: np.ndarray | None = None
     """Final particles (labels of the region) of a particle measurement, as its measurement
     sees them: on its preprocessed region (``analysis.analysis_input``), the threshold or model,
     then the corrections."""
-    from vexel.packs.sem.analysis import RECIPES
-    from vexel.packs.sem.corrections import apply
-    from vexel.packs.sem.objects import particles
+    got = particle_annotation(spec, image, mask, crop_rows)
+    return got[0], got[3]
 
-    from vexel.packs.sem.analysis import analysis_input, particle_base_labels
+
+def particle_annotation(spec: Any, image: np.ndarray, mask: np.ndarray | None = None,
+                        crop_rows: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[int, int, int, int]]:  # fmt: skip
+    """(labels, class of each particle (index = label), painted background (bool), region) of a
+    particle measurement after its corrections (``particle_labels``)."""
+    from vexel.packs.sem.analysis import RECIPES, analysis_input, particle_base_labels, particle_classes
+    from vexel.packs.sem.corrections import apply_full
+    from vexel.packs.sem.objects import particles
 
     p = RECIPES["particles"].resolve(spec.params)
     a, m, (X0, Y0, X1, Y1) = analysis_input(spec, image, mask, crop_rows)  # with the measurement's own preprocessing
@@ -37,9 +43,33 @@ def particle_labels(spec: Any, image: np.ndarray, mask: np.ndarray | None = None
     if labels is None:
         labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
                            smooth=p["smooth"], mask=m)["labels"]  # fmt: skip
-    if spec.edits:
-        labels, _ = apply(labels, spec.edits, (X0, Y0))
-    return np.asarray(labels, np.int32), (X0, Y0, X1, Y1)
+    _names, cats, _bg = particle_classes(a, labels, p, spec)
+    got = apply_full(labels, spec.edits, (X0, Y0), cats)
+    return np.asarray(got.labels, np.int32), got.classes, got.background, (X0, Y0, X1, Y1)
+
+
+UNKNOWN = -1  # class maps: not annotated (no loss there)
+
+
+def class_map(labels: np.ndarray, classes: np.ndarray, background: np.ndarray, complete: bool) -> np.ndarray:
+    """(H, W) int16: 0 background, k the class of the particle there, ``UNKNOWN`` where nobody
+    said (only in a region not marked complete: in a complete one everything else is background)."""
+    out = np.full(labels.shape, 0 if complete else UNKNOWN, np.int16)
+    out[background] = 0
+    inside = labels > 0
+    out[inside] = np.asarray(classes, np.int16)[np.clip(labels[inside], 0, len(classes) - 1)]
+    return out
+
+
+def usable(spec: Any) -> str:
+    """How a training region can be used: "complete" (every particle outlined: trains and can be
+    held back for testing), "partial" (background painted somewhere: its particles and the painted
+    background train, the rest of it is unknown; never held back) or "" (not yet)."""
+    if spec.checked:
+        return "complete"
+    if any(e.get("kind") == "background" for e in spec.edits or []):
+        return "partial"
+    return ""
 
 
 def _region_image(spec: Any, res: Any, ms: Any) -> np.ndarray:
@@ -120,45 +150,66 @@ def label_source(spec: Any) -> str:
 
 
 def split_samples(ms: Any, image: np.ndarray, name: str = "") -> tuple[list[Any], list[Any], list[str]]:
-    """(training samples, held-back test samples, notes) from the record's complete training regions
-    and its corrected or checked particle measurements.
+    """(training samples, held-back test samples, notes) from the record's training regions and
+    its corrected or checked particle measurements.
 
-    Held back, never trained on: with three or more complete regions, the one in the middle by
-    particle count; with one or two, the right quarter of each region (when it is at least 96 px
-    wide). Corrected measurements of the whole image train only."""
+    Held back, never trained on (complete regions only): with three or more complete regions, the
+    one in the middle by particle count; with one or two, the right quarter of each region (when it
+    is at least 96 px wide). Partial regions (some particles and painted background, the rest
+    unknown) and corrected measurements of the whole image train only.
+
+    With two or more classes (``ms.classes``), or a partial region, each sample also has a class
+    map (``class_map``: -1 unknown, 0 background, k a class)."""
+    from vexel.packs.sem import classes as C
     from vexel.packs.sem import measure_io
     from vexel.train.bundle import Sample
 
     res = measure_io.processed(ms, image)
     crop = ms.image.get("crop_rows")
-    rois = [a for a in train_rois(ms) if a.checked]
+    multi = len(C.names(ms)) >= 2
+    rois = [a for a in train_rois(ms) if usable(a)]
     train, test, notes = [], [], []
-    per = []
+    per, partial = [], []
     for spec in rois:
-        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.seg, res.mask, crop)
+        labels, cls, bg, _box = particle_annotation(spec, res.seg, res.mask, crop)
         img = _region_image(spec, res, ms)
-        per.append((spec, labels, img, int(len(np.unique(labels)) - 1)))
+        complete = usable(spec) == "complete"
+        cmap = class_map(labels, cls, bg, complete) if (multi or not complete) else None
+        row = (spec, labels, img, int(len(np.unique(labels)) - 1), cmap)
+        (per if complete else partial).append(row)
+
+    def sample(img: np.ndarray, labels: np.ndarray, cmap: np.ndarray | None, note: str) -> Any:
+        return Sample(img, {"particles": labels}, note, {"particles": cmap} if cmap is not None else {})
+
     if len(per) >= 3:
         order = sorted(range(len(per)), key=lambda i: per[i][3])
         held = order[len(order) // 2]
-        for i, (spec, labels, img, n) in enumerate(per):
-            smp = Sample(img, {"particles": labels}, f"{name} 训练区域 A{spec.id} ({n} particles; labels: {label_source(spec)})".strip())
+        for i, (spec, labels, img, n, cmap) in enumerate(per):
+            smp = sample(img, labels, cmap, f"{name} 训练区域 A{spec.id} ({n} particles; labels: {label_source(spec)})".strip())
             (test if i == held else train).append(smp)
         notes.append(f"held back: training region A{per[held][0].id} ({per[held][3]} particles)")
     else:
-        for spec, labels, img, n in per:
+        for spec, labels, img, n, cmap in per:
             w = labels.shape[1]
             cut = int(round(w * (1 - TEST_FRACTION))) if w >= 96 else w
             src = label_source(spec)
-            train.append(Sample(img[:, :cut], {"particles": labels[:, :cut]}, f"{name} 训练区域 A{spec.id} left (labels: {src})".strip()))
+            train.append(sample(img[:, :cut], labels[:, :cut], None if cmap is None else cmap[:, :cut], f"{name} 训练区域 A{spec.id} left (labels: {src})".strip()))
             if cut < w:
-                test.append(Sample(img[:, cut:], {"particles": labels[:, cut:]}, f"{name} 训练区域 A{spec.id} right quarter (labels: {src})".strip()))
+                test.append(sample(img[:, cut:], labels[:, cut:], None if cmap is None else cmap[:, cut:],
+                                   f"{name} 训练区域 A{spec.id} right quarter (labels: {src})".strip()))  # fmt: skip
         if per:
             notes.append("held back: the right quarter of each training region")
+    for spec, labels, img, n, cmap in partial:
+        known = int((cmap >= 0).sum()) if cmap is not None else labels.size
+        train.append(sample(img, labels, cmap, f"{name} 训练区域 A{spec.id} partial ({n} particles, {known / labels.size:.0%} annotated; "
+                                               f"labels: {label_source(spec)})".strip()))  # fmt: skip
+    if partial:
+        notes.append(f"{len(partial)} partial region(s) train only: the unmarked part of them is left out")
     others = [a for a in annotated(ms) if a.purpose != "train"]
     for spec in others:
-        labels, (X0, Y0, X1, Y1) = particle_labels(spec, res.seg, res.mask, crop)
-        train.append(Sample(_region_image(spec, res, ms), {"particles": labels}, f"{name} A{spec.id} corrected".strip()))
+        labels, cls, bg, _box = particle_annotation(spec, res.seg, res.mask, crop)
+        cmap = class_map(labels, cls, bg, True) if multi else None
+        train.append(sample(_region_image(spec, res, ms), labels, cmap, f"{name} A{spec.id} corrected".strip()))
     return train, test, notes
 
 
@@ -249,5 +300,5 @@ def evaluate(pred: np.ndarray, truth: np.ndarray, iou: float = 0.5) -> dict[str,
             "objects": n_true}  # fmt: skip
 
 
-__all__ = ["TEST_FRACTION", "annotated", "bundle_from_files", "evaluate", "missing_candidates", "particle_labels", "samples",
-           "split_samples", "train_rois"]
+__all__ = ["TEST_FRACTION", "UNKNOWN", "annotated", "bundle_from_files", "class_map", "evaluate", "missing_candidates", "particle_annotation",
+           "particle_labels", "samples", "split_samples", "train_rois", "usable"]

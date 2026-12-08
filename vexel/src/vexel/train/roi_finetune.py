@@ -41,6 +41,7 @@ import numpy as np
 
 from vexel.runtime.instances import score, targets, to_instances
 from vexel.train.job import ARCHS
+from vexel.train.run import class_output
 from vexel.train.tasks import TASKS
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
@@ -60,6 +61,7 @@ class RoiSample:
     labels: np.ndarray  # (H, W) int32 instances of the task's first head, or (k, H, W): one plane per head; 0 = background
     note: str = ""
     annotated: tuple[bool, ...] | None = None  # which heads were outlined (default: every plane given)
+    classes: np.ndarray | None = None  # (H, W) class map of the first head: -1 unknown, 0 background, k class k (vexel.packs.sem.annotate)
 
     def planes(self) -> np.ndarray:
         """Labels as (k_given, H, W)."""
@@ -98,6 +100,7 @@ class RoiTrainConfig:
     min_area: int | None = None  # smallest object of the first head (default: the task's)
     base_model_ref: str | None = None
     register_model: bool = True
+    classes: tuple[str, ...] = ()  # names of the first head's classes 1..; two or more: the model gets a class output
     amp: bool = True  # mixed precision where it helps (vexel.train.run.precision)
 
     def validate(self) -> None:
@@ -125,6 +128,8 @@ class RoiTrainConfig:
             raise ValueError(f"max_seconds must be in [5, 600], got {self.max_seconds}")
         if self.device not in ALLOWED_DEVICES:
             raise ValueError(f"device must be one of {ALLOWED_DEVICES}, got {self.device!r}")
+        if len(self.classes) > 16 or len(set(self.classes)) != len(self.classes):
+            raise ValueError("classes: at most 16 different names")
 
 
 @dataclass
@@ -268,24 +273,34 @@ def rasterize_polygons_to_instances(
 
 
 def split_roi_samples(rois: list[RoiSample]) -> tuple[list[RoiSample], list[RoiSample], list[str]]:
-    """Leak-free spatial hold-out split matching ``vexel.packs.sem.annotate.split_samples``."""
-    valid = [r for r in rois if r.image.size > 0 and r.planes().shape[-2:] == r.image.shape[-2:] and int(r.labels.max()) > 0]
-    if not valid:
+    """Leak-free spatial hold-out split matching ``vexel.packs.sem.annotate.split_samples``.
+    Regions annotated in part (unknown pixels in their class map) always train: scored on, their
+    unmarked particles would count as false detections."""
+
+    def says_something(r: RoiSample) -> bool:  # an instance, or (a partial region) painted background
+        return int(r.labels.max()) > 0 or (r.classes is not None and bool((r.classes == 0).any()))
+
+    def partial(r: RoiSample) -> bool:
+        return r.classes is not None and bool((r.classes < 0).any())
+
+    valid = [r for r in rois if r.image.size > 0 and r.planes().shape[-2:] == r.image.shape[-2:] and says_something(r)]
+    if not any(int(r.labels.max()) > 0 for r in valid):
         raise ValueError("No valid training ROIs with at least one annotated instance.")
 
-    train_list: list[RoiSample] = []
+    train_list: list[RoiSample] = [r for r in valid if partial(r)]
     val_list: list[RoiSample] = []
-    notes: list[str] = []
+    notes: list[str] = [f"{len(train_list)} partly annotated region(s) train only."] if train_list else []
+    full = [r for r in valid if not partial(r)]
 
-    if len(valid) >= 3:
-        counts = [r.instances() for r in valid]
-        order = sorted(range(len(valid)), key=lambda i: counts[i])
+    if len(full) >= 3:
+        counts = [r.instances() for r in full]
+        order = sorted(range(len(full)), key=lambda i: counts[i])
         held_idx = order[len(order) // 2]
-        for i, r in enumerate(valid):
+        for i, r in enumerate(full):
             (val_list if i == held_idx else train_list).append(r)
-        notes.append(f"Held back ROI {valid[held_idx].roi_id} ({counts[held_idx]} instances) for unseen validation.")
+        notes.append(f"Held back ROI {full[held_idx].roi_id} ({counts[held_idx]} instances) for unseen validation.")
     else:
-        for r in valid:
+        for r in full:
             w = r.labels.shape[-1]
             cut = int(round(w * (1.0 - TEST_FRACTION))) if w >= 96 else w
             x0, y0, x1, y1 = r.box
@@ -294,11 +309,15 @@ def split_roi_samples(rois: list[RoiSample]) -> tuple[list[RoiSample], list[RoiS
             if cut < w and int(left_lab.max()) > 0:
                 # the strip is held back even when it holds no particle: it still tests false detections.
                 # (Never the same pixels in both lists: validating on training data hides overfitting.)
-                train_list.append(RoiSample(f"{r.roi_id}_train", (x0, y0, x0 + cut, y1), r.image[..., :cut], left_lab, r.note, r.annotated))
-                val_list.append(RoiSample(f"{r.roi_id}_val", (x0 + cut, y0, x1, y1), r.image[..., cut:], right_lab, r.note, r.annotated))
+                cm = r.classes
+                train_list.append(RoiSample(f"{r.roi_id}_train", (x0, y0, x0 + cut, y1), r.image[..., :cut], left_lab, r.note, r.annotated,
+                                            None if cm is None else cm[:, :cut]))  # fmt: skip
+                val_list.append(RoiSample(f"{r.roi_id}_val", (x0 + cut, y0, x1, y1), r.image[..., cut:], right_lab, r.note, r.annotated,
+                                          None if cm is None else cm[:, cut:]))  # fmt: skip
             else:
                 train_list.append(r)
-        notes.append("Held back the right 25% spatial strip of each ROI (where >=96 px wide) for validation.")
+        if full:
+            notes.append("Held back the right 25% spatial strip of each ROI (where >=96 px wide) for validation.")
     if not val_list:
         val_list = list(train_list)
         notes.append("No region wide enough to hold a strip back: validation reuses the training regions (scores are optimistic).")
@@ -342,9 +361,13 @@ def _sample_roi_crops(
     *,
     boundary_focus_ratio: float = 0.5,
     heads: int = 1,
+    extras: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Extract ``(N, C, P, P)`` inputs, ``(N, 3 k, P, P)`` instance targets for the task's ``heads``
-    and the ``(N, k)`` mask of annotated heads, with boundary focus (on any annotated head's outline)."""
+    (``extras``: then the two ``vexel.train.run.class_extras`` channels of the first head) and the
+    ``(N, k)`` mask of annotated heads, with boundary focus (on any annotated head's outline)."""
+    from vexel.train.run import class_extras
+
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
     ms: list[np.ndarray] = []
@@ -358,6 +381,12 @@ def _sample_roi_crops(
             img = img[None]
         h, w = img.shape[-2:]
         tmap = np.concatenate([targets(lab[j]) if j < len(lab) and mask[j] else np.zeros((3, h, w), np.float32) for j in range(heads)])
+        if extras:
+            cm = None
+            if r.classes is not None:
+                ph, pw = h - r.classes.shape[0], w - r.classes.shape[1]
+                cm = np.pad(r.classes, ((0, ph), (0, pw)), mode="symmetric") if ph or pw else r.classes
+            tmap = np.concatenate([tmap, class_extras(cm, (h, w))])
         edge = np.zeros((h, w), bool)
         for j in range(heads):
             if mask[j]:
@@ -548,7 +577,7 @@ def _normalise_rois(rois: list[RoiSample], already_normalised: bool, full_image_
     for r, im in zip(rois, imgs):
         chans = im if multi else im[None]
         n = np.stack([np.clip((ch - lo) / max(float(hi - lo), 1e-6), -0.5, 1.5) for ch, (lo, hi) in zip(chans, levels)]).astype(np.float32)
-        out.append(RoiSample(r.roi_id, r.box, n if multi else n[0], r.labels.astype(np.int32), r.note, r.annotated))
+        out.append(RoiSample(r.roi_id, r.box, n if multi else n[0], r.labels.astype(np.int32), r.note, r.annotated, r.classes))
     return out
 
 
@@ -574,16 +603,40 @@ def _roi_scores(model, rois: list[RoiSample], dev: str, areas: tuple[int, ...], 
     return out
 
 
+def class_accuracy(model, rois: list[RoiSample], dev: str, area: int, k_heads: int, n_cls: int) -> float | None:  # noqa: ANN001
+    """Share of the outlined particles (of a known class) whose found particle (IoU >= 0.5) has
+    the right class; None without classes."""
+    from vexel.runtime.instances import instance_classes
+
+    right = total = 0
+    for r in rois:
+        if r.classes is None or n_cls < 2:
+            continue
+        maps = _predict_single_roi(model, r.image, dev)
+        truth = r.planes()[0]
+        found = to_instances(maps[:3], min_area=area)
+        got = instance_classes(found, maps[3 * k_heads : 3 * k_heads + n_cls])
+        for t in np.unique(truth[truth > 0]):
+            obj = truth == t
+            c = np.bincount(r.classes[obj][r.classes[obj] > 0]).argmax() if (r.classes[obj] > 0).any() else 0
+            if not c:
+                continue
+            total += 1
+            f = np.bincount(found[obj]).argmax()
+            if f and ((found == f) & obj).sum() / ((found == f) | obj).sum() >= 0.5 and got[f] == c:
+                right += 1
+    return right / total if total else None
+
+
 def _load_base(model, ckpt_path: Path, dev: str) -> list[str]:  # noqa: ANN001
     """Copy every weight whose shape matches (a base model with other heads or channels still
-    gives its encoder); returns what was left at its initial value."""
+    gives its encoder; with other classes, the leading outputs of the last layer:
+    ``vexel.train.run.load_partial``); returns what was left at its initial value."""
     import torch
 
-    state = torch.load(ckpt_path, map_location=dev, weights_only=True)
-    own = model.state_dict()
-    use = {k: v for k, v in state.items() if k in own and own[k].shape == v.shape}
-    model.load_state_dict(use, strict=False)
-    return sorted(k for k in own if k not in use)
+    from vexel.train.run import load_partial
+
+    return load_partial(model, torch.load(ckpt_path, map_location=dev, weights_only=True))
 
 
 def finetune_from_rois(
@@ -617,9 +670,11 @@ def finetune_from_rois(
             raise ValueError(f"task {config.task} takes {task.channels} channel(s); region {r.roi_id} has {c}")
 
     train_rois, val_rois, split_notes = split_roi_samples(norm_rois)
+    n_cls = len(config.classes) if len(config.classes) >= 2 else 0
+    extras = n_cls > 0 or any(r.classes is not None for r in norm_rois)
     rng = np.random.default_rng(config.seed)
-    xt, yt, mt = _sample_roi_crops(train_rois, patch, config.crops_per_roi, rng, boundary_focus_ratio=0.55, heads=k)
-    xv, yv, mv = _sample_roi_crops(val_rois, patch, max(4, config.crops_per_roi // 2), rng, boundary_focus_ratio=0.35, heads=k)
+    xt, yt, mt = _sample_roi_crops(train_rois, patch, config.crops_per_roi, rng, boundary_focus_ratio=0.55, heads=k, extras=extras)
+    xv, yv, mv = _sample_roi_crops(val_rois, patch, max(4, config.crops_per_roi // 2), rng, boundary_focus_ratio=0.35, heads=k, extras=extras)
     missing = [task.heads[j] for j in range(k) if not mt[:, j].any()]
     if missing:
         split_notes.append(f"No region outlines {', '.join(missing)}: that head is not trained here.")
@@ -629,7 +684,7 @@ def finetune_from_rois(
         torch.cuda.reset_peak_memory_stats()
 
     # Build the task's U-Net, optionally warm-start from a checkpoint safely (`weights_only=True`), then attach LoRA
-    model = build(config.arch, out_channels=task.out_channels, lora_rank=0, in_channels=task.channels).to(dev)
+    model = build(config.arch, out_channels=task.out_channels + n_cls, lora_rank=0, in_channels=task.channels).to(dev)
     ckpt_path = _resolve_base_checkpoint(config.base_model_ref)
     if ckpt_path is not None:
         fresh = _load_base(model, ckpt_path, dev)
@@ -677,6 +732,9 @@ def finetune_from_rois(
 
     # Final held-out object-level benchmark across validation ROIs
     final_scores = _roi_scores(model, val_rois, dev, areas, task.heads)
+    acc = class_accuracy(model, val_rois, dev, areas[0], k, n_cls)
+    if acc is not None:
+        final_scores["class_accuracy"] = round(acc, 4)
 
     peak_vram_mb = (
         float(torch.cuda.max_memory_allocated()) / (1024.0 * 1024.0) if dev == "cuda" else 0.0
@@ -708,7 +766,7 @@ def finetune_from_rois(
             "activation": "sigmoid",
             "min_area_px": list(areas),
             "postprocess": "vexel.runtime.instances.to_instances",
-        },
+        } | class_output(list(config.classes)),
         description=(
             f"Phase 2 ROI fine-tuned U-Net ({config.arch}, lora_rank={config.lora_rank}, "
             f"freeze_encoder={config.freeze_encoder}); held-out F1={final_scores.get('f1', 0):.3f}, "
@@ -799,6 +857,7 @@ __all__ = [
     "RoiSample",
     "RoiTrainConfig",
     "RoiTrainResult",
+    "class_accuracy",
     "finetune_from_rois",
     "rasterize_polygons_to_instances",
     "resolve_device",

@@ -193,8 +193,10 @@ class TrainJob(QObject):
 
     def __init__(self, samples: list[Any], *, license: str, customer: bool, quality: str = "quick", base: tuple[str, str] | None = None,
                  job_id: str | None = None, test: list[Any] | None = None, classical: list[Any] | None = None,
-                 base_ref: str | None = None, consent: bool = False, task: str = "sem_particles", bundle: Any = None) -> None:  # fmt: skip
+                 base_ref: str | None = None, consent: bool = False, task: str = "sem_particles", bundle: Any = None,
+                 classes: list[str] | None = None) -> None:  # fmt: skip
         super().__init__()
+        self.classes = list(classes or [])  # the particle classes (two or more: the model gets a class output)
         self.task = task  # "sem_particles" (the SEM window) or "droplet_cells" (the review window)
         self.bundle = bundle  # a ready ``vexel.train.bundle.Bundle`` (droplets: the corrected frames); SEM builds it from ``samples``
         self.samples, self.license, self.customer = samples, license, customer
@@ -220,7 +222,10 @@ class TrainJob(QObject):
         except Cancelled:
             self.failed.emit("已取消")
         except Exception as e:  # noqa: BLE001 - shown in the panel
-            self.failed.emit(f"{type(e).__name__}: {e}")
+            why = f"{type(e).__name__}: {e}"
+            if "not a vexel-train-bundle/1 bundle" in why:  # a worker deployed before bundle format 2
+                why = "在线训练用的 Vexel 版本太旧，不认识带类别或部分标注的数据：请重新部署（deploy/train/modal_app.py）后再试。" + why
+            self.failed.emit(why)
 
     def _run(self) -> dict[str, Any]:
         if self.quality == "cloud":
@@ -253,12 +258,14 @@ class TrainJob(QObject):
 
         epochs, crops, limit = FINETUNE[self.quality]
         rois = [RoiSample(f"r{i}", (0, 0, smp.image.shape[1], smp.image.shape[0]), np.asarray(smp.image, np.float32),
-                          np.asarray(smp.labels["particles"], np.int32), smp.note) for i, smp in enumerate(self.samples)]  # fmt: skip
+                          np.asarray(smp.labels["particles"], np.int32), smp.note, classes=smp.classes.get("particles"))
+                for i, smp in enumerate(self.samples)]  # fmt: skip
         arch = arch_of_checkpoint(_resolve_base_checkpoint(self.base_ref)) or "unet_s"  # fine-tuning keeps the base model's network
         est = finetune_minutes(len(rois), crops, epochs, 192, arch)
         self.progress.emit(f"预计约 {max(est, 0.1):.1f} 分钟（{local_device_label()}，{arch}；最多 {limit / 60:.0f} 分钟）")
         cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch=arch, epochs=epochs, patch_size=192,
-                             crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True)  # fmt: skip
+                             crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True,
+                             classes=tuple(self.classes))  # fmt: skip
         cancel = threading.Event()
         self._cancel_event = cancel
 
@@ -292,7 +299,8 @@ class TrainJob(QObject):
         home = train_home()
         (home / "bundles").mkdir(parents=True, exist_ok=True)
         bundle_path = home / "bundles" / f"{self.job_id}.zip"
-        bundle = self.bundle or Bundle("sem_particles", ["particles"], self.license, self.customer, self.samples, "SEM window")
+        bundle = self.bundle or Bundle("sem_particles", ["particles"], self.license, self.customer, self.samples, "SEM window",
+                                       {"particles": self.classes} if len(self.classes) >= 2 else {})  # fmt: skip
         sha = write(bundle_path, bundle)
         from vexel.train.speed import local_device_label
 
@@ -358,12 +366,41 @@ def score_on_test(ref: str, test: list[Any], classical: list[Any]) -> dict[str, 
 
     model = load_model(ref)
     got_m, got_c = [], []
+    right = total = 0
     for smp, cl in zip(test, classical):
         truth = smp.labels["particles"]
         n = max(1, int(len(np.unique(truth)) - 1))
-        got_m.append((evaluate(model.instances(np.asarray(smp.image, np.float32), 0), truth), n))
+        img = np.asarray(smp.image, np.float32)
+        found = model.instances(img, 0)
+        got_m.append((evaluate(found, truth), n))
         got_c.append((evaluate(cl, truth), n))
-    return {"model": _pool(got_m), "classical": _pool(got_c), "samples": len(test)}
+        cm = smp.classes.get("particles") if getattr(smp, "classes", None) else None
+        if cm is not None and getattr(model, "classes", None):
+            r, t = _class_hits(truth, cm, found, model.instance_classes(img, found))
+            right, total = right + r, total + t
+    out = {"model": _pool(got_m), "classical": _pool(got_c), "samples": len(test)}
+    if total:
+        out["class_accuracy"] = right / total
+    return out
+
+
+def _class_hits(truth: Any, cmap: Any, found: Any, found_cls: Any) -> tuple[int, int]:
+    """(outlined particles of a known class whose found particle (IoU >= 0.5) has that class,
+    outlined particles of a known class)."""
+    import numpy as np
+
+    right = total = 0
+    for t in np.unique(truth[truth > 0]):
+        obj = truth == t
+        cls = cmap[obj]
+        if not (cls > 0).any():
+            continue
+        c = int(np.bincount(cls[cls > 0]).argmax())
+        total += 1
+        f = int(np.bincount(found[obj]).argmax())
+        if f and ((found == f) & obj).sum() / ((found == f) | obj).sum() >= 0.5 and int(found_cls[f]) == c:
+            right += 1
+    return right, total
 
 
 def history_path() -> Path:

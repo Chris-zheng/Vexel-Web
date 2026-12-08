@@ -209,7 +209,8 @@ def test_bundle_round_trip_and_mirrored_crops(tmp_path):
         read(tmp_path / "b.zip", task="sem_particles")
     with pytest.raises(BundleError, match="license"):
         write(tmp_path / "c.zip", Bundle("droplet_cells", [], " ", False, b.samples))
-    (c_img, c_lab), = crops(back, 128, np.random.default_rng(1), 1)
+    (c_img, c_lab, c_cls), = crops(back, 128, np.random.default_rng(1), 1)
+    assert c_cls == {}  # format 1: no class maps
     assert c_img.shape == (128, 128) and c_lab["droplets"].max() > 2  # mirrored droplets are objects too
     ids = np.unique(c_lab["droplets"])[1:]
     from scipy import ndimage as ndi

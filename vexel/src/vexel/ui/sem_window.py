@@ -263,6 +263,18 @@ class _PlanJob(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+def _framed(an: Any) -> list[Any]:
+    """An analysis's shapes for the canvas, its region frame (the first shape, see
+    ``analysis.run``) marked "frame": drawn as a bold outline, never filled. With the person's
+    classes (``an.extra["classes"]``) its particles are "classed": their class colour in every style."""
+    shapes = list(an.shapes)
+    if shapes and an.extra.get("region") is not None and shapes[0][0] == "polygon" and len(shapes[0][1]) == 4:
+        shapes[0] = ("frame", *shapes[0][1:])
+    if an.extra.get("classes"):
+        shapes = [("classed", *sh[1:]) if sh[0] == "polygon" else sh for sh in shapes]
+    return shapes
+
+
 class _RecommendJob(QObject):
     """The 推荐 tag's offline recognition, away from the window (about 1 s at 50 MP)."""
 
@@ -2832,7 +2844,7 @@ class SemWindow(QMainWindow):
         self._brush_discard()
         if b is None or not b["mask"].any():
             return []
-        if b.get("tool") in ("fix_brush", "fix_brush_erase"):
+        if b.get("tool") in ("fix_brush", "fix_brush_erase", "fix_background"):
             mask = ndi.binary_fill_holes(b["mask"]) if b["tool"] == "fix_brush" else b["mask"]
             lab, n = ndi.label(mask)
             done = []
@@ -2842,8 +2854,14 @@ class SemWindow(QMainWindow):
                     continue
                 outline = self._prompt_outline(piece)
                 if len(outline) >= 3:
-                    edit = ({"kind": "add", "polygon": [tuple(q) for q in outline], "source": "brush"} if b["tool"] == "fix_brush"
-                            else {"kind": "erase", "polygon": [tuple(q) for q in outline]})  # fmt: skip
+                    kind = {"fix_brush": "add", "fix_brush_erase": "erase", "fix_background": "background"}[b["tool"]]
+                    edit = {"kind": kind, "polygon": [tuple(q) for q in outline]} | ({"source": "brush"} if kind == "add" else {})
+                    if kind == "background":  # a ring painted around a particle leaves the particle alone
+                        inner, nh = ndi.label(ndi.binary_fill_holes(piece) & ~piece)
+                        holes = [self._prompt_outline(inner == j) for j in range(1, nh + 1)]
+                        holes = [[tuple(q) for q in h] for h in holes if len(h) >= 3]
+                        if holes:
+                            edit["holes"] = holes
                     done.append(self.add_particle_edit(edit))
             if not done:
                 self.say(tr("涂的区域太小"))
@@ -2950,6 +2968,8 @@ class SemWindow(QMainWindow):
         except ValueError as e:
             self.say(tr(f"无法修正：{e}"))
             return None
+        if edit.get("kind") == "add" and "cls" not in edit and len(self._class_names()) >= 2:
+            edit = {**edit, "cls": self.current_class()}  # an added particle has the chosen class
         self._push_undo()
         spec.edits.append({k: v for k, v in edit.items() if v is not None})
         self._auto_select = spec.id
@@ -3017,7 +3037,7 @@ class SemWindow(QMainWindow):
         self.train_start_btn.setVisible(not (hasattr(self, "train_section") and self.train_section.isVisibleTo(self) and self.train_section.is_open()))
         self.train_start_btn.setText(tr("再训练…") if ref is not None and self._has_training_data() else tr("用颗粒训练模型…"))
 
-    ANNOTATE_TOOLS = [("fix_outline", "SAM 点选"), ("fix_brush", "画笔"), ("fix_brush_erase", "擦除"), ("fix_delete", "删除")]
+    ANNOTATE_TOOLS = [("fix_outline", "SAM 点选"), ("fix_brush", "画笔"), ("fix_background", "背景"), ("fix_brush_erase", "擦除"), ("fix_delete", "删除")]
     ANNOTATE_MORE = [("fix_draw", "画轮廓添加"), ("fix_merge", "合并"), ("fix_split", "切开"), ("fix_erase", "圈出擦除")]
     MIN_TRAIN_ROIS = 3
 
@@ -3061,17 +3081,52 @@ class SemWindow(QMainWindow):
             sc.setContext(Qt.ShortcutContext.WidgetShortcut)
             sc.activated.connect(lambda: self.delete_training_roi())
         # ② outlining the particles of the selected region
-        ts.addWidget(self._step_head("②", "标注颗粒", "选中一个区域，把里面的颗粒全部标出来：SAM 点选（点一下颗粒）、画笔涂出漏掉的，擦除或删除多余的。"
-                                                   "区域里没标的都会被当成背景学进去，所以每个区域都要标全。“检查漏圈”用其他方法找可能漏掉的颗粒。"))  # fmt: skip
-        grid = QHBoxLayout()
+        ts.addWidget(self._step_head("②", "标注颗粒", "选中一个区域，标出里面的颗粒：先选类别，再 SAM 点选（点一下颗粒）、画笔涂出漏掉的，擦除或删除多余的。"
+                                                   "标完的区域（点“本区域已标完”）里没标的都当作背景。没标完的区域也能用：用“背景”画笔涂出确定是背景的地方，"
+                                                   "没涂也没标的部分不参与训练。“改类别”点一下颗粒，把它改成当前类别。“检查漏圈”用其他方法找可能漏掉的颗粒。"))  # fmt: skip
+        krow = QHBoxLayout()
+        krow.addWidget(QLabel(tr("类别")))
+        self.class_pick = QComboBox()
+        self.class_pick.setToolTip(tr("新标出的颗粒属于这个类别；背景总是有的（类别 0）。数字键 1–9 也可以切换"))
+        self.class_pick.currentIndexChanged.connect(lambda *_: self._class_chosen())
+        self.class_pick.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.class_pick.setMinimumContentsLength(6)
+        krow.addWidget(self.class_pick, 1)
+        cb = QPushButton(tr("改类别"))
+        cb.setCheckable(True)
+        cb.setToolTip(TOOL_HINTS["fix_classify"])
+        cb.toggled.connect(lambda on: self._fix_toggled("fix_classify", on))
+        krow.addWidget(cb)
+        kmore = QToolButton()
+        kmore.setText("…")
+        kmore.setToolTip(tr("管理类别"))
+        kmore.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        kmenu = QMenu(kmore)
+        kmenu.addAction(tr("添加类别…"), lambda: self.add_class())
+        kmenu.addAction(tr("重命名当前类别…"), lambda: self.rename_class())
+        kmenu.addAction(tr("删除当前类别…"), lambda: self.remove_class())
+        kmore.setMenu(kmenu)
+        krow.addWidget(kmore)
+        ts.addLayout(krow)
+        for n in range(1, 10):
+            ksc = QShortcut(QKeySequence(str(n)), self.train_page)
+            ksc.setContext(Qt.ShortcutContext.WindowShortcut)
+            ksc.activated.connect(lambda k=n: self._class_key(k))
+        from qtpy.QtWidgets import QGridLayout
+
+        grid = QGridLayout()
+        grid.setSpacing(4)
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
         self.annot_buttons: dict[str, QPushButton] = {}
-        for tool, label in self.ANNOTATE_TOOLS:
+        for i, (tool, label) in enumerate(self.ANNOTATE_TOOLS):
             b = QPushButton(tr(label))
             b.setCheckable(True)
             b.setToolTip(TOOL_HINTS[tool])
             b.toggled.connect(lambda on, t=tool: self._fix_toggled(t, on))
-            grid.addWidget(b)
+            grid.addWidget(b, i // 3, i % 3)
             self.annot_buttons[tool] = b
+        self.annot_buttons["fix_classify"] = cb  # in the class row, enabled with the others
         more = QToolButton()
         more.setText(tr("更多"))
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -3079,7 +3134,9 @@ class SemWindow(QMainWindow):
         for tool, label in self.ANNOTATE_MORE:
             menu.addAction(tr(label), lambda t=tool: self.set_tool(t))
         more.setMenu(menu)
-        grid.addWidget(more)
+        more.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        n = len(self.ANNOTATE_TOOLS)
+        grid.addWidget(more, n // 3, n % 3)
         ts.addLayout(grid)
         crow = QHBoxLayout()
         self.roi_check_btn = QPushButton(tr("检查漏圈"))
@@ -3209,6 +3266,7 @@ class SemWindow(QMainWindow):
         if train:
             self.clear_live_preview()
             self._train_hint = True
+            self._adopt_shared_classes()
         elif self.view.tool in ("train_roi",) or self.view.tool.startswith("fix_"):
             self.set_tool("pan")
         self._redraw_auto()
@@ -3216,6 +3274,21 @@ class SemWindow(QMainWindow):
         if train and self.ms is not None and not self._rois() and self.view.tool != "train_roi":
             self.set_tool("train_roi")
             self.say(tr("框选一个训练区域（约 10–30 个颗粒）：在图上点两个对角"))
+
+    def _adopt_shared_classes(self) -> None:
+        """A record without its own classes starts from the list last used on this computer (so
+        images annotated one after another name the same classes)."""
+        from vexel.packs.sem.classes import shared
+
+        if self.ms is not None and not self.ms.classes:
+            got = shared()
+            if len(got) >= 2:
+                self.ms.classes = list(got)
+                for a in self.ms.analyses:
+                    if a.recipe == "particles" and a.purpose == "train":
+                        a.classes = list(got)
+                self._changed()
+        self._sync_class_pick()
 
     def _auto_shapes(self) -> list[Any]:
         """The automatic measurements drawn on the image: on 标注与训练 only the training regions,
@@ -3229,15 +3302,18 @@ class SemWindow(QMainWindow):
             inside = lambda pt: any(b[0] <= pt[0] <= b[2] and b[1] <= pt[1] <= b[3] for b in boxes)  # noqa: E731
             an = next((a for a in self.analyses if a.spec.id == src.id and not a.error), None)
             if an is not None:
-                out += [sh for sh in an.shapes if sh[0] != "polygon" or not inside(sh[3])]
+                out += [sh for sh in _framed(an) if sh[0] != "polygon" or not inside(sh[3])]
         for an in self.analyses:
             if an.error or (an.spec.purpose == "train") != train:
                 continue
+            shapes = _framed(an)
             if sel is None:
-                out += an.shapes
-            else:  # the selected region: its frame and its particles stand out; the others step back
-                colour = ROI_SELECTED if an.spec.id == sel.id else ROI_OTHER
-                out += [(kind, geom, colour, anchor, label) for kind, geom, _c, anchor, label in an.shapes]
+                out += shapes
+            else:  # the selected region: its frame and its particles stand out (in their class colours); the others step back
+                mine = an.spec.id == sel.id
+                colour = ROI_SELECTED if mine else ROI_OTHER
+                out += [(kind, geom, c if mine and kind in ("classed", "polyline") else colour, anchor, label)
+                        for kind, geom, c, anchor, label in shapes]  # fmt: skip
         return out
 
     def _redraw_auto(self) -> None:
@@ -3337,11 +3413,140 @@ class SemWindow(QMainWindow):
         return train_rois(self.ms) if self.ms is not None else []
 
     def _has_training_data(self) -> bool:
-        from vexel.packs.sem.annotate import annotated
+        """At least MIN_TRAIN_ROIS usable training regions (complete, or partial: some particles
+        and some painted background), one of them complete (only complete ones are held back)."""
+        from vexel.packs.sem.annotate import usable
 
         if self.ms is None:
             return False
-        return sum(r.checked for r in self._rois()) >= self.MIN_TRAIN_ROIS
+        use = [usable(r) for r in self._rois()]
+        return sum(bool(u) for u in use) >= self.MIN_TRAIN_ROIS and "complete" in use
+
+    # -- particle classes (vexel.packs.sem.classes) ---------------------------------------------------
+
+    def _class_names(self) -> list[str]:
+        from vexel.packs.sem.classes import names
+
+        return names(self.ms) if self.ms is not None else ["颗粒"]
+
+    def current_class(self) -> int:
+        """The class (1..) new particles get."""
+        k = self.class_pick.currentData() if hasattr(self, "class_pick") else None
+        return int(k) if k else 1
+
+    def select_class(self, k: int) -> bool:
+        i = self.class_pick.findData(int(k))
+        if i < 0:
+            return False
+        self.class_pick.setCurrentIndex(i)
+        return True
+
+    def _class_key(self, k: int) -> None:
+        if self.seg_page_name == "train" and self.select_class(k):
+            self.statusBar().showMessage(tr(f"当前类别：{self._class_names()[k - 1]}"), 3000)
+
+    def _class_chosen(self) -> None:
+        if getattr(self, "_class_sync", False):
+            return
+        self._chosen_class = self.current_class()
+
+    def _sync_class_pick(self) -> None:
+        """The class list in ② (with each class's colour)."""
+        if not hasattr(self, "class_pick"):
+            return
+        from qtpy.QtGui import QColor, QIcon, QPixmap
+
+        from vexel.packs.sem.classes import colour
+
+        names = self._class_names()
+        want = min(max(getattr(self, "_chosen_class", 1), 1), len(names))
+        self._class_sync = True
+        self.class_pick.clear()
+        for k, n in enumerate(names, start=1):
+            pm = QPixmap(12, 12)
+            pm.fill(QColor(colour(k)))
+            self.class_pick.addItem(QIcon(pm), f"{k}  {tr(n)}", k)
+        self.class_pick.setCurrentIndex(want - 1)
+        self._pick_names = list(names)
+        self._class_sync = False
+
+    def set_classes(self, names: list[str], remap: dict[int, int] | None = None) -> list[str]:
+        """The record's classes (undoable); the particle measurements' corrections follow
+        (``remap``: old class -> new class, for a deleted class), and the list becomes the one new
+        records start from."""
+        from vexel.packs.sem.classes import check, set_shared
+
+        if self.ms is None:
+            return []
+        names = check(names)
+        self._push_undo()
+        self.ms.classes = [] if names == ["颗粒"] else list(names)
+        for a in self.ms.analyses:
+            if a.recipe != "particles":
+                continue
+            a.classes = list(names) if len(names) >= 2 else []
+            if remap:
+                for e in a.edits:
+                    if e.get("cls"):
+                        e["cls"] = remap.get(int(e["cls"]), int(e["cls"]))
+        try:
+            set_shared(names)
+        except OSError:
+            pass
+        self._changed()
+        self._sync_class_pick()
+        return names
+
+    def add_class(self, name: str | None = None) -> int | None:
+        """A new class (named in a dialog unless ``name``); it becomes the current one."""
+        names = self._class_names()
+        if name is None:
+            text, ok = QInputDialog.getText(self, tr("添加类别"), tr("新类别的名字（例如 团聚体、杂质、棒状颗粒）："))
+            if not ok or not text.strip():
+                return None
+            name = text.strip()
+        try:
+            self.set_classes(names + [name])
+        except ValueError as e:
+            self.say(tr(f"不能添加：{e}"))
+            return None
+        k = len(names) + 1
+        self._chosen_class = k
+        self.select_class(k)
+        self.say(tr(f"已添加类别 {k}：{name}。新标出的颗粒属于它；“改类别”可以改已有的颗粒"))
+        return k
+
+    def rename_class(self, name: str | None = None, k: int | None = None) -> bool:
+        names = self._class_names()
+        k = k or self.current_class()
+        if name is None:
+            text, ok = QInputDialog.getText(self, tr("重命名类别"), tr("新名字："), text=names[k - 1])
+            if not ok or not text.strip():
+                return False
+            name = text.strip()
+        new = list(names)
+        new[k - 1] = name
+        try:
+            self.set_classes(new)
+        except ValueError as e:
+            self.say(tr(f"不能重命名：{e}"))
+            return False
+        self.select_class(k)
+        return True
+
+    def remove_class(self, k: int | None = None, *, ask: bool = True) -> bool:
+        """Delete a class: its particles become class 1 (the first one cannot be deleted)."""
+        names = self._class_names()
+        k = k or self.current_class()
+        if k <= 1 or k > len(names):
+            self.say(tr("第一个类别不能删除（可以重命名）"))
+            return False
+        if ask and QMessageBox.question(self, tr("删除类别"), tr(f"删除类别“{names[k - 1]}”？属于它的颗粒改为“{names[0]}”（可撤销）")) != QMessageBox.StandardButton.Yes:
+            return False
+        remap = {k: 1} | {j: j - 1 for j in range(k + 1, len(names) + 1)}
+        self._chosen_class = 1
+        self.set_classes(names[: k - 1] + names[k:], remap)
+        return True
 
     def start_roi_annotation(self) -> None:
         """用颗粒训练模型: open the training section and draw a training region."""
@@ -3375,6 +3580,8 @@ class SemWindow(QMainWindow):
             spec = self.ms.add_analysis("particles", box, prep=prep, preset=self.recipe.currentData() if self._cur_recipe() == "particles" else "", **params)
             spec.outlines = O.store(np.zeros(self.image.shape[:2], np.int32))  # empty: nothing pre-filled
         spec.purpose = "train"
+        names = self._class_names()
+        spec.classes = list(names) if len(names) >= 2 else []
         spec.name = tr(f"训练区域 {len(self._rois())}") + (tr("（自动结果+修正）") if src is not None else "")
         self._auto_select = spec.id
         self._changed()
@@ -3461,6 +3668,10 @@ class SemWindow(QMainWindow):
         """The training section: its regions, what is still to do, and whether training can start."""
         if not hasattr(self, "train_section"):
             return
+        from vexel.packs.sem.annotate import usable
+
+        if getattr(self, "_pick_names", None) != self._class_names():
+            self._sync_class_pick()
         self._update_my_model_card()
         rois = self._rois()
         running = self._train_thread is not None
@@ -3471,7 +3682,8 @@ class SemWindow(QMainWindow):
             an = next((a for a in self.analyses if a.spec.id == r.id), None)
             n = int(an.value("particles") or 0) + int(an.value("at_border") or 0) if an is not None and not an.error else 0
             miss = self._roi_missing.get(r.id)
-            state = tr("已标完 ✓") if r.checked else tr("未完成")
+            u = usable(r)
+            state = tr("已标完 ✓") if u == "complete" else tr("部分标注（只训练）") if u == "partial" else tr("未完成")
             self.roi_list.addItem(tr(f"区域 {k} · {n} 个颗粒 · {state}") + (tr(f" · 可能漏圈 {miss}") if miss else ""))
             if sel is not None and r.id == sel.id:
                 self.roi_list.setCurrentRow(k - 1)
@@ -3479,9 +3691,9 @@ class SemWindow(QMainWindow):
         self.roi_list.setVisible(bool(rois))
         row_h = self.roi_list.sizeHintForRow(0) if rois else 24
         self.roi_list.setFixedHeight(min(4, max(1, len(rois))) * max(row_h, 20) + 2 * self.roi_list.frameWidth() + 4)
-        done = sum(r.checked for r in rois)
+        done = sum(bool(usable(r)) for r in rois)
         need = self.MIN_TRAIN_ROIS
-        self.roi_count.setText(tr(f"已标完 {done} / {need}") if rois else tr(f"至少 {need} 个"))
+        self.roi_count.setText(tr(f"可用 {done} / {need}") if rois else tr(f"至少 {need} 个"))
         for b in self.annot_buttons.values():
             b.setEnabled(sel is not None and not running)
         self.roi_check_btn.setEnabled(sel is not None and not running)
@@ -3497,8 +3709,10 @@ class SemWindow(QMainWindow):
             self.train_info.setText("")
         elif not rois:
             self.train_info.setText(tr("先框选第一个训练区域") + (tr("：区域里保留自动结果，删掉错的、补上漏的") if self._finetune_spec() is not None else ""))
-        elif sel is not None and not sel.checked:
-            self.train_info.setText(tr("标出这个区域里的全部颗粒，然后点“本区域已标完”"))
+        elif sel is not None and not usable(sel):
+            self.train_info.setText(tr("标出这个区域里的全部颗粒，然后点“本区域已标完”；只标一部分时，用“背景”画笔涂出确定是背景的地方"))
+        elif not ready and done >= need:
+            self.train_info.setText(tr("至少要有一个标完的区域（点“本区域已标完”）：用它检验新模型"))
         elif not ready:
             self.train_info.setText(tr(f"再框选 {need - done} 个不同的区域（密的、疏的、对比不同的）"))
         else:
@@ -3513,7 +3727,9 @@ class SemWindow(QMainWindow):
         from vexel.ui.train_panel import base_checkpoint, describe, estimate
 
         start = self.seg_model.currentData() or self._particle_model()
-        n = sum(r.checked for r in self._rois())
+        from vexel.packs.sem.annotate import usable
+
+        n = sum(bool(usable(r)) for r in self._rois())
         key = (self._train_quality_choice(), n, start)
         if getattr(self, "_train_estimate_cache", (None, ""))[0] != key:
             try:
@@ -3544,11 +3760,11 @@ class SemWindow(QMainWindow):
             QMessageBox.information(self, tr("训练模型"), tr(why))
             return None
         if self.ms is None or self.image is None or not self._has_training_data():
-            self.say(tr("还不能训练：至少要三个已标完的训练区域"))
+            self.say(tr("还不能训练：至少要三个可用的训练区域，其中一个标完"))
             return None
         train, test, notes = split_samples(self.ms, self.image, Path(self.path).name if self.path else "")
         if not train:
-            self.say(tr("还不能训练：至少要三个已标完的训练区域"))
+            self.say(tr("还不能训练：至少要三个可用的训练区域，其中一个标完"))
             return None
         if license is None:
             lic, ok = QInputDialog.getText(self, tr("训练模型"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
@@ -3577,8 +3793,9 @@ class SemWindow(QMainWindow):
                                 smooth=cp["smooth"])["labels"]  # fmt: skip
             classical.append(lab)
         start = self.seg_model.currentData() or self._particle_model()  # 继续微调: from the model shown in ②
+        names = self._class_names()
         job = TrainJob(train, license=license, customer=bool(customer), quality=quality, base=base_checkpoint(start), test=test,
-                       classical=classical, base_ref=start, consent=consent)  # fmt: skip
+                       classical=classical, base_ref=start, consent=consent, classes=names if len(names) >= 2 else None)  # fmt: skip
         self.train_result.hide()
         self.train_use_btn.hide()
         self.train_progress.setRange(0, 0)
@@ -3645,7 +3862,8 @@ class SemWindow(QMainWindow):
         if t:
             verdict = tr("已启用为我的模型") if res["enabled"] else tr("没有经典方法好：未启用（文件 → 模型 里仍可选用）")
             self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：留出区域上 F1 {t['model']['f1']:.2f}，"
-                                         f"经典方法 {t['classical']['f1']:.2f}；") + verdict)  # fmt: skip
+                                         f"经典方法 {t['classical']['f1']:.2f}；")
+                                      + (tr(f"类别正确率 {t['class_accuracy']:.0%}；") if t.get("class_accuracy") is not None else "") + verdict)  # fmt: skip
         else:
             self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：没有留出的区域，无法比较；已启用"))
         if res.get("cost_usd") is not None:
@@ -3949,7 +4167,7 @@ class SemWindow(QMainWindow):
             pts = [(float(x), float(y)) for x, y in points]
             edit = {"fix_delete": {"kind": "delete", "at": pts[0]}, "fix_merge": {"kind": "merge", "points": pts},
                     "fix_split": {"kind": "split", "line": pts}, "fix_draw": {"kind": "add", "polygon": pts, "source": "drawn"},
-                    "fix_erase": {"kind": "erase", "polygon": pts}}[tool]  # fmt: skip
+                    "fix_erase": {"kind": "erase", "polygon": pts}, "fix_classify": {"kind": "classify", "at": pts[0], "cls": self.current_class()}}[tool]  # fmt: skip
             self.add_particle_edit(edit)
             return
         if tool == "crop":

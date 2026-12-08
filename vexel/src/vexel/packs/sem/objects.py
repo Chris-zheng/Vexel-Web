@@ -382,7 +382,7 @@ def _measure_particles(a: np.ndarray, lab: np.ndarray, comp: np.ndarray, fg: np.
                          "feret_max": fmax, "feret_min": fmin, "feret_angle": fang, "perimeter": perim,
                          "circularity": float(min(4 * math.pi * area / perim**2, 1.0)) if perim else None,
                          "aspect_ratio": fmin / fmax if fmax else None, "solidity": solidity, "convexity": convexity,
-                         "grey": float(p.intensity_mean), "touching": touching, "outline": outline})  # fmt: skip
+                         "grey": float(p.intensity_mean), "touching": touching, "outline": outline, "label": int(p.label)})  # fmt: skip
     _classify(rows_out, solidity_min, outlier_k)
     d = np.array([r["eq_diameter"] for r in rows_out])
     summary: dict[str, Any] = {"particles": len(rows_out), "at_border": at_border}

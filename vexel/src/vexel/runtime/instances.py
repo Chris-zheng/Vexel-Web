@@ -216,6 +216,26 @@ def score(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> InstanceSco
                          diameter_error=float(np.median(derr)) if derr else 0.0)  # fmt: skip
 
 
+def instance_classes(labels: np.ndarray, class_probs: np.ndarray) -> np.ndarray:
+    """The class of each instance (index = label, 0 for the background) from a model's class
+    maps ((C, H, W) sigmoid outputs of C class logits, trained with softmax cross-entropy on
+    particle pixels): the class with the largest mean logit over the instance's pixels, 1..C."""
+    from scipy import ndimage as ndi
+
+    lab = np.asarray(labels, np.int64)
+    n = int(lab.max()) if lab.size else 0
+    out = np.zeros(n + 1, np.int32)
+    if n == 0 or len(class_probs) == 0:
+        out[1:] = 1
+        return out
+    p = np.clip(np.asarray(class_probs, np.float64), 1e-6, 1 - 1e-6)
+    logits = np.log(p) - np.log1p(-p)
+    idx = np.arange(1, n + 1)
+    means = np.stack([np.asarray(ndi.mean(lg, labels=lab, index=idx)) for lg in logits])  # (C, n)
+    out[1:] = np.nan_to_num(means, nan=-np.inf).argmax(0) + 1
+    return out
+
+
 def normalise(image: np.ndarray, sample: int = 1_000_000) -> np.ndarray:
     """The model's input: the whole image scaled by its 0.5 / 99.5 % levels (one scaling for the
     whole image, so tiles agree), float32 in about 0-1. A (C, H, W) image: each channel on its
@@ -277,4 +297,4 @@ class OnnxInstanceModel:
         return to_instances(m[3 * head : 3 * head + 3], **kw)
 
 
-__all__ = ["CHANNELS", "InstanceScore", "OnnxInstanceModel", "normalise", "score", "targets", "to_instances"]
+__all__ = ["CHANNELS", "InstanceScore", "OnnxInstanceModel", "instance_classes", "normalise", "score", "targets", "to_instances"]

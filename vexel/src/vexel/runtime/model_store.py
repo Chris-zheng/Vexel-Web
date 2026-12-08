@@ -117,6 +117,24 @@ class OnnxInstances:
         maps = self.predict(image)
         return to_instances(maps[3 * head : 3 * head + 3], min_area=self.min_area(head) if min_area is None else min_area)
 
+    @property
+    def classes(self) -> list[str]:
+        """Names of the particle classes the model tells apart (its class output, after the 3 maps
+        of each head; ``vexel.packs.sem.classes``); empty for a model with one class."""
+        got = [str(c) for c in (self.card.output.get("classes") or [])]
+        return got if len(got) >= 2 else []
+
+    def instance_classes(self, image: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        """The class (1..) of each instance of ``labels`` found on ``image`` (index = label)."""
+        from vexel.runtime.instances import instance_classes
+
+        k = 3 * len(self.heads)
+        c = len(self.classes)
+        maps = self.predict(image)
+        if not c or maps.shape[0] < k + c:
+            return instance_classes(labels, maps[:0])
+        return instance_classes(labels, maps[k : k + c])
+
 
 def _loader(card: ModelCard) -> Any:
     if card.task == "segment.prompt":

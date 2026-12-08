@@ -70,34 +70,72 @@ def precision(dev: str, amp: bool = True):  # noqa: ANN201 (a torch dtype or Non
     return torch.bfloat16
 
 
+def class_extras(cmap: np.ndarray | None, shape: tuple[int, int] | None = None) -> np.ndarray:
+    """The two target channels added after the 3 maps of each head when a training set has class
+    maps (``vexel.train.bundle`` format 2), for the first head: "annotated" (1 where the class map
+    says something, 0 where it is unknown: no loss there) and the particle class index 0..C-1 (-1
+    on background and unknown pixels: no class loss). ``None``: all annotated, no class (synthetic
+    images)."""
+    if cmap is None:
+        out = np.empty((2, *shape), np.float32)
+        out[0], out[1] = 1.0, -1.0
+        return out
+    c = np.asarray(cmap)
+    return np.stack([(c >= 0).astype(np.float32), np.where(c >= 1, c - 1, -1).astype(np.float32)])
+
+
 def loss_fn(logits, target, mask=None):  # noqa: ANN001 (torch tensors)
     """Summed over heads (three channels each). ``mask`` (N, heads), 1 where that head is
-    annotated in that sample (a bundle sample may annotate droplets but not cells)."""
+    annotated in that sample (a bundle sample may annotate droplets but not cells).
+
+    With class maps (``class_extras``: the target has 3 k + 2 channels) the first head's loss
+    leaves out unannotated pixels, and the C class logits after the 3 k maps (``logits`` has
+    3 k + C channels) are trained with cross-entropy on particle pixels of a known class."""
+    import torch
+    import torch.nn.functional as F
+
+    k = target.shape[1] // 3
+    extras = target.shape[1] - 3 * k == 2
+    known = target[:, 3 * k] if extras else None
     total = 0
-    for j, k in enumerate(range(0, logits.shape[1], 3)):
-        per = _head_loss(logits[:, k : k + 3], target[:, k : k + 3])
+    for j in range(k):
+        per = _head_loss(logits[:, 3 * j : 3 * j + 3], target[:, 3 * j : 3 * j + 3], known if j == 0 else None)
         if mask is None:
             total = total + per.mean()
         else:
             m = mask[:, j]
             total = total + (per * m).sum() / m.sum().clamp(min=1)
+    n_cls = logits.shape[1] - 3 * k
+    if extras and n_cls >= 2:
+        idx = target[:, 3 * k + 1].round().long()
+        if mask is not None:
+            idx = torch.where(mask[:, :1, None].expand_as(idx) > 0, idx, torch.full_like(idx, -1))
+        if bool((idx >= 0).any()):
+            total = total + F.cross_entropy(logits[:, 3 * k : 3 * k + n_cls], idx.clamp(min=-1, max=n_cls - 1), ignore_index=-1)
+        else:
+            total = total + logits[:, 3 * k :].sum() * 0  # keeps the class weights in the graph
     return total
 
 
-def _head_loss(logits, target):  # noqa: ANN001 (torch tensors)
+def _head_loss(logits, target, known=None):  # noqa: ANN001 (torch tensors)
     """Per sample. Foreground: BCE + soft Dice; outline: BCE (outline pixels weighted 3x, they
-    are few); centre: squared error on the objects (twice as much) and the background."""
+    are few); centre: squared error on the objects (twice as much) and the background.
+    ``known`` (N, H, W): 1 where the pixel is annotated; the others count for nothing."""
     import torch
     import torch.nn.functional as F
 
     fg_t, bd_t, ct_t = target[:, 0], target[:, 1], target[:, 2]
     fg = logits[:, 0]
-    l_fg = F.binary_cross_entropy_with_logits(fg, fg_t, reduction="none").mean((1, 2))
-    p = torch.sigmoid(fg)
-    dice = 1 - (2 * (p * fg_t).sum((1, 2)) + 1) / (p.sum((1, 2)) + fg_t.sum((1, 2)) + 1)
-    l_bd = F.binary_cross_entropy_with_logits(logits[:, 1], bd_t, pos_weight=torch.tensor(3.0, device=logits.device), reduction="none").mean((1, 2))
-    w = 1 + fg_t
-    l_ct = (w * (torch.sigmoid(logits[:, 2]) - ct_t) ** 2).mean((1, 2)) * 4
+    if known is None:
+        known = torch.ones_like(fg_t)
+    area = known.sum((1, 2)).clamp(min=1)
+    l_fg = (F.binary_cross_entropy_with_logits(fg, fg_t, reduction="none") * known).sum((1, 2)) / area
+    p = torch.sigmoid(fg) * known
+    dice = 1 - (2 * (p * fg_t).sum((1, 2)) + 1) / (p.sum((1, 2)) + (fg_t * known).sum((1, 2)) + 1)
+    l_bd = (F.binary_cross_entropy_with_logits(logits[:, 1], bd_t, pos_weight=torch.tensor(3.0, device=logits.device), reduction="none")
+            * known).sum((1, 2)) / area  # fmt: skip
+    w = (1 + fg_t) * known
+    l_ct = (w * (torch.sigmoid(logits[:, 2]) - ct_t) ** 2).sum((1, 2)) / area * 4
     return l_fg + dice + l_bd + l_ct
 
 
@@ -175,11 +213,32 @@ def object_scores(maps: np.ndarray, labels: np.ndarray, task: str = "sem_particl
     return _mean_scores(_score_rows(maps, labels, task, mask), task)
 
 
-def bundle_sets(job: Job, size: int, log: Callable[[str], None]):  # noqa: ANN201
+def bundle_classes(job: Job) -> tuple[list[str], bool]:
+    """(names of the first head's classes, two or more of them: the model gets a class output;
+    whether any sample has class maps: the targets get ``class_extras``) of the job's bundles."""
+    from vexel.train.bundle import read
+
+    names: list[str] = []
+    maps = False
+    head = TASKS[job.task].heads[0]
+    for b in job.bundles:
+        if b.path.startswith("https://"):
+            continue
+        bun = read(b.path, b.sha256, job.task)
+        got = list(bun.classes.get(head, []))
+        if got and names and got != names:
+            raise ValueError(f"bundles name different classes: {names} and {got}")
+        names = names or got
+        maps = maps or any(head in s.classes for s in bun.samples)
+    return (names if len(names) >= 2 else []), maps or len(names) >= 2
+
+
+def bundle_sets(job: Job, size: int, log: Callable[[str], None], extras: bool = False):  # noqa: ANN201
     """Training and validation crops from the job's bundles: (x, y, mask) and (x, y, mask,
     labels). Every fifth sample (at least one when there are two or more) is held out for
     validation, so the best epoch is chosen on real images too. Images are normalised whole,
-    then cropped, as the desktop does before tiling."""
+    then cropped, as the desktop does before tiling. ``extras``: the targets end with the two
+    ``class_extras`` channels of the first head."""
     from vexel.runtime.instances import normalise, targets
     from vexel.train.bundle import crops, read
 
@@ -187,6 +246,7 @@ def bundle_sets(job: Job, size: int, log: Callable[[str], None]):  # noqa: ANN20
     rng = np.random.default_rng(job.train["seed"] + 1)
     parts: dict[bool, list] = {False: [], True: []}
     i = 0
+    width = 3 * len(task.heads) + (2 if extras else 0)
     for b in job.bundles:
         if b.path.startswith("https://"):
             raise NotImplementedError("bundles by URL are fetched by the rented backends (step D); use a local path here")
@@ -197,8 +257,11 @@ def bundle_sets(job: Job, size: int, log: Callable[[str], None]):  # noqa: ANN20
             i += 1
             smp.image = normalise(smp.image)
             area = smp.image.shape[-2] * smp.image.shape[-1]
-            for img, labs in crops(type(bun)(bun.task, bun.heads, bun.license, bun.customer, [smp]), size, rng, max(1, min(16, round(2 * area / size**2)))):
+            one = type(bun)(bun.task, bun.heads, bun.license, bun.customer, [smp], bun.source, bun.classes)
+            for img, labs, cms in crops(one, size, rng, max(1, min(16, round(2 * area / size**2)))):
                 y = np.concatenate([targets(labs[h]) if h in labs else np.zeros((3, size, size), np.float32) for h in task.heads])
+                if extras:
+                    y = np.concatenate([y, class_extras(cms.get(task.heads[0]), (size, size))])
                 m = np.array([h in labs for h in task.heads], np.float32)
                 lab = np.stack([labs.get(h, np.zeros((size, size), np.int32)) for h in task.heads])
                 parts[held].append((img.astype(np.float16) if img.ndim == 3 else img.astype(np.float16)[None], y.astype(np.float16), m, lab))
@@ -207,11 +270,35 @@ def bundle_sets(job: Job, size: int, log: Callable[[str], None]):  # noqa: ANN20
 
     def stack(rows: list, n: int) -> tuple:
         if not rows:
-            return (np.zeros((0, task.channels, size, size), np.float16), np.zeros((0, 3 * len(task.heads), size, size), np.float16),
+            return (np.zeros((0, task.channels, size, size), np.float16), np.zeros((0, width, size, size), np.float16),
                     np.zeros((0, len(task.heads)), np.float32), np.zeros((0, len(task.heads), size, size), np.int32))[:n]  # fmt: skip
         return tuple(np.stack([r[j] for r in rows]) for j in range(n))
 
     return stack(parts[False], 3), stack(parts[True], 4)
+
+
+def load_partial(model, state: dict, log: Callable[[str], None] | None = None) -> list[str]:  # noqa: ANN001
+    """Copy ``state`` into ``model`` where names match: whole tensors of the same shape, and the
+    leading output channels of the last 1x1 layer when the number of outputs differs (a model
+    with another class list keeps its 3 maps per head). Returns what kept its initial value, wholly
+    or in part."""
+    own = model.state_dict()
+    use, part = {}, []
+    for name, v in state.items():
+        if name not in own:
+            continue
+        if own[name].shape == v.shape:
+            use[name] = v
+        elif name.startswith("head.") and own[name].shape[1:] == v.shape[1:]:
+            t = own[name].clone()
+            n = min(t.shape[0], v.shape[0])
+            t[:n] = v[:n]
+            use[name] = t
+            part.append(name)
+    model.load_state_dict(use, strict=False)
+    if part and log is not None:
+        log(f"output layer taken in part ({', '.join(part)}): other classes than the starting model")
+    return sorted(k for k in own if k not in use or k in part)
 
 
 def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = print, workers: int = 0) -> Result:
@@ -240,8 +327,11 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
     train = Pool([Part(tr_set.x, tr_set.y, np.ones((len(tr_set.x), k), np.float32))] if len(tr_set.x) else [])
     val = Pool([Part(va_set.x, va_set.y, np.ones((len(va_set.x), k), np.float32))] if len(va_set.x) else [])
     val_labels = [(va_set.x, va_set.labels, val.parts[0].mask)] if len(va_set.x) else []
+    class_names, extras = bundle_classes(job) if job.bundles else ([], False)
+    if class_names:
+        log(f"classes: {', '.join(class_names)}")
     if job.bundles:
-        bt, bv = bundle_sets(job, s["size"], log)
+        bt, bv = bundle_sets(job, s["size"], log, extras)
         n_syn = len(tr_set.x)
         n_rep = max(1, min(20, round(n_syn / max(len(bt[0]), 1)))) if n_syn else 1  # as many real crops as synthetic ones
         train.parts.append(Part(*bt, repeat=n_rep))
@@ -254,13 +344,13 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
     torch.manual_seed(tr["seed"])
     rng = np.random.default_rng(tr["seed"])
     dev = device()
-    model = build(job.arch, task.out_channels, in_channels=task.channels).to(dev)
+    model = build(job.arch, task.out_channels + len(class_names), in_channels=task.channels).to(dev)
     if job.init:
         from vexel.train.bundle import sha256
 
         if sha256(job.init["path"]) != job.init["sha256"]:
             raise ValueError(f"model.init: {job.init['path']} does not match its sha256")
-        model.load_state_dict(torch.load(job.init["path"], map_location=dev))
+        load_partial(model, torch.load(job.init["path"], map_location=dev, weights_only=True), log)
         log(f"starting from {job.init['path']}")
     amp_dtype = precision(dev, bool(tr.get("amp", 1)))
     log(f"network {job.arch}: {parameters_m(model):.2f} M parameters on {dev}"
@@ -289,7 +379,7 @@ def run(job: Job, out_root: str | Path = "out", *, log: Callable[[str], None] = 
     shutil.rmtree(cache, ignore_errors=True)  # the synthetic data can be made again from the job
     onnx_path = export_onnx(model.cpu().eval(), out / "model.onnx", task.channels)
     minutes = (time.monotonic() - t0) / 60
-    card = model_card(job, onnx_path, scores)
+    card = model_card(job, onnx_path, scores, class_names)
     (out / "card.json").write_text(json.dumps(card, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     from vexel.runtime.model_store import write_acceptance
 
@@ -324,7 +414,16 @@ def export_onnx(model, path: Path, channels: int = 1) -> Path:  # noqa: ANN001
     return path
 
 
-def model_card(job: Job, onnx_path: Path, scores: dict[str, float]) -> dict[str, Any]:
+def class_output(classes: list[str] | None) -> dict[str, Any]:
+    """The model card's class entries: names of the first head's classes, whose logits follow the
+    3 maps of each head (``vexel.runtime.instances.instance_classes``)."""
+    if not classes or len(classes) < 2:
+        return {}
+    return {"classes": list(classes), "class_maps": "after the 3 maps of each head: one logit per class (softmax over the classes) "
+                                                    "for the first head's objects; each object takes the class with the largest mean logit"}
+
+
+def model_card(job: Job, onnx_path: Path, scores: dict[str, float], classes: list[str] | None = None) -> dict[str, Any]:
     import hashlib
 
     from vexel.plugins import Dataset, ModelCard
@@ -340,12 +439,13 @@ def model_card(job: Job, onnx_path: Path, scores: dict[str, float]) -> dict[str,
                             + (", each channel on its own" if t.channels > 1 else ""),
                             "multiple_of": 16} | t.input,
                      output={"heads": list(t.heads), "maps": ["foreground", "boundary", "centre"], "activation": "sigmoid",
-                             "min_area_px": list(t.min_area), "postprocess": "vexel.runtime.instances.to_instances"},
+                             "min_area_px": list(t.min_area), "postprocess": "vexel.runtime.instances.to_instances"}
+                            | class_output(classes),
                      description=f"U-Net ({job.arch}): {t.title}; validation (synthetic): {scores}")  # fmt: skip
     out = card.to_json()
     out["trained"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return out
 
 
-__all__ = ["MODEL_ID", "Result", "device", "export_onnx", "loss_fn", "model_card", "object_scores", "precision", "predict_maps",
+__all__ = ["MODEL_ID", "Result", "bundle_classes", "class_extras", "class_output", "device", "load_partial", "export_onnx", "loss_fn", "model_card", "object_scores", "precision", "predict_maps",
            "run", "synthetic_set"]

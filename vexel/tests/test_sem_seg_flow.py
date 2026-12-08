@@ -122,6 +122,32 @@ def test_describe_the_workflow_in_words(sem, app):
     assert not w.ms.analyses  # generated, not yet run: the person runs it
 
 
+def _assert_no_large_fill(w) -> None:
+    """No filled overlay covers a large part of the image (a measurement or training region's frame used
+    to be filled with the mask colour, tinting the whole background)."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QGraphicsPathItem, QGraphicsRectItem
+
+    sr = w.view.scene().sceneRect()
+    for style in ("outline", "fill", "pseudocolor"):
+        w.view.set_auto_style(style)
+        for it in w.view._auto:
+            if isinstance(it, (QGraphicsPathItem, QGraphicsRectItem)) and it.brush().style() != Qt.BrushStyle.NoBrush:
+                br = it.boundingRect()
+                assert br.width() * br.height() < 0.2 * sr.width() * sr.height(), (style, br)
+
+
+def test_segmentation_frame_is_not_filled(sem, app):
+    from vexel.ui.sem_window import TAB_AUTO
+
+    w = sem
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.recipe_tile["particles"].click()
+    w.run_analysis()
+    assert [sh[0] for sh in w._auto_shapes()][:1] == ["frame"]
+    _assert_no_large_fill(w)
+
+
 def test_training_page_hides_results_and_needs_three_complete_regions(sem, app):
     from vexel.ui.sem_window import TAB_AUTO
 
@@ -155,6 +181,10 @@ def test_training_page_hides_results_and_needs_three_complete_regions(sem, app):
         w.train_local_btn.setChecked(True)
         assert "本机（" in w.train_info.text()
     assert all(sh for sh in w._auto_shapes())  # only the training regions are drawn
+    # region frames are bold outlines, never filled (any display style): the image inside a training region stays visible
+    frames = [sh for sh in w._auto_shapes() if sh[0] == "frame"]
+    assert len(frames) == 3 and not any(sh[0] == "polygon" and len(sh[1]) == 4 and sh[4].startswith("A") for sh in w._auto_shapes())
+    _assert_no_large_fill(w)
     w.set_seg_page("segment")
     assert len(w._auto_shapes()) == shown and w.view.tool == "pan"
 
@@ -443,7 +473,7 @@ def test_finetune_keeps_the_automatic_result_and_trains_on_kept_deleted_and_adde
     w.finetune_result_btn.click()  # 微调这个结果
     app.processEvents()
     assert w.train_page.isVisible() and w.train_mode == "finetune"
-    assert sum(1 for sh in w._auto_shapes() if sh[0] == "polygon") == n_auto_shapes  # the automatic overlay stays
+    assert sum(1 for sh in w._auto_shapes() if sh[0] in ("polygon", "frame")) == n_auto_shapes  # the automatic overlay stays (its frame drawn as "frame")
     boxes = ([10, 10, 200, 130], [200, 130, 390, 250], [10, 130, 200, 250])
     rois = []
     for box in boxes:
@@ -452,7 +482,7 @@ def test_finetune_keeps_the_automatic_result_and_trains_on_kept_deleted_and_adde
         assert int(an.value("particles") or 0) > 0 and "自动结果" in r.name  # starts from the automatic result
         rois.append(r)
     # inside the regions the region's own particles show, not the automatic ones twice
-    shown = sum(1 for sh in w._auto_shapes() if sh[0] == "polygon")
+    shown = sum(1 for sh in w._auto_shapes() if sh[0] in ("polygon", "frame"))
     in_rois = sum(sum(1 for sh in a.shapes if sh[0] == "polygon") for a in w.analyses if a.spec.purpose == "train")
     assert shown < n_auto_shapes + in_rois
     # in the first region: delete one automatic particle, add one by hand, leave the rest
@@ -511,3 +541,59 @@ def test_curtain_is_one_switch_on_every_page(sem, app):
     w.split_act.trigger()
     w.split_act.trigger()
     assert w.live_result is not None
+
+
+def test_classes_background_and_partial_regions(sem, app):
+    """标注与训练 with classes: a second class added, particles outlined in either class or moved to
+    another, background painted in a region that is not complete (the rest of it unknown), the
+    samples carry class maps, and deleting a class gives its particles to the first one."""
+    from vexel.packs.sem import annotate
+    from vexel.packs.sem.classes import colour, shared
+    from vexel.ui.sem_window import TAB_AUTO
+
+    w = sem
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.set_seg_page("train")
+    assert w.class_pick.count() == 1 and w.current_class() == 1
+    assert w.add_class("团聚体") == 2
+    assert w.ms.classes == ["颗粒", "团聚体"] and shared() == ["颗粒", "团聚体"] and w.current_class() == 2
+    w.select_class(1)
+    boxes = ([10, 10, 200, 130], [200, 130, 390, 250], [10, 130, 200, 250])
+    for box in boxes[:2]:
+        w.add_training_roi(box)
+        _outline_particles(w, box)
+        w.roi_done_btn.setChecked(True)
+    roi = w._rois()[0]
+    an = next(a for a in w.analyses if a.spec.id == roi.id)
+    x, y = (an.objects["x"].iloc[0], an.objects["y"].iloc[0])  # image pixels (no scale on a px image) of the first particle
+    sx = w.ms.scale.pixel_size or 1.0
+    w.select_training_roi(0)
+    w.select_class(2)
+    w._shape_done("fix_classify", [[x / sx, y / sx]])
+    assert roi.edits[-1] == {"kind": "classify", "at": (x / sx, y / sx), "cls": 2}
+    an = next(a for a in w.analyses if a.spec.id == roi.id)
+    assert set(an.objects["category"]) == {"颗粒", "团聚体"} and an.value("category_2") == 1
+    kinds = {(sh[0], sh[2]) for sh in w._auto_shapes()}
+    assert ("classed", colour(2)) in kinds and ("classed", colour(1)) in kinds  # the selected region keeps its class colours
+    _assert_no_large_fill(w)
+    # a third region, partial: a few particles (class 2) and some background painted with the brush
+    third = w.add_training_roi(boxes[2])
+    w.add_particle_edit({"kind": "add", "polygon": [(30, 150), (50, 150), (50, 170), (30, 170)], "source": "drawn"})
+    assert third.edits[-1]["cls"] == 2  # an added particle has the chosen class
+    assert not w._has_training_data()
+    w.set_tool("fix_background")
+    w.brush_paint(120, 220, start=True)
+    w.brush_paint(180, 220)
+    w._brush_confirm()
+    assert third.edits[-1]["kind"] == "background" and annotate.usable(third) == "partial"
+    assert "部分标注" in w.roi_list.item(2).text() and w._has_training_data() and w.train_btn.isEnabled()
+    train, test, notes = annotate.split_samples(w.ms, w.image)
+    assert all("particles" in s.classes for s in train + test)
+    part = next(s for s in train if "partial" in s.note)
+    assert (part.classes["particles"] == annotate.UNKNOWN).any() and (part.classes["particles"] == 2).any()
+    assert all("partial" not in s.note for s in test)
+    # deleting the class: its particles go to the first, undo brings it back
+    assert w.remove_class(2, ask=False)
+    assert w.ms.classes == [] and all((e.get("cls") or 1) == 1 for e in roi.edits + third.edits) and w.class_pick.count() == 1
+    w.undo()
+    assert w.ms.classes == ["颗粒", "团聚体"] and w._rois()[0].edits[-1]["cls"] == 2

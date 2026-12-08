@@ -38,9 +38,12 @@ class Pool:
         return sum(len(p) for p in self.parts)
 
     def batch(self, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Rows ``idx`` (sorted: files are then read in order) as float32 inputs and targets."""
+        """Rows ``idx`` (sorted: files are then read in order) as float32 inputs and targets. When
+        some part has the two class channels (``vexel.train.run.class_extras``) and another not
+        (synthetic images), the other's rows get "all known, no class"."""
         xs, ys, ms = [], [], []
         start = 0
+        width = max((p.y.shape[1] for p in self.parts), default=0)
         for p in self.parts:
             n = len(p)
             sel = idx[(idx >= start) & (idx < start + n)] - start
@@ -48,7 +51,12 @@ class Pool:
             if len(sel):
                 sel = sel % len(p.x)
                 xs.append(np.asarray(p.x[sel], np.float32))
-                ys.append(np.asarray(p.y[sel], np.float32))
+                y = np.asarray(p.y[sel], np.float32)
+                if y.shape[1] < width:
+                    from vexel.train.run import class_extras
+
+                    y = np.concatenate([y, np.broadcast_to(class_extras(None, y.shape[-2:]), (len(y), 2, *y.shape[-2:]))], axis=1)
+                ys.append(y)
                 ms.append(p.mask[sel])
         return np.concatenate(xs), np.concatenate(ys), np.concatenate(ms)
 

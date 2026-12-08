@@ -48,11 +48,11 @@ from vexel.ui.visual_tokens import (DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACIT
                                      INSTANCE_PALETTE_HEX, fill_opacity_to_alpha)
 
 AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "train_roi": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
-               "fix_delete": 1, "fix_split": 2}  # fmt: skip
+               "fix_delete": 1, "fix_split": 2, "fix_classify": 1}  # fmt: skip
 FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
 PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
-BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
+BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase", "fix_background")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
 # the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
 LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("saturation", "过曝"), ("calibration", "标定线（信息栏、比例尺）"),
           ("marks", "区域与示例")]  # fmt: skip
@@ -73,6 +73,8 @@ TOOL_HINTS = {
     "fix_brush": tr("按住鼠标涂满漏掉的颗粒（Alt 或右键擦掉涂错的）；滚轮调笔刷大小，回车添加，Esc 放弃"),
     "fix_brush_erase": tr("按住鼠标涂在多出来的部分上（误检、粘连的边）；滚轮调笔刷大小，回车擦除，Esc 放弃"),
     "fix_merge": tr("依次点击应当是同一个颗粒的几部分，回车合并"),
+    "fix_classify": tr("点击颗粒，把它改成当前类别"),
+    "fix_background": tr("按住鼠标涂在确定是背景的地方（Alt 或右键擦掉涂错的）；滚轮调笔刷大小，回车标为背景，Esc 放弃"),
     "fix_split": tr("在粘在一起的颗粒之间画一条线：点击线的两端"),
     "fix_draw": tr("按住鼠标沿颗粒轮廓画一圈，松开添加"),
     "fix_erase": tr("按住鼠标圈出要擦掉的部分，松开擦除"),
@@ -124,6 +126,9 @@ def to_qimage(img: np.ndarray, stretch: bool = True) -> QImage:
         gray = img
     gray = np.ascontiguousarray(gray)
     return QImage(gray.data, gray.shape[1], gray.shape[0], gray.strides[0], QImage.Format.Format_Grayscale8).copy()
+
+
+FRAME_WIDTH = 3.0  # region frames (measurement and training regions), on screen pixels
 
 
 def _pen(colour: str, width: float = 2.0, dash: bool = False) -> QPen:
@@ -761,8 +766,7 @@ class ImageView(QGraphicsView):
             halo = QPen(QColor(2, 6, 23, 235), 5.5)
             halo.setCosmetic(True)
             accent = _pen("#22d3ee" if self.tool == "region" else "#fde047", 3.0, dash=True)
-            fill_col = QColor(34, 211, 238, 24) if self.tool == "region" else QColor(245, 158, 11, 28)
-            self._preview.append(self.scene().addRect(rect, halo, QBrush(fill_col)))
+            self._preview.append(self.scene().addRect(rect, halo))  # outline only: the image inside stays as it is
             self._preview.append(self.scene().addRect(rect, accent))
             return
         path = QPainterPath(pts[0])
@@ -922,7 +926,12 @@ class ImageView(QGraphicsView):
         halo_pen.setCosmetic(True)
         fill_alpha = fill_opacity_to_alpha(self.mask_fill_opacity)
         for idx, (kind, geom, colour, anchor, label) in enumerate(shapes):
-            if self.auto_style == "pseudocolor" and kind == "polygon":
+            if kind == "classed":  # a particle of a person's class: its class colour in every style
+                qcol = QColor(colour)
+                pen = QPen(qcol, 1.9)
+                pen.setCosmetic(True)
+                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha)) if self.auto_style in ("pseudocolor", "fill") else QBrush(Qt.BrushStyle.NoBrush)
+            elif self.auto_style == "pseudocolor" and kind == "polygon":
                 qcol = neighbor_colors.get(idx) or self._instance_color(idx)
                 pen = QPen(qcol, 1.9)
                 pen.setCosmetic(True)
@@ -932,6 +941,10 @@ class ImageView(QGraphicsView):
                 pen = QPen(qcol, 1.8)
                 pen.setCosmetic(True)
                 fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
+            elif kind == "frame":  # a measurement's or training region's frame: a bold outline, never filled
+                qcol = QColor(colour)
+                pen = _pen(colour, FRAME_WIDTH)
+                fill = QBrush(Qt.BrushStyle.NoBrush)
             else:
                 qcol = QColor(colour)
                 pen = _pen(colour, 1.6)
@@ -939,11 +952,17 @@ class ImageView(QGraphicsView):
             if kind == "points":
                 for x, y in geom:
                     self._auto.append(self.scene().addEllipse(QRectF(x - 5, y - 5, 10, 10), pen))
-            elif kind in ("polygon", "polyline") and len(geom) >= 2:
+            elif kind in ("polygon", "classed", "polyline", "frame") and len(geom) >= 2:
                 path = QPainterPath(QPointF(*geom[0]))
                 for x, y in geom[1:]:
                     path.lineTo(x, y)
-                if kind == "polygon":
+                if kind == "frame":
+                    path.closeSubpath()
+                    frame_halo = QPen(QColor(2, 6, 23, 200), FRAME_WIDTH + 2.5)
+                    frame_halo.setCosmetic(True)
+                    self._auto.append(self.scene().addPath(path, frame_halo, QBrush(Qt.BrushStyle.NoBrush)))
+                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+                elif kind in ("polygon", "classed"):
                     path.closeSubpath()
                     if self.auto_style in ("pseudocolor", "fill"):
                         self._auto.append(self.scene().addPath(path, halo_pen, fill))

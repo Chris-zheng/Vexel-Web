@@ -110,6 +110,7 @@ class MeasurementSet(BaseModel):
     processing: Processing = Field(default_factory=Processing)
     analyses: list[AnalysisSpec] = Field(default_factory=list)  # automatic measurements (recipe, region, settings)
     tilt3d: Tilt3DSpec | None = None  # a height map from tilted views of this image
+    classes: list[str] = Field(default_factory=list)  # particle classes 1.. for annotation (vexel.packs.sem.classes); empty: one, "颗粒"
     author: str = ""
     modified: str = ""
 

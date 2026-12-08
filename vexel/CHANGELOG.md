@@ -1,5 +1,25 @@
 # 更新记录
 
+## Unreleased — SEM 标注与训练: particle classes, painted background, partial regions (2026-12-08)
+
+- Display: a measurement's region frame and every training region are drawn as a bold unfilled outline (3 px with a dark halo) in all styles. Before, frames were filled like particles in the pseudocolour/fill styles, so each measurement laid a 60 % tint over its whole region.
+- Classes: the record has a list of particle classes (`MeasurementSet.classes`; background is class 0). New records start from the list last used on this computer (`~/.vexel/classes.json`). On 标注与训练 → ②:
+  - a class picker (keys 1–9);
+  - add, rename, delete classes (deleting moves the class's particles to the first one; undoable);
+  - new outlines take the current class; 改类别 sets the class of a clicked particle.
+- Background brush and partial regions:
+  - 背景 paints known background; only painted pixels count, so a ring around a particle leaves it alone.
+  - A region with some particles and some painted background trains as a partial region: its unmarked pixels are left out of the loss, and it is never held back for testing.
+  - Training needs three usable regions, at least one of them complete.
+- Corrections: `add` takes `cls`; new `classify` and `background` (with `holes`) edits; `corrections.apply_full` returns labels, classes and background.
+- Training data and models:
+  - Samples carry a class map (-1 unknown, 0 background, k class).
+  - `vexel-train-bundle/2` is written only when classes or partial regions are used; format 1 otherwise, and both are read.
+  - Models get C class logits after their maps when there are two or more classes. The loss is masked on unknown pixels, with cross-entropy on particle pixels.
+  - Model cards list `output.classes`. Both the fine-tuning and the full training paths support classes. Training from a model with other classes keeps its maps (`run.load_partial`).
+- Results: particles carry a `category` column and are coloured by class, with "类别：…" counts in the summary. Held-back testing reports class accuracy.
+- Modal: a worker deployed before this change rejects format 2 bundles. The window says to redeploy.
+
 ## Unreleased — 0.9 phase 2: local/remote Python U-Net + LoRA + ONNX training engine (`vexel.dl`) & unified desktop sync
 
 - New `vexel.dl` package (`vexel/src/vexel/dl/`): multi-ROI 3-class boundary-aware dataset rasterizer (`roi_dataset.py`, classes: background / interior / 2px boundary, D4 dihedral + microscopy intensity/noise augmentations, spatial hold-out validation), pluggable U-Net backbones with LoRA adapters (`unet_lora.py`: `unet_xs` ~120K params for fast CPU runs, `unet_resnet18` and `unet_convnext_tiny` with frozen encoder + `LoRALinear`/`LoRAConv2d`, Focal + Dice + Lovász-Softmax loss, auto CUDA/MPS/CPU device selection), background async trainer (`roi_trainer.py`, pixel mIoU, boundary F1, watershed instance F1@0.5, cancellation), opset 17 dynamic-shape `.onnx` exporter (`onnx_export.py` with SHA-256 and `vexel.onnx.v1` manifest), and remote benchmark CLI (`python -m vexel.dl.benchmark`, JSON + Markdown reports).

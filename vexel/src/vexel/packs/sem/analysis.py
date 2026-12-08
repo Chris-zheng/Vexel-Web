@@ -67,6 +67,7 @@ class AnalysisSpec(BaseModel):
     preset: str = ""  # the preset (PRESETS) it was made from, if any
     purpose: str = ""  # "train": a training region - every particle inside outlined, for training a model (not a result)
     outlines: str = ""  # particles: start from imported outlines (``outlines.store`` key) instead of finding them
+    classes: list[str] = Field(default_factory=list)  # particles: names of classes 1.. (the record's, vexel.packs.sem.classes); empty: one
 
 
 @dataclass
@@ -258,6 +259,30 @@ def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, An
     return labels, centres
 
 
+def particle_classes(a: np.ndarray, labels: np.ndarray | None, p: dict[str, Any], spec: AnalysisSpec) -> tuple[list[str], np.ndarray | None, np.ndarray | None]:
+    """(class names, class of each found particle (index = label) or None, painted background:
+    None) before the corrections. The names are the record's (``spec.classes``), else those of a
+    model with a class output; with a model that has classes, each particle starts as the class
+    the model gave it (the model's class k is the record's class of the same name, else k)."""
+    names = list(spec.classes)
+    cats = None
+    if p.get("model") and labels is not None:
+        from vexel.plugins import load_model
+
+        try:
+            model = load_model(p["model"])
+            mnames = list(getattr(model, "classes", []) or [])
+        except (OSError, ValueError, KeyError):
+            mnames = []
+        if mnames:
+            raw = model.instance_classes(np.asarray(a, np.float32), labels)
+            if not names:
+                names = mnames
+            to_rec = np.array([0] + [names.index(n) + 1 if n in names else k for k, n in enumerate(mnames, start=1)], np.int32)
+            cats = to_rec[np.clip(raw, 0, len(mnames))]
+    return names, cats, None
+
+
 def _sam_refined(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], labels: np.ndarray | None, notes: list[str] | None) -> np.ndarray | None:
     from vexel.runtime.prompt import load
 
@@ -315,13 +340,15 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
     notes: list[str] = []
     labels, centres = particle_base_labels(a, mask, p, notes, outlines=spec.outlines, origin=(X0, Y0))
     status: list[str] = []
+    names, cats, background = particle_classes(a, labels, p, spec)
     if spec.edits:
-        from vexel.packs.sem.corrections import apply
+        from vexel.packs.sem.corrections import apply_full
 
         if labels is None:  # the threshold route's particles, before measuring
             labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
                                smooth=p["smooth"], mask=mask)["labels"]  # fmt: skip
-        labels, status = apply(labels, spec.edits, (X0, Y0))
+        got = apply_full(labels, spec.edits, (X0, Y0), cats)
+        labels, status, cats, background = got.labels, got.status, got.classes, got.background
     res = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask,
                     solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
@@ -351,6 +378,9 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
                        ("d10_v", "d10（体积）", L(sm["d10_v"]), "length"), ("d50_v", "d50（体积）", L(sm["d50_v"]), "length"), ("d90_v", "d90（体积）", L(sm["d90_v"]), "length"),
                        ("agglomerated", "相互接触的比例", sm["agglomerated"], "ratio"), ("area_fraction", "面积分数", sm["area_fraction"], "ratio")]  # fmt: skip
         an.summary += [(f"class_{c}", f"分类：{CLASS_NAMES[c]}", sm[f"class_{c}"], "count") for c in CLASSES]
+        if len(names) >= 2:  # the person's (or the model's) classes
+            got_cat = [int(cats[q["label"]]) if cats is not None and q["label"] < len(cats) else 1 for q in res["particles"]]
+            an.summary += [(f"category_{k}", f"类别：{n}", sum(c == k for c in got_cat), "count") for k, n in enumerate(names, start=1)]
         ins = [d for d, _w in shell if d is not None]
         walls = [wl for _d, wl in shell if wl is not None]
         if ins:
@@ -363,12 +393,34 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
                      "feret_max": q["feret_max"] * s, "feret_min": q["feret_min"] * s, "circularity": q["circularity"],
                      "aspect_ratio": q["aspect_ratio"], "solidity": q["solidity"], "convexity": q["convexity"], "grey": q["grey"],
                      "touching": q["touching"], "class": q["class"], "reason": q["reason"]})  # fmt: skip
+        if len(names) >= 2:
+            k = int(cats[q["label"]]) if cats is not None and q["label"] < len(cats) else 1
+            rows[-1]["category"] = names[k - 1] if 1 <= k <= len(names) else str(k)
         if shell:
             d_in, wall = shell[i - 1]
             rows[-1].update(inner_diameter=d_in * s if d_in else None, wall=wall * s if wall else None)
         if len(q["outline"]) > 2:
             pts = (np.asarray(q["outline"]) + [X0, Y0])[:: max(1, len(q["outline"]) // 60)].tolist()
-            an.shapes.append(("polygon", pts, CLASS_COLOURS[q["class"]], (q["x"] + X0, q["y"] + Y0), ""))
+            if len(names) >= 2:  # coloured by the person's class, not the shape rule
+                from vexel.packs.sem.classes import colour
+
+                k = int(cats[q["label"]]) if cats is not None and q["label"] < len(cats) else 1
+                an.shapes.append(("polygon", pts, colour(k), (q["x"] + X0, q["y"] + Y0), ""))
+            else:
+                an.shapes.append(("polygon", pts, CLASS_COLOURS[q["class"]], (q["x"] + X0, q["y"] + Y0), ""))
+    if len(names) >= 2:
+        an.extra["classes"] = list(names)
+    if background is not None and background.any():  # painted background: thin outlines, never filled
+        from skimage.measure import find_contours
+
+        from vexel.packs.sem.classes import BACKGROUND_COLOUR
+
+        for c in find_contours(np.pad(background, 1).astype(float), 0.5):
+            if len(c) > 4:
+                o = c[:, ::-1] - 1 + [X0, Y0]
+                o = o[:: max(1, len(o) // 120)]
+                an.shapes.append(("polyline", np.vstack([o, o[:1]]).tolist(), BACKGROUND_COLOUR, (float(o[0][0]), float(o[0][1])), ""))
+        an.extra["background_px"] = int(background.sum())
     if spec.purpose == "train":
         from skimage.measure import find_contours
 
