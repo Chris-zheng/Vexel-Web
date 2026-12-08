@@ -508,10 +508,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from qtpy.QtWidgets import QApplication
 
-    from vexel.ui.app import app_icon
+    from vexel.ui.app import app_icon, macos_app_name
 
     argv = sys.argv[1:] if argv is None else argv
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    macos_app_name()
     app.setApplicationName("Vexel")
     from vexel.ui.theme import apply as apply_theme
 

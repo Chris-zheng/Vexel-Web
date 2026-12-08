@@ -12,6 +12,13 @@ uv sync                 # 加 --extra agent 安装可选的 Claude SDK 与 MCP �
 uv run vexel gui
 ```
 
+在 macOS 上，从终端启动时程序坞和菜单栏显示的是 “Python”。要显示 Vexel 的名称和图标，做一个启动用的 app（链接到这份代码和 `.venv`，改代码后不用重做）：
+
+```bash
+uv run python scripts/make_mac_app.py      # 写出 build/Vexel.app；加 --dest ~/Applications 可用聚焦搜索启动
+open build/Vexel.app                       # 或拖到程序坞
+```
+
 命令行：
 
 ```bash

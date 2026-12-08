@@ -1,5 +1,11 @@
 # 更新记录
 
+## Unreleased — new icon; Vexel's own name in the macOS Dock and menu bar (2026-12-08)
+
+- New application icon in black, white and greys, with no thin parts so it reads at Dock size: a "V" whose arms are staircases of large square pixels (darker at the top), a white particle inside a thick ring at its point (an object and its segmentation), on a dark rounded square with a lighter disc for the microscope's field of view (`scripts/make_icon.py`; png, ico and icns).
+- `scripts/make_mac_app.py` makes `build/Vexel.app`, which starts this checkout's `.venv`. The Dock, its hover label, the menu bar and the app switcher then show "Vexel" and the icon instead of "Python".
+- `ui.app.macos_app_name` also renames the process with LaunchServices when Vexel runs from a terminal. This is not enough for the Dock, which takes the name when the process starts: started from a terminal, Vexel can still show "Python".
+
 ## Unreleased — faster, cheaper online training on Modal (2026-12-08)
 
 - Measured (docs/plan_dl_platform.md 6.5): 8 CPU cores gave no speed-up; the GPU and the per-step batch copy were the limits.

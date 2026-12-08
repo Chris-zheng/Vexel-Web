@@ -18,6 +18,55 @@ def app_icon():
     return QIcon(str(Path(__file__).with_name("assets") / "vexel.png"))
 
 
+def macos_app_name(name: str = "Vexel") -> None:
+    """On macOS, show ``name`` instead of "python3" / "Python 3.12" in the menu bar's application
+    menu, the Dock and the app switcher when Vexel runs from Python (an installed app has its own
+    Info.plist). Call it right after ``QApplication(...)``: the process must already be registered
+    with LaunchServices. Two steps, both in memory only:
+
+    - the name LaunchServices shows for this process (``_LSSetApplicationInformationItem`` with
+      ``_kLSDisplayNameKey``, the private call Chromium uses for the same purpose); this is what the
+      menu bar and the Dock read for a Python without an app bundle (uv's Python);
+    - ``CFBundleName`` of the main bundle, for a framework Python whose bundle is Python.app.
+
+    No PyObjC: plain calls through ctypes. Does nothing elsewhere or when a call is missing."""
+    if sys.platform != "darwin":
+        return
+    import ctypes
+
+    c_void_p, c_char_p = ctypes.c_void_p, ctypes.c_char_p
+    try:
+        cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFStringCreateWithCString.restype = c_void_p
+        cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, ctypes.c_uint32]
+        utf8 = 0x08000100  # kCFStringEncodingUTF8
+        value = cf.CFStringCreateWithCString(None, name.encode(), utf8)
+        cs = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        cs._LSGetCurrentApplicationASN.restype = c_void_p
+        cs._LSSetApplicationInformationItem.restype = ctypes.c_int32
+        cs._LSSetApplicationInformationItem.argtypes = [ctypes.c_int, c_void_p, c_void_p, c_void_p, c_void_p]
+        asn = cs._LSGetCurrentApplicationASN()
+        if asn:
+            key = c_void_p.in_dll(cs, "_kLSDisplayNameKey").value
+            cs._LSSetApplicationInformationItem(-2, asn, key, value, None)  # -2: kLSDefaultSessionID
+        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.restype = c_void_p
+        objc.objc_getClass.argtypes = [c_char_p]
+        objc.sel_registerName.restype = c_void_p
+        objc.sel_registerName.argtypes = [c_char_p]
+        send = ("objc_msgSend", objc)
+        call0 = ctypes.CFUNCTYPE(c_void_p, c_void_p, c_void_p)(send)
+        asks = ctypes.CFUNCTYPE(ctypes.c_bool, c_void_p, c_void_p, c_void_p)(send)
+        put = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_void_p, c_void_p)(send)
+        sel = objc.sel_registerName
+        info = call0(call0(objc.objc_getClass(b"NSBundle"), sel(b"mainBundle")), sel(b"infoDictionary"))
+        if info and asks(info, sel(b"respondsToSelector:"), sel(b"setObject:forKey:")):
+            for key_name in (b"CFBundleName", b"CFBundleDisplayName"):
+                put(info, sel(b"setObject:forKey:"), value, cf.CFStringCreateWithCString(None, key_name, utf8))
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+
+
 def release_freed_memory() -> None:
     """On macOS, start once more with the allocator's cache of freed large blocks turned off.
 
@@ -65,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
 
         os.environ["VEXEL_PREVIEW"] = "1"
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    macos_app_name()
     app.setApplicationName("Vexel")
     app.setOrganizationName("Vexel")
     from vexel.ui.theme import apply as apply_theme

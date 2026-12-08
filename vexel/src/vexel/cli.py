@@ -1307,11 +1307,12 @@ def cmd_brush(args: argparse.Namespace) -> int:
 
     from vexel.engine import Recipe
     from vexel.ops.classify import use_in_recipe
-    from vexel.ui.app import app_icon
+    from vexel.ui.app import app_icon, macos_app_name
     from vexel.ui.brush import BrushWindow
 
     base = Recipe.load(args.recipe)
     app = QApplication.instance() or QApplication(_sys.argv[:1])
+    macos_app_name()
     from vexel.ui.theme import apply as apply_theme
 
     apply_theme(app)
