@@ -230,7 +230,8 @@ def test_module_is_registered_and_opens_from_the_launcher(app, image_path, monke
 
     m = modules.get("fluo")
     assert m.window == "vexel.ui.fluo_window:FluoWindow"
-    monkeypatch.setenv("VEXEL_PREVIEW", "1")
+    assert m.ready  # opens without the preview switch (since 2026-12-08)
+    monkeypatch.delenv("VEXEL_PREVIEW", raising=False)
     w = launcher.open_module("fluo", image_path)
     try:
         assert w.img is not None and w.img.n_channels == 4

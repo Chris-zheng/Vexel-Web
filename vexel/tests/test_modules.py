@@ -19,8 +19,8 @@ def test_registry_lists_both_modules():
     ids = [m.id for m in modules.modules()]
     assert ids == ["droplet", "sem", "fluo"]
     assert modules.get("droplet").ready and modules.get("sem").ready  # SEM in closed testing since 0.8.0b1
-    assert not modules.get("fluo").ready  # fluorescence cells: preview (0.9)
-    assert [m.id for m in modules.modules(include_preview=False)] == ["droplet", "sem"]
+    assert modules.get("fluo").ready  # fluorescence cells: opened for testing 2026-12-08 (was preview)
+    assert [m.id for m in modules.modules(include_preview=False)] == ["droplet", "sem", "fluo"]
     with pytest.raises(KeyError, match="unknown module"):
         modules.get("tem")
 

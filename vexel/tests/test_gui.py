@@ -682,7 +682,7 @@ def test_launcher_routes_files_and_switches_modules(app, droplet_dataset, tmp_pa
     monkeypatch.delenv("VEXEL_PREVIEW", raising=False)
     QSettings().setValue("skip_launcher", "false")
     w = launcher.Launcher()
-    assert w.buttons["droplet"].isEnabled() and w.buttons["sem"].isEnabled()  # both modules ready (SEM since 0.8.0b1)
+    assert all(w.buttons[m].isEnabled() for m in ("droplet", "sem", "fluo"))  # all ready (SEM since 0.8.0b1, fluorescence since 2026-12-08)
     _dispose(w)
 
     # a recording opens the droplet module directly, with the module menu added
@@ -690,7 +690,7 @@ def test_launcher_routes_files_and_switches_modules(app, droplet_dataset, tmp_pa
     assert isinstance(win, MainWindow) and win.path is not None and win._module_menu is not None
     titles = [a.text() for a in win._module_menu.actions()]
     assert "微流控液滴" in titles and "SEM 扫描电镜" in titles
-    assert [t for t in titles if "开发中" in t] == ["荧光细胞（开发中）"]  # only the fluorescence module (preview, 0.9)
+    assert "荧光细胞" in titles and not [t for t in titles if "开发中" in t]  # every module ready (fluorescence since 2026-12-08)
     assert QSettings().value("last_module") == "droplet"
 
     # a module that does not exist: the launcher explains, no error

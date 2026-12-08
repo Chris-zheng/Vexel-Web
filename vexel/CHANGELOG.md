@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased — fluorescence cells opened for testing (2026-12-08)
+
+- The 荧光细胞 module is no longer a preview: the launcher opens it like the other modules, without `--preview` or `VEXEL_PREVIEW=1`. Its methods are checked on synthetic images only so far (docs/progress_0.9_fluo.md).
+
 ## Unreleased — new icon; Vexel's own name in the macOS Dock and menu bar (2026-12-08)
 
 - New application icon in black, white and greys, with no thin parts so it reads at Dock size: a "V" whose arms are staircases of large square pixels (darker at the top), a white particle inside a thick ring at its point (an object and its segmentation), on a dark rounded square with a lighter disc for the microscope's field of view (`scripts/make_icon.py`; png, ico and icns).
