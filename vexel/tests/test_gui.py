@@ -1197,6 +1197,26 @@ def test_sem_window_plan_card_banner_and_panel(app, tmp_path, monkeypatch):
     assert not w.seg_ai.isVisible() and not w.seg_ai_btn.isVisible() and not w.plan_card.isVisibleTo(w)
     assert w.recommended == "holes" and w.recipe_tile["holes"].property("recommended") and not w.recipe_tile["holes"].isChecked() and not w._method_chosen
     assert "推荐" in w.recipe_tile["holes"].toolTip() and not w.recipe_tile["particles"].property("recommended")
+    # in the window (not synchronous) the recognition runs on a worker thread: the call returns at once,
+    # the tile is tagged when it is done; a result for an image no longer shown is dropped
+    import time
+
+    w._sync = False
+    assert w.recommend() is None and w.recommended is None
+    t0 = time.monotonic()
+    while w.recommended is None and time.monotonic() - t0 < 30:
+        app.processEvents()
+    assert w.recommended == "holes" and w.recipe_tile["holes"].property("recommended")
+    assert w.recommend() is None
+    w._rec_token += 1  # as opening another image does
+    t0 = time.monotonic()
+    while any(t.isRunning() for t, _ in w._rec_jobs) and time.monotonic() - t0 < 30:
+        app.processEvents()
+    for _ in range(5):
+        app.processEvents()
+    assert w.recommended is None and not w.recipe_tile["holes"].property("recommended")
+    w._sync = True
+    w.recommend()
     # planning still works from code (the command line and scripts): accepting records the measurement
     w.auto_plan(wait=True)
     w._decide_plan("accept")

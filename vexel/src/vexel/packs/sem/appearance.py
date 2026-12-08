@@ -111,9 +111,19 @@ def _candidates(sm: np.ndarray, min_d: float) -> list[tuple[float, float, float]
     # merge duplicates (one particle seen at several levels or from both sides)
     out.sort(key=lambda c: -c[2])
     kept: list[tuple[float, float, float]] = []
+    # Each kept disc is filed under every grid cell its bounding box touches, so a candidate is
+    # compared only with the kept ones that can contain its centre. Sorted by radius, a kept one is
+    # never smaller (max(k_r, 0.6 c_r) = k_r): any k with distance <= k_r has c's cell in its box.
+    cell = max(8.0, float(min_d))
+    grid: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
     for c in out:
-        if all(math.hypot(c[0] - k[0], c[1] - k[1]) > max(k[2], 0.6 * c[2]) for k in kept):  # not a part of a larger one
+        near = grid.get((int(c[0] // cell), int(c[1] // cell)), ())
+        if all(math.hypot(c[0] - k[0], c[1] - k[1]) > max(k[2], 0.6 * c[2]) for k in near):  # not a part of a larger one
             kept.append(c)
+            r = max(c[2], 0.0)
+            for gy in range(int((c[0] - r) // cell), int((c[0] + r) // cell) + 1):
+                for gx in range(int((c[1] - r) // cell), int((c[1] + r) // cell) + 1):
+                    grid.setdefault((gy, gx), []).append(c)
     return kept
 
 

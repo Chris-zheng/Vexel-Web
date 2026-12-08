@@ -263,6 +263,26 @@ class _PlanJob(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+class _RecommendJob(QObject):
+    """The 推荐 tag's offline recognition, away from the window (about 1 s at 50 MP)."""
+
+    done = Signal(object)  # (token, plan or None)
+
+    def __init__(self, token: int, kwargs: dict[str, Any]) -> None:
+        super().__init__()
+        self.token = token
+        self.kwargs = kwargs
+
+    def run(self) -> None:
+        from vexel.packs.sem.plan import make_plan
+
+        try:
+            plan = make_plan(**self.kwargs)
+        except Exception:  # noqa: BLE001 - a recommendation is optional
+            plan = None
+        self.done.emit((self.token, plan))
+
+
 class _TiltJob(QObject):
     """Reconstructs a height map away from the window (several seconds per pair)."""
 
@@ -387,6 +407,8 @@ class SemWindow(QMainWindow):
         self._proc_thread: QThread | None = None
         self._proc_job: _ProcessJob | None = None
         self._sync = False  # tests and scripts: process on this thread
+        self._rec_jobs: list[tuple[QThread, _RecommendJob]] = []  # recommendations still running (a newer image ignores their result)
+        self._rec_token = 0
         self.analyses: list[Any] = []  # analysis.Analysis for each spec of the record
         self._auto_key: str | None = None
         self._pending_region: list[float] | None = None
@@ -1995,6 +2017,7 @@ class SemWindow(QMainWindow):
         self._plan_on_open = plan
         self._fresh = True
         self._opening = True
+        self._rec_token += 1  # a recommendation still running belongs to the previous image
         self._reported = False
         self._brush = None
         self.plan_card.hide()
@@ -2058,6 +2081,10 @@ class SemWindow(QMainWindow):
             self._proc_thread.quit()
             self._proc_thread.wait(60000)
         self._end_auto()
+        for t, _job in self._rec_jobs:
+            t.quit()
+            t.wait(60000)
+        self._rec_jobs = []
         super().closeEvent(event)
 
     # -- calibration display -----------------------------------------------------------------
@@ -2170,24 +2197,53 @@ class SemWindow(QMainWindow):
     recommended: str | None = None  # the method recommended for this image (offline recognition), if any
     _picked = False  # a method tile was clicked since the image was opened: the recommendation does not override it
 
-    def recommend(self) -> str | None:
+    def recommend(self, wait: bool | None = None) -> str | None:
         """Recognise the image offline (no language model, no trial run) and tag the recommended
-        method's tile 推荐; preselect it while the image has no automatic measurement."""
-        from vexel.packs.sem.analysis import PRESETS
-        from vexel.packs.sem.plan import make_plan
-
+        method's tile 推荐. In the window this runs on a worker thread (the image is already shown
+        and the window stays usable); ``wait`` (or a synchronous window): here, returning the key."""
         self.recommended = None
-        if self.image is not None and self.cal is not None:
+        self._rec_token += 1
+        if self.image is None or self.cal is None:
+            return self._show_recommendation(None)
+        kwargs = {"image": self.image, "cal": self.cal, "crop_rows": self.cal.crop_rows, "trial_run": False, "models": False}
+        if wait if wait is not None else self._sync:
+            from vexel.packs.sem.plan import make_plan
+
             try:
-                plan = make_plan(self.image, cal=self.cal, crop_rows=self.cal.crop_rows, trial_run=False, models=False)
+                plan = make_plan(**kwargs)
             except Exception:  # noqa: BLE001 - a recommendation is optional
                 plan = None
+            return self._show_recommendation(plan)
+        self._show_recommendation(None)  # the previous tag does not stay on while this image is recognised
+        self._rec_jobs = [(t, j) for t, j in self._rec_jobs if t.isRunning()]
+        thread = QThread()
+        job = _RecommendJob(self._rec_token, kwargs)
+        job.moveToThread(thread)
+        thread.started.connect(job.run)
+        job.done.connect(self._recommend_ready, Qt.ConnectionType.QueuedConnection)  # a method: runs on the window's thread
+        job.done.connect(thread.quit)
+        self._rec_jobs.append((thread, job))
+        thread.start()
+        return None
+
+    def _recommend_ready(self, result: Any) -> None:
+        token, plan = result
+        self._rec_jobs = [(t, j) for t, j in self._rec_jobs if j.token != token or t.isRunning()]
+        if token == self._rec_token:  # still the same image (and no newer request)
+            self._show_recommendation(plan)
+
+    def _show_recommendation(self, plan: Any) -> str | None:
+        from vexel.packs.sem.analysis import PRESETS
+
+        self.recommended = None
+        why = ""
+        if plan is not None:
             fp = getattr(plan, "fingerprint", None)
             sure = fp is not None and fp.kind != "unknown" and fp.confidence >= 0.7  # (no trial run here: its status says nothing)
-            if plan is not None and plan.preset in PRESETS:  # the particles' appearance chose the workflow
+            if plan.preset in PRESETS:  # the particles' appearance chose the workflow
                 self.recommended = plan.preset
                 why = plan.reasons[-1]
-            elif plan is not None and plan.recipe in PRESETS and sure:
+            elif plan.recipe in PRESETS and sure:
                 self.recommended = plan.recipe
                 why = "；".join(plan.reasons[:2])
         for key, b in self.recipe_tile.items():

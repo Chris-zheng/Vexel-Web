@@ -46,8 +46,11 @@ def profile(a: np.ndarray, mask: np.ndarray | None = None) -> Profile:
     vals = sub[~mask[::step, ::step]] if mask is not None and mask.any() and not mask.all() else sub.ravel()
     p01, p05, p50, p95, p99 = np.percentile(vals, (1, 5, 50, 95, 99))
     rng = max(float(p99 - p01), 1e-6)
-    d = np.diff(g, axis=1)
-    noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2)
+    d = np.diff(g, axis=1)  # one buffer, medians in place: the same value as median(|d - median(d)|)
+    d -= np.median(d, overwrite_input=True)
+    np.abs(d, out=d)
+    noise = 1.4826 * float(np.median(d, overwrite_input=True)) / math.sqrt(2)
+    del d
     h, w = g.shape
     meds = [float(np.median(g[i * h // 4 : (i + 1) * h // 4 : step, j * w // 4 : (j + 1) * w // 4 : step])) for i in range(4) for j in range(4)]
     try:
