@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vexel-gui")
     parser.add_argument("input", nargs="?")
     parser.add_argument("--module", help="open this module directly (see `vexel modules`)")
-    parser.add_argument("--preview", action="store_true", help="also open modules still in preview (SEM); same as VEXEL_PREVIEW=1")
+    parser.add_argument("--preview", action="store_true", help="also open modules still in preview; same as VEXEL_PREVIEW=1")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.preview:
         import os

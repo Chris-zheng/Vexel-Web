@@ -1,26 +1,30 @@
 name: CI
 
-# Linux and Windows run the full test suite on every push and pull request. macOS (the
-# development machine) and the slow regression benchmarks run weekly and on demand, because
-# macOS runner minutes on a private repository cost about ten times Linux minutes.
+# The Python application lives in vexel/ (every step runs there); GitHub reads workflows only
+# from .github/ at the repository root, so this file is here.
+# macOS, Linux and Windows run the full test suite on every push and pull request that touches
+# vexel/ (the repository is public: runner minutes are free). The slow regression benchmarks,
+# the offline bundles and the DirectML check run weekly and on demand.
 # Every run also builds the wheel and installs it the way testers do, with pinned versions.
+# The web half (repository root) is frozen and not built here.
 
 on:
   push:
     branches: [main]
+    paths: ["vexel/**", ".github/workflows/ci.yml"]
   pull_request:
+    paths: ["vexel/**", ".github/workflows/ci.yml"]
   schedule:
     - cron: "17 3 * * 1"  # Mondays 03:17 UTC
   workflow_dispatch:
-    inputs:
-      macos:
-        description: "Also run the test suite on macOS"
-        type: boolean
-        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: vexel
 
 env:
   QT_QPA_PLATFORM: offscreen  # GUI tests without a display
@@ -32,8 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS only on the weekly schedule or when asked for
-        os: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.macos)) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -42,6 +45,7 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
       - name: Qt system libraries (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
@@ -51,25 +55,6 @@ jobs:
         run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
       - name: Tests
         run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q --durations=10
-
-  web:
-    name: web workbench (type check, tests, build)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
 
   benchmarks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -81,6 +66,7 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
       - run: uv sync --locked --extra agent --extra sem
       - run: uv run --locked pytest -q -m benchmark
@@ -131,7 +117,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         with:
           name: vexel-dist
-          path: dist/
+          path: vexel/dist/
 
   offline-bundle:
     # Weekly and on demand: build the offline bundle for each platform and install it with
@@ -188,6 +174,7 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
       - run: uv sync --locked --extra sem --extra train
       - name: A small model, trained here
         shell: bash
@@ -208,4 +195,4 @@ jobs:
         if: always()
         with:
           name: directml-report
-          path: directml.json
+          path: vexel/directml.json

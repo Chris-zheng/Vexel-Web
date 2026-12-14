@@ -1456,7 +1456,8 @@ class SemWindow(QMainWindow):
 
     def _step_head(self, number: str, title: str, info: str = "") -> QWidget:
         """A numbered step heading on the 分割 page (one short line; the explanation behind ⓘ)."""
-        lab = QLabel(f"<span style='font-weight:700'>{number}</span>&nbsp; <span style='font-weight:650'>{tr(title)}</span>")
+        mark = f"<span style='font-weight:700'>{number}</span>&nbsp; " if number else ""  # unnumbered: an option of the step above
+        lab = QLabel(f"{mark}<span style='font-weight:650'>{tr(title)}</span>")
         lab.setObjectName("stepHead")
         lab.setTextFormat(Qt.TextFormat.RichText)
         if info:
@@ -1467,8 +1468,9 @@ class SemWindow(QMainWindow):
         """④ 分割, two sub-pages:
 
         - 分割: ① 工作流 (method tiles, or a description turned into a workflow by AI; the chosen
-          workflow's steps on one line) → ② 分割模型 (particle methods: the classical method or a
-          trained model) → ③ 区域 (whole image or a box) → ④ 运行, results; "结果不满意？" leads to
+          workflow's steps on one line), with 分割模型 under it for particle methods (the classical
+          method or a trained model; unnumbered, as it is often hidden) → ② 区域 (whole image or a
+          box) → ③ 运行, results; "结果不满意？" leads to
         - 标注与训练: the segmentation outlines are hidden, ≥ 3 training regions are outlined with
           SAM clicks or the brush, the model is trained here or on the online GPU, and the new
           model's result comes back on the 分割 page (继续微调 / 保存模型)."""
@@ -1662,11 +1664,11 @@ class SemWindow(QMainWindow):
         self.auto_box.hide()
         v.addWidget(self.auto_box)
 
-        # ② 分割模型 ------------------------------------------------------------------------------------
+        # 分割模型 (an option of ①, shown for particle methods) ------------------------------------------------------------------------------------
         self.model_step = QWidget()
         ml = QVBoxLayout(self.model_step)
         ml.setContentsMargins(0, 4, 0, 0)
-        ml.addWidget(self._step_head("②", "分割模型", "经典方法用这个工作流自己的算法；也可以选导入的或在“标注与训练”里训练的颗粒模型。"
+        ml.addWidget(self._step_head("", "分割模型", "经典方法用这个工作流自己的算法；也可以选导入的或在“标注与训练”里训练的颗粒模型。"
                                                    "只有颗粒类的工作流可以用模型。"))  # fmt: skip
         self.seg_model = QComboBox()
         self.seg_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1676,8 +1678,8 @@ class SemWindow(QMainWindow):
         self.model_step.hide()
         v.addWidget(self.model_step)
 
-        # ③ 区域 ----------------------------------------------------------------------------------------
-        v.addWidget(self._step_head("③", "区域", "整张图：信息栏以上的全部；框选区域：在图上点两个对角，只分割框里的部分。"))
+        # ② 区域 ----------------------------------------------------------------------------------------
+        v.addWidget(self._step_head("②", "区域", "整张图：信息栏以上的全部；框选区域：在图上点两个对角，只分割框里的部分。"))
         rrow = QHBoxLayout()
         self.whole_btn = QPushButton(tr("整张图"))
         self.whole_btn.clicked.connect(lambda: self.set_region(None))
@@ -1690,8 +1692,8 @@ class SemWindow(QMainWindow):
         self.region_label = muted(tr("区域：整张图（信息栏以上）"))
         v.addWidget(self.region_label)
 
-        # ④ 运行 ----------------------------------------------------------------------------------------
-        v.addWidget(self._step_head("④", "运行"))
+        # ③ 运行 ----------------------------------------------------------------------------------------
+        v.addWidget(self._step_head("③", "运行"))
         self._live_timer = QTimer(self)
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(int(self._prefs.get("live_debounce_ms", 120)))

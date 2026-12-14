@@ -1,5 +1,33 @@
 # 更新记录
 
+## 0.8.0b3 — third 0.8 tester build (in preparation, 2026-12-15)
+
+Everything since 0.8.0b2 (2026-12-04). The sections after this one, down to the 0.8.0b2 line, give the details of the larger changes.
+
+**For testers**
+- 荧光细胞 is a module of its own, opened from the launcher like the others: multichannel images (OME-TIFF, ImageJ TIFF, plain TIFF; CZI, ND2 and LIF with an optional reader), corrections (camera offset, flat field, bleed-through, channel registration, background), nuclei and cells, per-cell intensity and CTCF, positivity, nucleus/cytoplasm ratio, spots and colocalisation, in six workflows. Checked on synthetic images only so far.
+- SEM 标注与训练:
+  - training regions are outlined with SAM clicks or the brush, on a page of their own; 微调这个结果 starts from the automatic result, 从零标注 from nothing;
+  - particle classes, a background brush and partial regions;
+  - train on this computer or on an online GPU (Modal) straight from the window, with the device, time and cost shown before you start;
+  - the new model is compared with the classical method on a held-back region and offered in 分割模型.
+- SEM: the method is suggested from how the particles look (filled or ring, bright or dark), with an optional SAM refinement of outlines; data bars laid over the micrograph are found; ground-truth outlines can be imported and exported.
+- SEM: opening an image never processes it; every image opens on 标定.
+- 50-megapixel images: the window is usable 2 s after opening (was 4.6 s), and all measurements together peak at 4.4 GB of memory (was 12.7 GB).
+- Droplets: the review window trains a droplet model from the frames you corrected.
+- A new icon; started from `build/Vexel.app` (macOS), the Dock and menu bar show "Vexel".
+- English interface: the module launcher is translated (it was all Chinese).
+- Qt's own buttons (关闭, 取消, 确定) and file dialogs follow the interface language; they were always English.
+- 荧光细胞 results: readable column names in the per-cell table (the CSV keeps its names, shown on hover); "no model was used" is one calm line, with the reasons on hover instead of install commands.
+- SEM 分割 page: the steps are numbered ① 工作流 (with 分割模型 under it), ② 区域, ③ 运行, with no gap when 分割模型 is hidden.
+- The launcher no longer lists tilt 2.5D for SEM (it is a hidden preview).
+
+**Platform**
+- Continuous integration runs again: the workflow moved to `.github/workflows/` at the repository root (in `vexel/.github/` GitHub never ran it after the repositories were merged). Tests run on Linux, Windows and macOS for every change under `vexel/`; the frozen web half is no longer built there. The testers' issue template moved to the root as well.
+- Deep-learning platform: one training loop for synthetic runs and region fine-tuning, tasks with several heads and channels, disk-backed training data, model packs for offline computers, mixed precision, and estimates of time and cost.
+- Online training on Modal: data kept on the GPU, synthetic sets cached, 2 cores and 8 GiB; the SEM job takes about 7–8 min and $0.12–0.13.
+- Evaluation E1 (docs/plan_dl_platform.md 6.6): fine-tuning from the synthetic model stays the training method.
+
 ## Unreleased — fluorescence cells opened for testing (2026-12-08)
 
 - The 荧光细胞 module is no longer a preview: the launcher opens it like the other modules, without `--preview` or `VEXEL_PREVIEW=1`. Its methods are checked on synthetic images only so far (docs/progress_0.9_fluo.md).
@@ -37,6 +65,10 @@
   - Model cards list `output.classes`. Both the fine-tuning and the full training paths support classes. Training from a model with other classes keeps its maps (`run.load_partial`).
 - Results: particles carry a `category` column and are coloured by class, with "类别：…" counts in the summary. Held-back testing reports class accuracy.
 - Modal: a worker deployed before this change rejects format 2 bundles. The window says to redeploy.
+
+## 0.8.0b2 (2026-12-04) and 0.8.0b1 (2026-12-03)
+
+The sections from here down to 0.7.0b2 went into these two builds (tags `v0.8.0b1`, `v0.8.0b2`); the tester guide in `docs/closed_testing/sem/README.md` lists what each added.
 
 ## Unreleased — 0.9 phase 2: local/remote Python U-Net + LoRA + ONNX training engine (`vexel.dl`) & unified desktop sync
 

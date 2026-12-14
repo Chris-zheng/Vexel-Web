@@ -1473,7 +1473,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("gui", help="open the desktop interface")
     p.add_argument("input", nargs="?", help="data to open on start")
     p.add_argument("--module", help="open this module directly (see `vexel modules`)")
-    p.add_argument("--preview", action="store_true", help="also open modules still in preview (SEM); same as VEXEL_PREVIEW=1")
+    p.add_argument("--preview", action="store_true", help="also open modules still in preview; same as VEXEL_PREVIEW=1")
     p.add_argument("--legacy-qt", action="store_true", help=argparse.SUPPRESS)  # accepted, no effect: the desktop app is the Qt window
     p.set_defaults(func=cmd_gui)
 

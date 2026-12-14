@@ -206,7 +206,29 @@ def apply(app: Any, dark: bool | None = None) -> dict[str, str]:
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     app.setFont(f)
     app.setStyleSheet(stylesheet(c))
+    qt_translations(app)
     return c
 
 
-__all__ = ["DARK", "LIGHT", "apply", "colors", "is_dark", "stylesheet"]
+def qt_translations(app: Any) -> bool:
+    """Qt's own texts (the standard Close, Cancel, OK, Yes and No buttons, file dialogs) in the
+    interface language: Chinese from the translations that ship with Qt, English as built in.
+    Installed once per application; returns whether a translation is installed."""
+    from qtpy.QtCore import QLibraryInfo, QLocale, QTranslator
+
+    from vexel.i18n import language
+
+    if getattr(app, "_vexel_qt_translator", None) is not None:
+        return True
+    if language() != "zh":
+        return False
+    t = QTranslator(app)
+    folder = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if not t.load(QLocale(QLocale.Language.Chinese, QLocale.Country.China), "qtbase", "_", folder):
+        return False
+    app.installTranslator(t)
+    app._vexel_qt_translator = t  # keep it alive with the application
+    return True
+
+
+__all__ = ["DARK", "LIGHT", "apply", "colors", "is_dark", "qt_translations", "stylesheet"]

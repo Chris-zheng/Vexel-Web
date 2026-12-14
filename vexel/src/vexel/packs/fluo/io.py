@@ -168,8 +168,10 @@ def _read_bioio(path: Path, projection: str) -> FluoImage:
         from bioio import BioImage  # type: ignore[import-not-found]
     except ImportError as e:
         raise ImportError(
-            f"{path.suffix} files need the bioio readers: uv pip install bioio bioio-czi bioio-nd2 bioio-lif "
-            "(or save the image as OME-TIFF in the microscope software)"
+            f"{path.suffix} files need the bioio readers (bioio, bioio-czi, bioio-nd2, bioio-lif). Installed as a tool, add "
+            "them with: uv tool install --force <the Vexel wheel> --with bioio --with bioio-czi --with bioio-nd2 --with bioio-lif; "
+            "from a checkout: uv pip install bioio bioio-czi bioio-nd2 bioio-lif. "
+            "Or save the image as OME-TIFF in the microscope software."
         ) from e
     img = BioImage(path)
     data = np.asarray(img.get_image_data("CZYX", T=0))

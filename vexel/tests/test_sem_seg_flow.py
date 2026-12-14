@@ -1,6 +1,6 @@
 """The SEM window's 分割 step as a flow (2026-12-07):
 
-① 工作流 (tiles, or a description turned into a workflow) → ② 分割模型 → ③ 区域 → ④ 运行; when
+① 工作流 (tiles, or a description turned into a workflow; 分割模型 under it) → ② 区域 → ③ 运行; when
 the result is not good enough, 标注与训练: the results are hidden, at least three empty training
 regions are outlined (SAM / brush), trained here or online, and the new model's result comes back
 on 分割 with 继续微调 / 保存模型. Every image opens on ② 预处理 → 标定.
@@ -96,7 +96,7 @@ def test_segment_page_steps_in_order(sem, app):
     app.processEvents()
     assert not w.model_step.isVisible()
     w.recipe_tile["particles"].click()
-    # ④ run: one line of numbers, details folded, and the way to training
+    # ③ run: one line of numbers, details folded, and the way to training
     an = w.run_analysis()
     app.processEvents()
     assert an is not None and not an.error

@@ -110,7 +110,10 @@ def test_run_shows_outlines_summary_and_table_then_export(window, tmp_path):
     items = {w.summary_table.item(r, 0).text(): w.summary_table.item(r, 1).text() for r in range(w.summary_table.rowCount())}
     assert items["细胞数"] == str(res.summary["cells"]) and "GFP+" in items
     assert "经典方法" in items["分割方法"]
-    assert "CellSAM" in w.notes_label.text()  # says why no model was used
+    assert "经典方法" in w.notes_label.text() and "CellSAM" in w.notes_label.toolTip()  # says why no model was used, on hover
+    headers = [w.cell_table.horizontalHeaderItem(c) for c in range(w.cell_table.columnCount())]
+    assert headers[0].text() == "细胞" and "GFP 平均强度" in [h.text() for h in headers]  # readable headers
+    assert "GFP_mean" in [h.toolTip().split("：")[-1] for h in headers]  # the CSV's column names on hover
     out = w.export_csv(tmp_path / "x.csv")
     assert out.exists() and (tmp_path / "x.summary.json").exists()
     meta = json.loads((tmp_path / "x.summary.json").read_text(encoding="utf-8"))

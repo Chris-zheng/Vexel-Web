@@ -13,8 +13,14 @@ from typing import Any
 from qtpy.QtCore import QSettings, Qt
 from qtpy.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
 
+from vexel.i18n import language, tr
 from vexel.modules import Module, for_path, get, modules, resolve
 from vexel.ui.widgets import heading, muted
+
+
+def module_name(m: Module) -> str:
+    """The module's name in the interface language."""
+    return m.name_en if language() == "en" else m.name
 
 _open_windows: list[Any] = []  # keep module windows alive (Qt owns nothing parentless)
 
@@ -66,28 +72,28 @@ class Launcher(QWidget):
         title = QLabel("Vexel")
         title.setObjectName("title")
         v.addWidget(title)
-        v.addWidget(muted("科学图像分析平台。选择要使用的模块；各模块独立运行，可以同时打开。"))
+        v.addWidget(muted(tr("科学图像分析平台。选择要使用的模块；各模块独立运行，可以同时打开。")))
         if note:
-            v.addWidget(muted(note))
+            v.addWidget(muted(tr(note)))
         if self.path is not None:
-            v.addWidget(muted(f"要打开的文件：{self.path.name}"))
+            v.addWidget(muted(tr("要打开的文件：{}").replace("{}", self.path.name)))
         self.buttons: dict[str, QPushButton] = {}
         for m in modules():
             card = QFrame()
             card.setObjectName("card")
             row = QHBoxLayout(card)
             text = QVBoxLayout()
-            text.addWidget(heading(m.name + ("（开发中）" if not m.ready else "")))
-            text.addWidget(muted(m.description))
+            text.addWidget(heading(module_name(m) + (tr("（开发中）") if not m.ready else "")))
+            text.addWidget(muted(tr(m.description)))
             row.addLayout(text, 1)
-            button = QPushButton("打开" if can_open(m) else "开发中")
+            button = QPushButton(tr("打开") if can_open(m) else tr("开发中"))
             button.setEnabled(can_open(m))
             button.clicked.connect(lambda _c=False, mid=m.id: self.choose(mid))
             row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.buttons[m.id] = button
             v.addWidget(card)
         v.addStretch(1)
-        self.skip = QCheckBox("下次启动时直接打开上次使用的模块")
+        self.skip = QCheckBox(tr("下次启动时直接打开上次使用的模块"))
         self.skip.setChecked(QSettings().value("skip_launcher", "false") == "true")
         self.skip.toggled.connect(lambda on: QSettings().setValue("skip_launcher", "true" if on else "false"))
         v.addWidget(self.skip)

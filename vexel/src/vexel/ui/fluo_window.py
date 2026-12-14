@@ -118,6 +118,30 @@ class CellSamDialog(QDialog):
             models.set_token(self.token.text().strip())
 
 
+# per-cell table headers (the CSV keeps the column names; the header's tooltip shows them)
+_COLUMN_LABELS = {
+    "cell": "细胞", "x": "x（像素）", "y": "y（像素）", "area_px": "面积（像素）", "area_um2": "面积（µm²）",
+    "circularity": "圆度", "eccentricity": "偏心率", "major_um": "长轴（µm）", "minor_um": "短轴（µm）",
+    "nucleus_area_px": "核面积（像素）", "nucleus_area_um2": "核面积（µm²）", "nucleus_fraction": "核占细胞面积",
+    "saturated": "含饱和像素",
+}
+_CHANNEL_SUFFIXES = (  # longest first
+    ("_cytoplasm_mean", "胞质平均"), ("_nucleus_mean", "核平均"), ("_saturated_px", "饱和像素"), ("_integrated", "积分强度"),
+    ("_nc_ratio", "核质比"), ("_positive", "阳性"), ("_pearson", "Pearson"), ("_median", "中位数"), ("_spots", "斑点数"),
+    ("_mean", "平均强度"), ("_ctcf", "CTCF"), ("_m1", "Manders M1"), ("_m2", "Manders M2"),
+)
+
+
+def column_label(col: str) -> str:
+    """A per-cell column's header in the interface language: "GFP 平均强度" for ``GFP_mean``."""
+    if col in _COLUMN_LABELS:
+        return tr(_COLUMN_LABELS[col])
+    for suffix, label in _CHANNEL_SUFFIXES:
+        if col.endswith(suffix) and len(col) > len(suffix):
+            return col[: -len(suffix)].replace("|", "/") + " " + tr(label)
+    return col
+
+
 class FluoWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -803,6 +827,7 @@ class FluoWindow(QMainWindow):
             if k.endswith("_spots_per_cell"):
                 rows.append((tr(f"{k.replace('_spots_per_cell', '')} 每个细胞的斑点"), f"{v:.2f}"))
         notes = []
+        model_reasons = ""
         for key, co in res.coloc.items():
             a, b = key.split("|")
             rows += [(f"Pearson {a}/{b}", f"{co.pearson:.3f}"), (f"Manders M1 ({a})", f"{co.m1:.3f}"), (f"Manders M2 ({b})", f"{co.m2:.3f}")]
@@ -813,13 +838,15 @@ class FluoWindow(QMainWindow):
         if res.summary.get("saturated_cells"):
             notes.append(tr(f"{res.summary['saturated_cells']} 个细胞含饱和像素：它们的强度偏低"))
         if res.segmentation.note and res.segmentation.used == "classical":
-            reasons = "; ".join(tr(r) for r in res.segmentation.note.split("；") if r)
-            notes.append(tr("没有用模型分割：") + reasons)
+            reasons = "\n".join(tr(r) for r in res.segmentation.note.split("；") if r)
+            notes.append(tr("用经典方法分割：没有可用的分割模型（把鼠标放在这里查看原因）。"))
+            model_reasons = reasons
         self.summary_table.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.summary_table.setItem(r, 0, QTableWidgetItem(k))
             self.summary_table.setItem(r, 1, QTableWidgetItem(v))
         self.notes_label.setText("\n".join(notes))
+        self.notes_label.setToolTip(tr("模型没有用上的原因：") + "\n" + model_reasons if model_reasons else "")
 
     def _show_cells(self, res: an.Result) -> None:
         df = res.cells
@@ -827,7 +854,9 @@ class FluoWindow(QMainWindow):
         n = min(len(df), MAX_TABLE_ROWS)
         self.cell_table.setColumnCount(len(cols))
         self.cell_table.setRowCount(n)
-        self.cell_table.setHorizontalHeaderLabels(cols)
+        self.cell_table.setHorizontalHeaderLabels([column_label(c) for c in cols])
+        for c, name in enumerate(cols):
+            self.cell_table.horizontalHeaderItem(c).setToolTip(tr("导出的 CSV 中的列名：") + name)
         values = df[cols].head(n).to_numpy()
         for r in range(n):
             for c, v in enumerate(values[r]):
