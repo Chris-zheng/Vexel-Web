@@ -449,9 +449,12 @@ class ReviewWindow(QMainWindow):
         except BundleError as e:
             self.warn("还不能训练", str(e))
             return None
+        from vexel.train.bundle import split_run
+
+        bundle, test, before = split_run(bundle, self.run_dir)  # held-back frames: the new model against the run's own result
         ref, base = self._train_base()
         job = TrainJob([], license=license, customer=bool(customer), quality=quality, base=base, base_ref=ref, consent=consent,
-                       task=self.adapter.train_task, bundle=bundle)  # fmt: skip
+                       task=self.adapter.train_task, bundle=bundle, test=test, classical=before)  # fmt: skip
         self.train_result.hide()
         self.train_progress.setRange(0, 0)
         self.train_progress.setFormat("准备数据…")
@@ -504,12 +507,12 @@ class ReviewWindow(QMainWindow):
     def _train_done(self, res: dict[str, Any]) -> None:
         self._train_finish()
         self.last_training = res
-        s = res.get("scores") or {}
-        f1 = s.get("f1", (s.get("droplets") or {}).get("f1") if isinstance(s.get("droplets"), dict) else None)
-        text = f"新模型 {res['ref']}（{res['minutes']:.1f} 分钟）" + (f"：验证 F1 {f1:.2f}" if isinstance(f1, (int, float)) else "")
+        from vexel.ui.train_panel import training_summary
+
+        text = training_summary(res, noun="液滴", base="原来的结果", still_listed=False)
         if res.get("cost_usd") is not None:
             text += f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"
-        self.train_result.setText(text + "。已加入主窗口的分割方法，选它重新分析即可比较。")
+        self.train_result.setText(text + "。新模型已加入主窗口的分割方法，选它重新分析即可比较。")
         self.train_result.show()
         self.status.setText("训练完成")
         self.model_trained.emit(res["ref"])

@@ -194,14 +194,18 @@ class TrainJob(QObject):
     def __init__(self, samples: list[Any], *, license: str, customer: bool, quality: str = "quick", base: tuple[str, str] | None = None,
                  job_id: str | None = None, test: list[Any] | None = None, classical: list[Any] | None = None,
                  base_ref: str | None = None, consent: bool = False, task: str = "sem_particles", bundle: Any = None,
-                 classes: list[str] | None = None) -> None:  # fmt: skip
+                 classes: list[str] | None = None, current_ref: str | None = None, trainset: dict[str, Any] | None = None,
+                 options: dict[str, Any] | None = None) -> None:  # fmt: skip
         super().__init__()
+        self.trainset = trainset  # ``TrainSet.stamp()`` of the data (written into the model card, Q4)
+        self.options = dict(options or {})  # Q6 switches for the fine-tuning: pixel_size, scale_aug, elastic
+        self.current_ref = current_ref  # the model in use: the new one must not be worse than it either (``vexel.train.gate``)
         self.classes = list(classes or [])  # the particle classes (two or more: the model gets a class output)
         self.task = task  # "sem_particles" (the SEM window) or "droplet_cells" (the review window)
         self.bundle = bundle  # a ready ``vexel.train.bundle.Bundle`` (droplets: the corrected frames); SEM builds it from ``samples``
         self.samples, self.license, self.customer = samples, license, customer
         self.test = test or []  # held-back samples (never trained on): the model and the classical method are scored on them
-        self.classical = classical or []  # the classical method's labels on each test sample
+        self.classical = classical or []  # the classical method's (droplets: the run's own) labels on each test sample
         self.base_ref = base_ref  # the installed model whose best.pt the fast fine-tuning starts from
         self.consent = consent  # the organisation agreed to train on a rented GPU (customer images only)
         self.quality, self.base = quality, base
@@ -258,14 +262,15 @@ class TrainJob(QObject):
 
         epochs, crops, limit = FINETUNE[self.quality]
         rois = [RoiSample(f"r{i}", (0, 0, smp.image.shape[1], smp.image.shape[0]), np.asarray(smp.image, np.float32),
-                          np.asarray(smp.labels["particles"], np.int32), smp.note, classes=smp.classes.get("particles"))
+                          np.asarray(smp.labels["particles"], np.int32), smp.note, classes=smp.classes.get("particles"),
+                          weights=smp.weights.get("particles"), pixel_size=smp.pixel_size, group=smp.group)
                 for i, smp in enumerate(self.samples)]  # fmt: skip
         arch = arch_of_checkpoint(_resolve_base_checkpoint(self.base_ref)) or "unet_s"  # fine-tuning keeps the base model's network
         est = finetune_minutes(len(rois), crops, epochs, 192, arch)
         self.progress.emit(f"预计约 {max(est, 0.1):.1f} 分钟（{local_device_label()}，{arch}；最多 {limit / 60:.0f} 分钟）")
         cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch=arch, epochs=epochs, patch_size=192,
                              crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True,
-                             classes=tuple(self.classes))  # fmt: skip
+                             classes=tuple(self.classes), **{k: v for k, v in self.options.items() if k in ("pixel_size", "scale_aug", "elastic")})  # fmt: skip
         cancel = threading.Event()
         self._cancel_event = cancel
 
@@ -282,10 +287,7 @@ class TrainJob(QObject):
             raise Cancelled()
         res = {"ref": r.model_ref, "scores": r.scores, "minutes": (time.monotonic() - t0) / 60, "fine_tuned": True, "samples": len(self.samples),
                "out": str(r.out_dir), "test": None, "engine": "roi_finetune"}  # fmt: skip
-        if self.test:
-            self.progress.emit("在留出的区域上比较新模型与经典方法…")
-            res["test"] = score_on_test(r.model_ref, self.test, self.classical)
-        res["enabled"] = res["test"] is None or res["test"]["model"]["f1"] >= res["test"]["classical"]["f1"]
+        self._gate(res)
         record(res)
         return res
 
@@ -342,12 +344,73 @@ class TrainJob(QObject):
                "out": str(out), "test": None, "engine": "cloud" if remote else "mixed", "task": self.task}  # fmt: skip
         if cost is not None:
             res["cost_usd"] = cost
-        if self.test:
-            self.progress.emit("在留出的区域上比较新模型与经典方法…")
-            res["test"] = score_on_test(check.card.ref, self.test, self.classical)
-        res["enabled"] = res["test"] is None or res["test"]["model"]["f1"] >= res["test"]["classical"]["f1"]
+        self._gate(res)
         record(res)
         return res
+
+
+    def _gate(self, res: dict[str, Any]) -> None:
+        """Score the new model on the held-back data and decide whether it is switched in
+        (``vexel.train.gate``): ``res["test"]``, ``res["gate"]``, ``res["enabled"]``."""
+        from vexel.train.gate import decide
+
+        if self.test:
+            self.progress.emit("在留出的数据上比较新模型、经典方法和正在用的模型…" if self.current_ref else "在留出的数据上比较新模型与经典方法…")
+            res["test"] = score_on_test(res["ref"], self.test, self.classical, current_ref=self.current_ref, task=self.task)
+            res["gate"] = res["test"].pop("gate")
+        else:
+            res["gate"] = decide({"model": {"f1": 0.0, "objects": 0}, "classical": {"f1": 0.0}})
+        res["enabled"] = res["gate"]["enabled"]
+        res["current"] = self.current_ref
+        res["parent"] = self.base_ref if res.get("fine_tuned") else None
+        res["trainset"] = self.trainset
+        write_lineage(res)
+
+
+def training_summary(res: dict[str, Any], noun: str = "颗粒", base: str = "经典方法", still_listed: bool = True) -> str:
+    """What the training panel says after training: the held-back scores of the new model, the
+    baseline and the model in use, how sure the comparison is, and the gate's answer."""
+    from vexel.i18n import tr
+    from vexel.train.gate import describe
+
+    t = res.get("test")
+    head = tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）")
+    g = res.get("gate") or {}
+    if t:
+        parts = [tr(f"留出 {t['model']['objects']} 个看过的{noun}上 F1 {t['model']['f1']:.2f}"), tr(f"{base} {t['classical']['f1']:.2f}")]
+        if "current" in t:
+            parts.append(tr(f"正在用的模型 {t['current']['f1']:.2f}"))
+        text = head + "：" + "，".join(parts) + "；"
+        ci = (g.get("ci") or {}).get("classical")
+        if ci:
+            text += tr(f"差值 95% 区间 {ci[0]:+.2f} 至 {ci[1]:+.2f}；")
+        if t.get("class_accuracy") is not None:
+            text += tr(f"类别正确率 {t['class_accuracy']:.0%}；")
+    else:
+        text = head + "："
+    if g:
+        text += tr(describe(g, has_current=bool(t and "current" in t), noun=noun, base=base))
+    if not res["enabled"] and still_listed:
+        text += tr("（文件 → 模型 里仍可选用）")
+    return text
+
+
+def write_lineage(res: dict[str, Any]) -> None:
+    """Q4: the new model's card records where it came from - the model it was trained from, the
+    training set version, and the held-back scores of it, the classical method and the model in use."""
+    from vexel.runtime.model_store import update_card
+
+    t = res.get("test") or {}
+    scores = {k: {kk: round(float(v[kk]), 4) for kk in ("f1", "precision", "recall", "diameter_error") if kk in v} | {"objects": v.get("objects")}
+              for k, v in t.items() if isinstance(v, dict) and "f1" in v}  # fmt: skip
+    g = res.get("gate") or {}
+    lineage = {"parent": res.get("parent"), "previous": res.get("current"), "trainset": res.get("trainset"), "engine": res.get("engine"),
+               "trained": time.strftime("%Y-%m-%d %H:%M"), "test": scores, "verdict": g.get("verdict"), "ci": g.get("ci"),
+               "enabled": bool(res.get("enabled"))}  # fmt: skip
+    try:
+        update_card(res["ref"], lineage=lineage)
+    except (OSError, ValueError):
+        pass  # record keeping: never stops a finished training
 
 
 def _pool(scores: list[tuple[dict[str, float], int]]) -> dict[str, float]:
@@ -357,50 +420,54 @@ def _pool(scores: list[tuple[dict[str, float], int]]) -> dict[str, float]:
     return {k: sum(s[k] * w for s, w in scores) / n for k in keys} | {"objects": n}
 
 
-def score_on_test(ref: str, test: list[Any], classical: list[Any]) -> dict[str, Any]:
-    """The new model and the classical method on the held-back samples (outlined truth)."""
+def score_on_test(ref: str, test: list[Any], classical: list[Any], current_ref: str | None = None, task: str = "sem_particles") -> dict[str, Any]:
+    """The new model, the classical method (droplets: the run's own result) and the model in use
+    (``current_ref``) on the held-back samples (outlined truth; the particles nobody reviewed,
+    ``Sample.ignore``, left out), with the gate's answer under ``"gate"`` (``vexel.train.gate``)."""
     import numpy as np
 
     from vexel.packs.sem.annotate import evaluate
     from vexel.plugins import load_model
+    from vexel.train import gate
+    from vexel.train.tasks import TASKS
 
+    head = TASKS[task].heads[0]
     model = load_model(ref)
-    got_m, got_c = [], []
-    right = total = 0
+    current = load_model(current_ref) if current_ref and current_ref != ref else None
+    names = ["model", "classical"] + (["current"] if current is not None else [])
+    got: dict[str, list] = {k: [] for k in names}
+    tiles: dict[str, dict[int, np.ndarray]] = {k: {} for k in names}
+    right = total = offset = 0
     for smp, cl in zip(test, classical):
-        truth = smp.labels["particles"]
-        n = max(1, int(len(np.unique(truth)) - 1))
+        truth = smp.labels[head]
+        ignore = (getattr(smp, "ignore", None) or {}).get(head, [])
         img = np.asarray(smp.image, np.float32)
         found = model.instances(img, 0)
-        got_m.append((evaluate(found, truth), n))
-        got_c.append((evaluate(cl, truth), n))
-        cm = smp.classes.get("particles") if getattr(smp, "classes", None) else None
+        preds = {"model": found, "classical": cl}
+        if current is not None:
+            preds["current"] = current.instances(img, 0)
+        for k, pred in preds.items():
+            r = evaluate(pred, truth, ignore=ignore, detail=True)
+            got[k].append((r, max(1, r["objects"])))
+            tiles[k].update(gate.tile_counts(r, truth.shape, offset))
+        offset += gate.n_tiles(truth.shape)
+        cm = smp.classes.get(head) if getattr(smp, "classes", None) else None
         if cm is not None and getattr(model, "classes", None):
             r, t = _class_hits(truth, cm, found, model.instance_classes(img, found))
             right, total = right + r, total + t
-    out = {"model": _pool(got_m), "classical": _pool(got_c), "samples": len(test)}
+    out: dict[str, Any] = {k: _pool(v) for k, v in got.items()} | {"samples": len(test)}
+    for k in names:  # the number of reviewed objects, not the weights
+        out[k]["objects"] = sum(v[0]["objects"] for v in got[k])
     if total:
         out["class_accuracy"] = right / total
+    out["gate"] = gate.decide({k: out[k] for k in names}, tiles, offset)
     return out
 
 
 def _class_hits(truth: Any, cmap: Any, found: Any, found_cls: Any) -> tuple[int, int]:
-    """(outlined particles of a known class whose found particle (IoU >= 0.5) has that class,
-    outlined particles of a known class)."""
-    import numpy as np
+    from vexel.train.evaluate import class_hits
 
-    right = total = 0
-    for t in np.unique(truth[truth > 0]):
-        obj = truth == t
-        cls = cmap[obj]
-        if not (cls > 0).any():
-            continue
-        c = int(np.bincount(cls[cls > 0]).argmax())
-        total += 1
-        f = int(np.bincount(found[obj]).argmax())
-        if f and ((found == f) & obj).sum() / ((found == f) | obj).sum() >= 0.5 and int(found_cls[f]) == c:
-            right += 1
-    return right, total
+    return class_hits(truth, cmap, found, found_cls)
 
 
 def history_path() -> Path:
@@ -423,7 +490,8 @@ def record(res: dict[str, Any]) -> None:
     h = history()
     h.append({"ref": res["ref"], "date": time.strftime("%Y-%m-%d %H:%M"), "samples": res["samples"], "minutes": round(res["minutes"], 1),
               "fine_tuned": res["fine_tuned"], "test": res["test"], "enabled": res["enabled"], "engine": res.get("engine"),
-              "cost_usd": res.get("cost_usd"), "task": res.get("task", "sem_particles")})  # fmt: skip
+              "cost_usd": res.get("cost_usd"), "task": res.get("task", "sem_particles"), "gate": res.get("gate"),
+              "current": res.get("current"), "parent": res.get("parent"), "trainset": res.get("trainset")})  # fmt: skip
     history_path().parent.mkdir(parents=True, exist_ok=True)
     history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -438,10 +506,78 @@ def enable(ref: str) -> bool:
         if e["ref"] == ref:
             e["enabled"] = True
             e["kept"] = True
+            e.pop("disabled", None)
             hit = True
+    if hit:  # the newest enabled entry is 我的模型: this one moves to the end
+        mine = [e for e in h if e["ref"] == ref]
+        h = [e for e in h if e["ref"] != ref] + mine
     if hit:
         history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
     return hit
+
+
+def disable(ref: str) -> str | None:
+    """停用: a model trained here is no longer 我的模型; the one before it (switched in and still
+    installed) takes over. Returns that one, or None."""
+    import json
+
+    h = history()
+    for e in h:
+        if e["ref"] == ref:
+            e["enabled"] = False
+            e["kept"] = False
+            e["disabled"] = time.strftime("%Y-%m-%d %H:%M")
+    history_path().parent.mkdir(parents=True, exist_ok=True)
+    history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
+    return my_model()
+
+
+def status(ref: str) -> str:
+    """A model's place in the history: "我的模型", "已停用", "没有启用", or "" (not trained here)."""
+    mine = my_model()
+    e = next((e for e in reversed(history()) if e["ref"] == ref), None)
+    if e is None:
+        return ""
+    if ref == mine:
+        return "我的模型"
+    return "已停用" if e.get("disabled") else "启用过" if e.get("enabled") else "没有启用"
+
+
+def lineage_text(ref: str) -> str:
+    """Where a model came from, for the model window (its card's ``lineage``, else the history)."""
+    from vexel.runtime.model_store import card_raw
+
+    lin = card_raw(ref).get("lineage") or {}
+    e = next((e for e in reversed(history()) if e["ref"] == ref), {})
+    lines = [ref]
+    when = lin.get("trained") or e.get("date")
+    if when:
+        lines.append(f"训练于 {when}" + (f"（{e['minutes']} 分钟）" if e.get("minutes") is not None else ""))
+    parent = lin.get("parent") or e.get("parent")
+    lines.append(f"从 {parent} 继续训练" if parent else "从头训练（或父模型没有记录）")
+    ts = lin.get("trainset") or e.get("trainset")
+    if ts:
+        lines.append(f"训练集 {ts.get('name')} 第 {ts.get('version')} 版：训练 {ts.get('train_images')} 张图 {ts.get('train_regions')} 个区域；"
+                     f"测试集第 {ts.get('test_version')} 版 {ts.get('test_images')} 张图")  # fmt: skip
+    test = lin.get("test") or {}
+    if not test and e.get("test"):
+        test = {k: v for k, v in e["test"].items() if isinstance(v, dict) and "f1" in v}
+    names = {"model": "这个模型", "classical": "经典方法", "current": "当时在用的模型"}
+    for k in ("model", "classical", "current"):
+        if k in test:
+            lines.append(f"{names[k]}：F1 {test[k]['f1']:.2f}（{test[k].get('objects')} 个看过的对象）")
+    prev = lin.get("previous") or e.get("current")
+    if prev:
+        lines.append(f"当时在用：{prev}")
+    ev = card_raw(ref).get("eval") or {}
+    if ev:
+        lines.append(f"最近一次 vexel eval（测试集第 {ev.get('test_version')} 版，{ev.get('date')}）：F1 {ev.get('f1', 0):.2f}")
+    st = status(ref)
+    if st:
+        lines.append(f"状态：{st}")
+    from vexel.i18n import tr
+
+    return "\n".join(tr(line) for line in lines)
 
 
 def my_model() -> str | None:
@@ -537,5 +673,5 @@ def ensure_cloud(parent: Any, run: Callable[..., tuple[bool, str]] | None = None
     return True
 
 
-__all__ = ["QUALITY", "TrainJob", "base_checkpoint", "base_for", "describe", "enable", "ensure_cloud", "estimate", "history", "mixed_job", "my_model", "record",
+__all__ = ["QUALITY", "TrainJob", "base_checkpoint", "base_for", "describe", "disable", "enable", "lineage_text", "status", "write_lineage", "ensure_cloud", "estimate", "history", "mixed_job", "my_model", "record",
            "run_tool", "score_on_test", "torch_missing", "train_home"]

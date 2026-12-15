@@ -44,6 +44,12 @@ def hard_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _own_trainset(monkeypatch, tmp_path_factory):
+    """Each test has its own training set (``vexel.train.trainset``), never the one in ~/.vexel."""
+    monkeypatch.setenv("VEXEL_TRAINSET", str(tmp_path_factory.mktemp("trainset")))
+
+
+@pytest.fixture(autouse=True)
 def _no_escaped_errors(monkeypatch):
     """An exception raised in a Qt signal handler is only printed (PySide calls sys.excepthook):
     it would pass unnoticed. Any such error during a test fails the test (0.8 phase 2)."""

@@ -509,6 +509,34 @@ def test_finetune_keeps_the_automatic_result_and_trains_on_kept_deleted_and_adde
     assert lab.max() > 0
 
 
+def test_confirming_automatic_particles_in_a_region(sem, app):
+    """逐个确认: amber dots on the automatic particles nobody reviewed, one click confirms one,
+    确认本区域全部自动颗粒 confirms the rest; only reviewed particles are ground truth."""
+    from vexel.ui.sem_window import TAB_AUTO
+
+    w = sem
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w.recipe_tile["particles"].click()
+    w.run_analysis()
+    w.finetune_result_btn.click()
+    app.processEvents()
+    roi = w.add_training_roi([10, 10, 200, 130])
+    w.select_training_roi(0)
+    n, rev, pts = w.review_state()
+    assert n > 0 and rev == 0 and len(pts) == n  # all found automatically, none looked at
+    w.roi_confirm_btn.setChecked(True)
+    assert w.view.tool == "fix_confirm" and len(w.view._examples) == n  # one dot each
+    w._shape_done("fix_confirm", [pts[0]])
+    assert w.review_state()[1] == 1 and len(w.view._examples) == n - 1
+    assert "已看过 1/" in w.roi_list.item(0).text()
+    assert w.confirm_roi_all(ask=False) == n - 1
+    assert w.review_state()[1] == n and not w.view._examples
+    w.undo()
+    assert w.review_state(next(r for r in w._rois() if r.id == roi.id))[1] == 1  # undoable
+    w.roi_confirm_btn.setChecked(False)
+    assert w.view.tool != "fix_confirm" and not w.view._examples
+
+
 def test_finetune_needs_a_particle_result(sem, app):
     w = sem
     assert w.start_finetune() is None and w.train_mode == "scratch"

@@ -122,13 +122,14 @@ class FrameInspector:
         else:
             self._cache.pop(frame, None)
 
-    def frame(self, t: int) -> dict[str, Any]:
-        """Every per-frame value of frame ``t`` (images, labels, per-frame tables)."""
-        if t in self._cache:
+    def frame(self, t: int, edits: bool = True) -> dict[str, Any]:
+        """Every per-frame value of frame ``t`` (images, labels, per-frame tables); ``edits=False``:
+        as the run found them, before a person's corrections (not cached)."""
+        if edits and t in self._cache:
             self._cache.move_to_end(t)
             return self._cache[t]
         values: dict[str, Any] = {}
-        label_edits = self.corrections.label_edits()
+        label_edits = self.corrections.label_edits() if edits else {}
         for step in self.recipe.steps:
             spec = get_op(step.op)
             in_kinds = [self.kinds[ref] for ref in step.inputs.values()]
@@ -147,6 +148,8 @@ class FrameInspector:
                         self._lazy[f"{step.id}.{name}"] = value
         for ref, lazy in self._lazy.items():
             values.setdefault(ref, np.asarray(lazy[t]))
+        if not edits:
+            return values
         self._cache[t] = values
         if len(self._cache) > self._cache_frames:
             self._cache.popitem(last=False)
@@ -160,10 +163,11 @@ class FrameInspector:
             return values[ref]
         raise KeyError(f"{ref} is not available frame by frame")
 
-    def view(self, t: int) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        """Review image, labels and marks of frame ``t`` (as the recipe's review section names them)."""
+    def view(self, t: int, edits: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Review image, labels and marks of frame ``t`` (as the recipe's review section names them);
+        ``edits=False``: before the person's corrections."""
         rv = self.review
-        v = self.frame(t)
+        v = self.frame(t, edits)
         return v[rv.image], v[rv.labels], (v.get(rv.marks) if rv.marks else None)
 
 

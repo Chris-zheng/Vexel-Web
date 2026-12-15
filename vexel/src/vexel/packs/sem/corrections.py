@@ -18,7 +18,15 @@ classify    give the particle under ``at`` the class ``cls``
 background  the pixels inside ``polygon`` (less its ``holes``) are background, said so by the person: the
             particles there are cleared (as ``erase``) and, in a region not marked
             complete, these pixels are known background for training
+confirm     the person looked at the particle under ``at`` (or every particle mostly inside
+            ``polygon``) and it is right as found: it counts as reviewed
 ==========  ==========================================================================
+
+Reviewed particles (``Applied.reviewed``): a particle a person added, changed (merged, split,
+trimmed, given a class) or confirmed; particles found automatically and left alone are not,
+unless the base outlines themselves came from a person (``base_reviewed``: imported ground
+truth). Training gives unreviewed particles less weight, and held-back testing leaves them out
+(``vexel.packs.sem.annotate``): an automatic result nobody looked at is not ground truth.
 
 Classes (``vexel.packs.sem.classes``): 0 is the background, 1.. the record's particle classes. An
 added particle has the class ``cls`` (default 1); found particles start as class 1, or as the
@@ -34,8 +42,8 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-Kind = Literal["delete", "merge", "add", "erase", "split", "classify", "background"]
-KIND_NAMES = {"delete": "删除", "merge": "合并", "add": "添加", "erase": "擦除", "split": "切开", "classify": "改类别", "background": "背景"}
+Kind = Literal["delete", "merge", "add", "erase", "split", "classify", "background", "confirm"]
+KIND_NAMES = {"delete": "删除", "merge": "合并", "add": "添加", "erase": "擦除", "split": "切开", "classify": "改类别", "background": "背景", "confirm": "确认"}
 
 
 class ParticleEdit(BaseModel):
@@ -52,7 +60,7 @@ class ParticleEdit(BaseModel):
 
     def model_post_init(self, _ctx: Any) -> None:
         need = {"delete": "at", "merge": "points", "add": "polygon", "erase": "polygon", "split": "line", "classify": "at",
-                "background": "polygon"}[self.kind]  # fmt: skip
+                "background": "polygon", "confirm": "at" if self.polygon is None else "polygon"}[self.kind]  # fmt: skip
         if self.kind == "classify" and self.cls is None:
             raise ValueError("classify needs cls")
         value = getattr(self, need)
@@ -93,6 +101,7 @@ class Applied:
     status: list[str]  # per edit: "applied" or why not
     classes: np.ndarray  # (n + 1,) class of each particle (index 0: background, 0)
     background: np.ndarray  # (H, W) bool: painted as background by the person (no particle there)
+    reviewed: np.ndarray | None = None  # (n + 1,) bool: a person added, changed or confirmed the particle (index 0: False)
 
 
 def apply(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], offset: tuple[float, float] = (0.0, 0.0)) -> tuple[np.ndarray, list[str]]:
@@ -104,9 +113,10 @@ def apply(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], offset
 
 
 def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], offset: tuple[float, float] = (0.0, 0.0),
-               classes: np.ndarray | None = None) -> Applied:  # fmt: skip
+               classes: np.ndarray | None = None, base_reviewed: bool = False) -> Applied:  # fmt: skip
     """``apply``, keeping each particle's class (``classes``: of the given labels, index = label;
-    default all 1) and the pixels painted as background."""
+    default all 1), the pixels painted as background and which particles a person reviewed
+    (``base_reviewed``: the given labels already are, e.g. imported ground truth)."""
     from scipy import ndimage as ndi
 
     out = np.array(labels, np.int32, copy=True)
@@ -116,6 +126,8 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
         given = np.asarray(classes, np.int32)[: n0 + 1]
         cls[: len(given)] = np.maximum(given, 1)
     cls[0] = 0
+    rev = np.full(n0 + 1, bool(base_reviewed))
+    rev[0] = False
     bg = np.zeros(out.shape, bool)
     ox, oy = offset
     status = []
@@ -124,9 +136,11 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
         return (p[0] - ox, p[1] - oy)
 
     def grow(n: int) -> None:
-        nonlocal cls
+        nonlocal cls, rev
         if n >= len(cls):
             cls = np.concatenate([cls, np.ones(n + 1 - len(cls), np.int32)])
+        if n >= len(rev):
+            rev = np.concatenate([rev, np.zeros(n + 1 - len(rev), bool)])
 
     for raw in edits:
         e = raw if isinstance(raw, ParticleEdit) else ParticleEdit.model_validate(raw)
@@ -139,6 +153,8 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
             ks = sorted({_at(out, loc(p)) for p in e.points} - {0})
             for k in ks[1:]:
                 out[out == k] = ks[0]
+            if len(ks) >= 2:
+                rev[ks[0]] = True
             status.append("applied" if len(ks) >= 2 else "fewer than two particles at the points")
         elif e.kind == "add":
             m = _polygon_mask([loc(p) for p in e.polygon], out.shape)
@@ -146,19 +162,37 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
             out[m] = k
             grow(k)
             cls[k] = e.cls or 1
+            rev[k] = True
             bg[m] = False
             status.append("applied" if m.any() else "outside the region")
         elif e.kind == "classify":
             k = _at(out, loc(e.at))
             if k:
                 cls[k] = int(e.cls)
+                rev[k] = True
             status.append("applied" if k else "no particle at the point")
+        elif e.kind == "confirm":
+            if e.polygon is not None:
+                m = _polygon_mask([loc(p) for p in e.polygon], out.shape)
+                ids, inside = np.unique(out[m], return_counts=True)
+                sizes = np.bincount(out.ravel(), minlength=int(out.max()) + 1)
+                ks = [int(k) for k, c in zip(ids, inside) if k and c * 2 >= sizes[k]]
+            else:
+                k = _at(out, loc(e.at))
+                ks = [k] if k else []
+            for k in ks:
+                rev[k] = True
+            status.append("applied" if ks else "no particle at the point")
         elif e.kind in ("erase", "background"):
             m = _polygon_mask([loc(p) for p in e.polygon], out.shape)
             for hole in e.holes or []:
                 if len(hole) >= 3:
                     m &= ~_polygon_mask([loc(p) for p in hole], out.shape)
+            hit = set(np.unique(out[m]).tolist()) - {0}
             out[m] = 0
+            for k in hit:
+                if (out == k).any():  # trimmed, not cleared: the person shaped what is left
+                    rev[k] = True
             if e.kind == "background":
                 bg |= m
             status.append("applied" if m.any() else "outside the region")
@@ -182,6 +216,7 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
                 for j, p in enumerate(big):
                     out[obj & (nearest == p)] = k if j == 0 else base + j
                     cls[k if j == 0 else base + j] = cls[k]
+                    rev[k if j == 0 else base + j] = True
                 done += 1
             status.append("applied" if done else "the line does not cut a particle in two")
     ids = np.unique(out)
@@ -189,7 +224,8 @@ def apply_full(labels: np.ndarray, edits: list[ParticleEdit | dict[str, Any]], o
     lut = np.zeros(int(out.max()) + 1, np.int32)
     lut[ids] = np.arange(1, len(ids) + 1)
     grow(int(out.max()))
-    return Applied(lut[out], status, np.concatenate([[0], cls[ids]]).astype(np.int32), bg & (out == 0))
+    return Applied(lut[out], status, np.concatenate([[0], cls[ids]]).astype(np.int32), bg & (out == 0),
+                   np.concatenate([[False], rev[ids]]).astype(bool))  # fmt: skip
 
 
 __all__ = ["KIND_NAMES", "Applied", "ParticleEdit", "apply", "apply_full"]

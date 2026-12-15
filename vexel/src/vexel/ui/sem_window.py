@@ -2165,6 +2165,8 @@ class SemWindow(QMainWindow):
             self.processor, self.result, self._result_key = Processor(self.image, cal.crop_rows), None, None
         if self.ms is None or self.ms.image.get("sha256") != cal.sha256:
             self.ms = measure_io.load_record(cal.sha256) or measure_io.new_set(self.path, cal)
+            self.suggestions = []
+            self._suggest_add_btn_update()
             if self.ms.scale.tilt:
                 self.tilt_on.setChecked(True)
                 self.tilt.setValue(self.ms.scale.tilt)
@@ -3006,8 +3008,19 @@ class SemWindow(QMainWindow):
         self.my_model_btn.clicked.connect(lambda: self.run_model_particles())
         self.train_start_btn = QPushButton(tr("用颗粒训练模型…"))
         self.train_start_btn.clicked.connect(lambda: self.start_roi_annotation())
+        from qtpy.QtWidgets import QMenu, QToolButton
+
+        self.my_model_more = QToolButton()
+        self.my_model_more.setText("…")
+        self.my_model_more.setToolTip(tr("模型履历、停用"))
+        self.my_model_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        mm = QMenu(self.my_model_more)
+        mm.addAction(tr("模型履历…"), lambda: self.show_model_lineage())
+        self.disable_model_action = mm.addAction(tr("停用这个模型，回到上一版"), lambda: self.disable_my_model())
+        self.my_model_more.setMenu(mm)
         row.addWidget(self.my_model_btn)
         row.addWidget(self.train_start_btn)
+        row.addWidget(self.my_model_more)
         cl.addLayout(row)
         self.model_run_btn = self.my_model_btn  # the old name (the AI side's 用模型找颗粒)
         v.addWidget(self.my_model_card)
@@ -3029,6 +3042,8 @@ class SemWindow(QMainWindow):
             self.my_model_info.setText(tr(f"导入的模型 {ref.split('@')[-1]}"))
             self.my_model_info.setToolTip(ref)
         ready = self.ms is not None and self.image is not None
+        self.my_model_more.setEnabled(ref is not None)
+        self.disable_model_action.setEnabled(bool(mine))
         self.my_model_btn.setEnabled(ready and ref is not None)
         self.my_model_btn.setObjectName("primary" if ref is not None else "")
         self.train_start_btn.setObjectName("" if ref is not None else "primary")
@@ -3069,10 +3084,19 @@ class SemWindow(QMainWindow):
         self.roi_delete_btn = QPushButton(tr("删除所选区域"))
         self.roi_delete_btn.setToolTip(tr("删除选中的训练区域和区域里标注的颗粒（可撤销，Delete 键）"))
         self.roi_delete_btn.clicked.connect(lambda: self.delete_training_roi())
+        self.roi_suggest_btn = QPushButton(tr("建议标哪里"))
+        self.roi_suggest_btn.setToolTip(tr("在图上用虚线框标出最值得标注的地方：模型与经典方法分歧大、或模型拿不准的区域。再点“加为训练区域”把分歧最大的一个加进来"))
+        self.roi_suggest_btn.clicked.connect(lambda: self.suggest_regions())
         rrow.addWidget(self.roi_add_btn)
+        rrow.addWidget(self.roi_suggest_btn)
         rrow.addWidget(self.roi_delete_btn)
         rrow.addWidget(self.roi_count, 1)
         ts.addLayout(rrow)
+        self.roi_suggest_add_btn = QPushButton(tr("加为训练区域"))
+        self.roi_suggest_add_btn.setToolTip(tr("把分歧最大的建议框加为训练区域"))
+        self.roi_suggest_add_btn.clicked.connect(lambda: self.add_suggested_region(0))
+        self.roi_suggest_add_btn.hide()
+        ts.addWidget(self.roi_suggest_add_btn)
         self.roi_list = QListWidget()
         self.roi_list.currentRowChanged.connect(self._roi_selected)
         ts.addWidget(self.roi_list)
@@ -3135,6 +3159,8 @@ class SemWindow(QMainWindow):
         menu = QMenu(more)
         for tool, label in self.ANNOTATE_MORE:
             menu.addAction(tr(label), lambda t=tool: self.set_tool(t))
+        menu.addSeparator()
+        menu.addAction(tr("确认本区域全部自动颗粒…"), lambda: self.confirm_roi_all())
         more.setMenu(menu)
         more.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         n = len(self.ANNOTATE_TOOLS)
@@ -3144,11 +3170,16 @@ class SemWindow(QMainWindow):
         self.roi_check_btn = QPushButton(tr("检查漏圈"))
         self.roi_check_btn.setToolTip(tr("用另外几种分割方法找这个区域里还没圈的对象，在图上用绿圈标出"))
         self.roi_check_btn.clicked.connect(lambda: self.check_roi())
+        self.roi_confirm_btn = QPushButton(tr("逐个确认"))
+        self.roi_confirm_btn.setCheckable(True)
+        self.roi_confirm_btn.setToolTip(tr("橙点是自动找到、还没人看过的颗粒：点一下确认它是对的。没确认的颗粒训练时只算一半，也不用来检验新模型"))
+        self.roi_confirm_btn.toggled.connect(lambda on: self._fix_toggled("fix_confirm", on))
         self.roi_done_btn = QPushButton(tr("本区域已标完 ✓"))
         self.roi_done_btn.setCheckable(True)
         self.roi_done_btn.setToolTip(tr("这个区域里的颗粒全部标出来了：可以用来训练"))
         self.roi_done_btn.toggled.connect(self._roi_done_toggled)
         crow.addWidget(self.roi_check_btn)
+        crow.addWidget(self.roi_confirm_btn)
         crow.addWidget(self.roi_done_btn)
         ts.addLayout(crow)
         # ③ training
@@ -3191,6 +3222,17 @@ class SemWindow(QMainWindow):
         self.train_info = muted("")
         self.train_info.setWordWrap(True)
         ts.addWidget(self.train_info)
+        srow = QHBoxLayout()
+        self.trainset_info = muted("")
+        self.trainset_info.setWordWrap(True)
+        self.trainset_info.setToolTip(tr("训练集：这台电脑上本组织的全部训练区域，来自任何一张图。训练用整个训练集；"
+                                         "测试图按整张图分开并固定，只用来检验，各版本模型都在同一批测试图上比较。客户的图像只存在本机。"))  # fmt: skip
+        self.trainset_add_btn = QPushButton(tr("加入训练集"))
+        self.trainset_add_btn.setToolTip(tr("把这张图可用的训练区域加入训练集，先不训练：可以在几张图上标完再一起训练"))
+        self.trainset_add_btn.clicked.connect(lambda: self.add_to_trainset())
+        srow.addWidget(self.trainset_info, 1)
+        srow.addWidget(self.trainset_add_btn)
+        ts.addLayout(srow)
         prow = QHBoxLayout()
         self.train_progress = QProgressBar()
         self.train_progress.setTextVisible(True)
@@ -3389,6 +3431,108 @@ class SemWindow(QMainWindow):
         self.ai_status.setText(tr(f"已生成：{tr(RECIPES[plan.recipe].label)}（{who}）"))
         self.ai_info.set_text("\n".join(tr(r) for r in plan.reasons))
         return plan
+
+    def show_model_lineage(self, ref: str | None = None, *, show: bool = True) -> str:
+        """模型履历: where the model came from (parent, training set, held-back scores)."""
+        from vexel.ui.train_panel import lineage_text
+
+        ref = ref or self._particle_model()
+        if not ref:
+            return ""
+        text = lineage_text(ref)
+        if show:
+            QMessageBox.information(self, tr("模型履历"), tr(text))
+        return text
+
+    def disable_my_model(self, *, ask: bool = True) -> str | None:
+        """停用: 我的模型 is switched off; the model before it (still installed) is used again, or the
+        classical method when there is none. Returns the model now in use."""
+        from vexel.ui.train_panel import disable, my_model
+
+        ref = my_model()
+        if ref is None:
+            return None
+        if ask and QMessageBox.question(self, tr("停用模型"), tr(f"停用 {ref.split('@')[-1]}？模型仍保留在 文件 → 模型 里，可以再启用。")) != QMessageBox.StandardButton.Yes:
+            return ref
+        now = disable(ref)
+        self._pmodel = False
+        self._models_changed()
+        if now:
+            self.select_seg_model(now)
+        self.say(tr(f"已停用，现在用 {now.split('@')[-1]}") if now else tr("已停用，现在用经典方法"))
+        self._update_my_model_card()
+        return now
+
+    suggestions: list[tuple[int, int, int, int, float, str]] = []
+
+    def suggest_regions(self, k: int = 3) -> list[Any]:
+        """建议标哪里 (Q5): boxes on this image where the particle model and the classical method
+        disagree most, or the model is least sure (``vexel.train.suggest``), away from the training
+        regions already drawn; shown as dashed boxes. ``add_suggested_region`` makes one a region."""
+        from vexel.packs.sem import measure_io
+        from vexel.packs.sem.annotate import classical_labels, classical_params
+        from vexel.train.suggest import suggest
+
+        from qtpy.QtWidgets import QApplication
+
+        if self.ms is None or self.image is None:
+            return []
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            res = measure_io.processed(self.ms, self.image)
+            img = np.asarray(res.seg, np.float32)
+            crop = self.ms.image.get("crop_rows")
+            if crop:
+                img = img[:crop]
+            roi = next((r for r in self._rois()), None)
+            base = classical_labels(img, classical_params(roi) if roi is not None else self._recipe_params())
+            ref = self.seg_model.currentData() or self._particle_model()
+            other = prob = None
+            how = "model"
+            if ref:
+                from vexel.plugins import load_model
+                from vexel.train.evaluate import model_instances
+
+                m = load_model(ref)
+                other = model_instances(m, img, pixel_size=getattr(self.ms.scale, "pixel_size", None))
+                if hasattr(m, "predict") and other.shape == img.shape[-2:]:
+                    prob = m.predict(img)[0]
+            else:  # no model yet: a second classical opinion (the plain grey threshold, as 检查漏圈 uses)
+                from vexel.packs.sem.analysis import RECIPES
+                from vexel.packs.sem.objects import particles
+
+                cp = RECIPES["particles"].resolve({k: v for k, v in (roi.params if roi is not None else self._recipe_params()).items() if k != "model"})
+                other = particles(img, feature=cp["feature"], split=True, min_diameter=cp["min_diameter"])["labels"]
+                how = "threshold"
+            avoid = [tuple(int(v) for v in (r.region or [])) for r in self._rois() if r.region]
+            self.suggestions = suggest(base, other, prob=prob, k=k, avoid=avoid)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.view.show_suggestions([list(b[:4]) for b in self.suggestions])
+        if not self.suggestions:
+            self.say(tr("没有找到明显值得标注的地方：模型和经典方法在这张图上基本一致"))
+        else:
+            who = tr("模型和经典方法") if how == "model" else tr("两种经典方法")
+            self.say(tr(f"虚线框是建议标注的 {len(self.suggestions)} 个区域（{who}分歧最大的地方）：点“加为训练区域”或自己框选"))
+        self._suggest_add_btn_update()
+        return self.suggestions
+
+    def add_suggested_region(self, i: int = 0) -> Any:
+        """The ``i``-th suggested box becomes a training region."""
+        if not self.suggestions or i >= len(self.suggestions):
+            return None
+        x0, y0, x1, y1 = self.suggestions[i][:4]
+        self.suggestions = self.suggestions[:i] + self.suggestions[i + 1 :]
+        self.view.show_suggestions([list(b[:4]) for b in self.suggestions])
+        self._suggest_add_btn_update()
+        if self.seg_page_name != "train":
+            self.set_seg_page("train")
+        return self.add_training_roi([float(x0), float(y0), float(x1), float(y1)])
+
+    def _suggest_add_btn_update(self) -> None:
+        if hasattr(self, "roi_suggest_add_btn"):
+            self.roi_suggest_add_btn.setVisible(bool(self.suggestions))
+            self.roi_suggest_add_btn.setText(tr(f"加为训练区域（{len(self.suggestions)}）"))
 
     def keep_trained_model(self) -> str | None:
         """保存模型: the newest trained model becomes 我的模型 (even when it did not beat the classical
@@ -3654,6 +3798,60 @@ class SemWindow(QMainWindow):
         return found
 
     _roi_missing: dict[int, int] = {}
+    _review_cache: dict[Any, Any] = {}
+
+    def review_state(self, spec: Any = None) -> tuple[int, int, list[list[float]]]:
+        """(particles, of them reviewed, centres of the unreviewed ones in image pixels) of a
+        training region (default: the selected one); cached until its corrections change."""
+        from scipy import ndimage as ndi
+
+        from vexel.packs.sem import measure_io
+        from vexel.packs.sem.annotate import particle_review, unreviewed_ids
+
+        spec = spec or self._selected_roi()
+        if spec is None or self.image is None or self.ms is None:
+            return 0, 0, []
+        key = (spec.id, json.dumps(spec.edits, sort_keys=True, default=str), bool(spec.outlines), json.dumps(spec.params, sort_keys=True, default=str))
+        if key in self._review_cache:
+            return self._review_cache[key]
+        res = measure_io.processed(self.ms, self.image)
+        got, (X0, Y0, _X1, _Y1) = particle_review(spec, res.seg, res.mask, self.ms.image.get("crop_rows"))
+        n = int(got.labels.max()) if got.labels.size else 0
+        ids = unreviewed_ids(got.labels, got.reviewed)
+        centres = ndi.center_of_mass(np.ones_like(got.labels), got.labels, ids) if ids else []
+        out = (n, n - len(ids), [[float(cx) + X0, float(cy) + Y0] for cy, cx in centres])
+        self._review_cache = {key: out}  # one region at a time: cheap to keep, never stale
+        return out
+
+    def show_unreviewed(self) -> int:
+        """Amber dots on the selected region's particles that nobody reviewed; returns how many."""
+        n, rev, pts = self.review_state()
+        self.view.show_examples([], [], pts)
+        if n:
+            self.say(tr(f"这个区域 {n} 个颗粒，已看过 {rev} 个；橙点是还没确认的") if pts else tr(f"这个区域的 {n} 个颗粒都看过了"))
+        self._update_train_section()
+        return len(pts)
+
+    def confirm_roi_all(self, ask: bool = True) -> int:
+        """确认本区域全部自动颗粒: every particle in the selected region counts as reviewed (one
+        ``confirm`` edit over the region). Returns how many were not reviewed before."""
+        spec = self._selected_roi()
+        if spec is None:
+            self.say(tr("先选中一个训练区域"))
+            return 0
+        _n, _rev, pts = self.review_state(spec)
+        if not pts:
+            self.say(tr("这个区域没有待确认的颗粒"))
+            return 0
+        if ask and QMessageBox.question(self, tr("确认全部"), tr(f"确认这个区域里 {len(pts)} 个自动找到的颗粒都看过、都是对的？"
+                                                                 "确认后它们和手画的一样当作真值，用来训练和检验新模型。")) != QMessageBox.StandardButton.Yes:  # fmt: skip
+            return 0
+        x0, y0, x1, y1 = spec.region
+        self.add_particle_edit({"kind": "confirm", "polygon": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]})
+        if self.view.tool == "fix_confirm":
+            self.show_unreviewed()
+        self.say(tr(f"已确认 {len(pts)} 个颗粒（可撤销）"))
+        return len(pts)
 
     def _roi_done_toggled(self, on: bool) -> None:
         spec = self._selected_roi()
@@ -3686,7 +3884,11 @@ class SemWindow(QMainWindow):
             miss = self._roi_missing.get(r.id)
             u = usable(r)
             state = tr("已标完 ✓") if u == "complete" else tr("部分标注（只训练）") if u == "partial" else tr("未完成")
-            self.roi_list.addItem(tr(f"区域 {k} · {n} 个颗粒 · {state}") + (tr(f" · 可能漏圈 {miss}") if miss else ""))
+            seen = ""
+            for key, (nn, rv, _p) in self._review_cache.items():
+                if key[0] == r.id and nn and rv < nn:
+                    seen = tr(f" · 已看过 {rv}/{nn}")
+            self.roi_list.addItem(tr(f"区域 {k} · {n} 个颗粒 · {state}") + seen + (tr(f" · 可能漏圈 {miss}") if miss else ""))
             if sel is not None and r.id == sel.id:
                 self.roi_list.setCurrentRow(k - 1)
         self.roi_list.blockSignals(False)
@@ -3723,6 +3925,9 @@ class SemWindow(QMainWindow):
         self.train_section.set_badge("")
         self.train_btn.setEnabled(ready and not running)
         self.train_quality.setEnabled(not running)
+        self.trainset_info.setText(self.trainset_text())
+        self.trainset_add_btn.setEnabled(done > 0 and not running)
+        self.roi_suggest_btn.setEnabled(self.ms is not None and not running)
 
     def _train_estimate(self) -> str:
         """Where 开始训练 will train, about how long and how much (shown before it starts)."""
@@ -3768,36 +3973,53 @@ class SemWindow(QMainWindow):
         if not train:
             self.say(tr("还不能训练：至少要三个可用的训练区域，其中一个标完"))
             return None
-        if license is None:
-            lic, ok = QInputDialog.getText(self, tr("训练模型"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
-            if not ok or not lic.strip():
-                return None
-            license = lic.strip()
-        if customer is None:
-            customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；以后上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
+        asked = self._ask_license(license, customer)
+        if asked is None:
+            return None
+        license, customer = asked
+        # the classical method on the held-back parts: the training regions' own method, without a model
+        from vexel.packs.sem.annotate import classical_labels, classical_params
+
+        roi = next((r for r in self._rois() if r.checked), None)
+        classical = [classical_labels(smp.image, classical_params(roi)) for smp in test]
+        sha = self.ms.image.get("sha256") or ""
+        for smp in train + test:
+            smp.group, smp.pixel_size = sha, getattr(self.ms.scale, "pixel_size", None)
+        stamp = None
+        any_customer = bool(customer)
+        if sha:  # Q3: this image's regions go into the training set; training uses all of it
+            from vexel.train.trainset import TrainSet, training_data
+
+            try:
+                ts, added = self._add_to_trainset(license, bool(customer))
+                train, test, classical, more = training_data(ts, sha, train, test, classical)
+                notes += more
+                stamp = ts.stamp()
+                any_customer = any_customer or ts.summary()["customer"]
+                if added["split"] == "test":
+                    self.say(tr("这张图是训练集的测试图：它的区域只用来检验新模型，不参与训练"))
+            except (OSError, ValueError) as e:
+                self.say(tr(f"没有加入训练集（{e}）：只用这张图训练"))
+        if not train:
+            self.say(tr("训练集里还没有训练图：这张图是测试图，先在另一张图上标注训练区域"))
+            return None
         quality = quality or self._train_quality_choice()
         if quality == "cloud" and not wait and not self.ensure_cloud():
             return None
         consent = False
-        if quality == "cloud" and customer:
-            consent = QMessageBox.question(self, tr("训练模型"), tr("云端训练会把这些图像上传到训练服务器（训练完即删除）。该组织是否已同意？")) == QMessageBox.StandardButton.Yes
+        if quality == "cloud" and any_customer:
+            consent = QMessageBox.question(self, tr("训练模型"), tr("云端训练会把训练集里的图像上传到训练服务器（训练完即删除），其中有客户的图像。该组织是否已同意？")) == QMessageBox.StandardButton.Yes
             if not consent:
                 self.say(tr("没有该组织的同意，不能上传到云端；可以选本机训练"))
                 return None
-        # the classical method on the held-back parts: the training regions' own method, without a model
-        roi = next((r for r in self._rois() if r.checked), None)
-        cp = RECIPES["particles"].resolve({k: v for k, v in (roi.params if roi is not None else {}).items() if k != "model"})
-        classical = []
-        for smp in test:
-            lab, _c = particle_base_labels(smp.image, None, cp)
-            if lab is None:
-                lab = particles(smp.image, feature=cp["feature"], threshold=cp["threshold"], split=cp["split"], min_diameter=cp["min_diameter"],
-                                smooth=cp["smooth"])["labels"]  # fmt: skip
-            classical.append(lab)
         start = self.seg_model.currentData() or self._particle_model()  # 继续微调: from the model shown in ②
+        from vexel.ui.train_panel import my_model
+
+        current = self.seg_model.currentData() or my_model()  # the model in use: the new one must not be worse than it
         names = self._class_names()
-        job = TrainJob(train, license=license, customer=bool(customer), quality=quality, base=base_checkpoint(start), test=test,
-                       classical=classical, base_ref=start, consent=consent, classes=names if len(names) >= 2 else None)  # fmt: skip
+        job = TrainJob(train, license=license, customer=any_customer, quality=quality, base=base_checkpoint(start), test=test,
+                       classical=classical, base_ref=start, consent=consent, classes=names if len(names) >= 2 else None,
+                       current_ref=current or None, trainset=stamp)  # fmt: skip
         self.train_result.hide()
         self.train_use_btn.hide()
         self.train_progress.setRange(0, 0)
@@ -3819,6 +4041,75 @@ class SemWindow(QMainWindow):
         self._train_thread.start()
         self._update_train_section()
         return None
+
+    def _ask_license(self, license: str | None, customer: bool | None) -> tuple[str, bool] | None:
+        """The images' licence and whether they are a customer's: given, else as the training set
+        has them for this image, else asked. None: the person cancelled."""
+        from vexel.train.trainset import TrainSet
+
+        known = TrainSet.open().images.get((self.ms.image.get("sha256") or "") if self.ms is not None else "") or {}
+        if license is None:
+            license = known.get("license")
+        if customer is None and "customer" in known:
+            customer = bool(known["customer"])
+        if license is None:
+            lic, ok = QInputDialog.getText(self, tr("训练模型"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
+            if not ok or not lic.strip():
+                return None
+            license = lic.strip()
+        if customer is None:
+            customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；以后上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
+        return license, bool(customer)
+
+    def _add_to_trainset(self, license: str, customer: bool) -> tuple[Any, dict[str, Any]]:
+        from vexel.packs.sem.annotate import region_items
+        from vexel.train.trainset import TrainSet
+
+        ts = TrainSet.open()
+        added = ts.add(self.ms.image["sha256"], Path(self.path).name if self.path else self.ms.image.get("file", ""), region_items(self.ms, self.image),
+                       license=license, customer=customer, pixel_size=getattr(self.ms.scale, "pixel_size", None),
+                       class_names=self._class_names())  # fmt: skip
+        return ts, added
+
+    def add_to_trainset(self, *, license: str | None = None, customer: bool | None = None) -> dict[str, Any] | None:
+        """加入训练集: this image's usable training regions go into the organisation's training set
+        (``vexel.train.trainset``) without training; a later training uses them with any image's."""
+        from vexel.packs.sem.annotate import usable
+
+        if self.ms is None or self.image is None or not self.ms.image.get("sha256"):
+            return None
+        if not any(usable(r) for r in self._rois()):
+            self.say(tr("这张图还没有可用的训练区域"))
+            return None
+        asked = self._ask_license(license, customer)
+        if asked is None:
+            return None
+        try:
+            ts, added = self._add_to_trainset(*asked)
+        except (OSError, ValueError) as e:
+            self.say(tr(f"没有加入训练集：{e}"))
+            return None
+        where = tr("测试图（只用来检验）") if added["split"] == "test" else tr("训练图")
+        self.say(tr(f"已加入训练集：{added['added']} 个区域，这张图是{where}"))
+        self._update_train_section()
+        return added
+
+    def trainset_text(self) -> str:
+        """One line about the training set and this image's place in it."""
+        from vexel.train.trainset import TrainSet
+
+        try:
+            ts = TrainSet.open()
+        except ValueError:
+            return ""
+        s = ts.summary()
+        if not s["regions"]:
+            return tr("训练集还是空的：训练时会把这张图的区域加入")
+        text = tr(f"训练集：{s['images']} 张图、{s['regions']} 个区域，其中测试图 {s['test_images']} 张（{s['test_objects']} 个看过的颗粒）")
+        sha = self.ms.image.get("sha256") if self.ms is not None else None
+        if sha and sha in ts.images:
+            text += tr("；这张图是测试图") if ts.split_of(sha) == "test" else tr("；这张图在训练集里")
+        return text
 
     def _run_tool(self, title: str, cmd: list[str], text: str, timeout_s: int = 900) -> tuple[bool, str]:
         """Run a command (Modal login or deploy) with a busy dialog that can be cancelled."""
@@ -3860,14 +4151,9 @@ class SemWindow(QMainWindow):
         self.last_training = res
         self._models_changed()  # offers the new model in the settings (and forgets the cached choice)
         self._pmodel = False  # 我的模型 is looked up again: the new one when it was switched in
-        t = res.get("test")
-        if t:
-            verdict = tr("已启用为我的模型") if res["enabled"] else tr("没有经典方法好：未启用（文件 → 模型 里仍可选用）")
-            self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：留出区域上 F1 {t['model']['f1']:.2f}，"
-                                         f"经典方法 {t['classical']['f1']:.2f}；")
-                                      + (tr(f"类别正确率 {t['class_accuracy']:.0%}；") if t.get("class_accuracy") is not None else "") + verdict)  # fmt: skip
-        else:
-            self.train_result.setText(tr(f"新模型 {res['ref'].split('@')[-1]}（{res['minutes']:.1f} 分钟）：没有留出的区域，无法比较；已启用"))
+        from vexel.ui.train_panel import training_summary
+
+        self.train_result.setText(training_summary(res))
         if res.get("cost_usd") is not None:
             self.train_result.setText(self.train_result.text() + tr(f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"))
         self.train_result.show()
@@ -3902,6 +4188,10 @@ class SemWindow(QMainWindow):
         t = res.get("test")
         name = res["ref"].split("@")[-1]
         text = tr(f"新模型 {name}") + (tr(f"：F1 {t['model']['f1']:.2f}（经典方法 {t['classical']['f1']:.2f}）") if t else "")
+        if res.get("gate"):
+            from vexel.train.gate import describe
+
+            text += "<br>" + tr(describe(res["gate"], has_current=bool(t and "current" in t)))
         self.train_outcome_text.setText(f"<b>{text}</b>")
         self.keep_model_btn.setEnabled(not res.get("enabled"))
         self.keep_model_btn.setText(tr("已是我的模型") if res.get("enabled") else tr("保存模型"))
@@ -3932,6 +4222,11 @@ class SemWindow(QMainWindow):
             self.set_tool(tool)
         elif self.view.tool == tool:
             self.set_tool("pan")
+        if tool == "fix_confirm":
+            if on:
+                self.show_unreviewed()
+            else:
+                self.view.show_examples([], [])
 
     def _fix_checked(self, on: bool) -> None:
         spec = self._shown_analysis()
@@ -4169,8 +4464,11 @@ class SemWindow(QMainWindow):
             pts = [(float(x), float(y)) for x, y in points]
             edit = {"fix_delete": {"kind": "delete", "at": pts[0]}, "fix_merge": {"kind": "merge", "points": pts},
                     "fix_split": {"kind": "split", "line": pts}, "fix_draw": {"kind": "add", "polygon": pts, "source": "drawn"},
-                    "fix_erase": {"kind": "erase", "polygon": pts}, "fix_classify": {"kind": "classify", "at": pts[0], "cls": self.current_class()}}[tool]  # fmt: skip
+                    "fix_erase": {"kind": "erase", "polygon": pts}, "fix_classify": {"kind": "classify", "at": pts[0], "cls": self.current_class()},
+                    "fix_confirm": {"kind": "confirm", "at": pts[0]}}[tool]  # fmt: skip
             self.add_particle_edit(edit)
+            if tool == "fix_confirm":
+                self.show_unreviewed()
             return
         if tool == "crop":
             self.set_tool("pan")
@@ -4399,6 +4697,10 @@ class SemWindow(QMainWindow):
     _filling = False
 
     def _refresh(self, select: int | None = -1) -> None:
+        if self.ms is not None:  # particle models trained at a fixed pixel size resample this image (Q6)
+            from vexel.packs.sem.analysis import PIXEL_SIZE
+
+            PIXEL_SIZE.set(getattr(self.ms.scale, "pixel_size", None))
         from vexel.packs.sem import measure_io
         from vexel.packs.sem.measure import KIND_NAMES, compute_all
 

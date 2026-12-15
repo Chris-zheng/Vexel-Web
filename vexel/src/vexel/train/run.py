@@ -70,18 +70,21 @@ def precision(dev: str, amp: bool = True):  # noqa: ANN201 (a torch dtype or Non
     return torch.bfloat16
 
 
-def class_extras(cmap: np.ndarray | None, shape: tuple[int, int] | None = None) -> np.ndarray:
+def class_extras(cmap: np.ndarray | None, shape: tuple[int, int] | None = None, weight: np.ndarray | None = None) -> np.ndarray:
     """The two target channels added after the 3 maps of each head when a training set has class
-    maps (``vexel.train.bundle`` format 2), for the first head: "annotated" (1 where the class map
-    says something, 0 where it is unknown: no loss there) and the particle class index 0..C-1 (-1
-    on background and unknown pixels: no class loss). ``None``: all annotated, no class (synthetic
-    images)."""
+    maps (``vexel.train.bundle`` format 2) or weights, for the first head: "annotated" (how much
+    the pixel counts in the loss: 1, 0 where the class map says nothing, ``weight`` where given,
+    e.g. 0.5 on particles nobody reviewed) and the particle class index 0..C-1 (-1 on background
+    and unknown pixels: no class loss). ``None``: all annotated, no class (synthetic images)."""
     if cmap is None:
-        out = np.empty((2, *shape), np.float32)
+        out = np.empty((2, *(shape if shape is not None else np.shape(weight))), np.float32)
         out[0], out[1] = 1.0, -1.0
-        return out
-    c = np.asarray(cmap)
-    return np.stack([(c >= 0).astype(np.float32), np.where(c >= 1, c - 1, -1).astype(np.float32)])
+    else:
+        c = np.asarray(cmap)
+        out = np.stack([(c >= 0).astype(np.float32), np.where(c >= 1, c - 1, -1).astype(np.float32)])
+    if weight is not None:
+        out[0] *= np.asarray(weight, np.float32)
+    return out
 
 
 def loss_fn(logits, target, mask=None):  # noqa: ANN001 (torch tensors)
@@ -215,7 +218,7 @@ def object_scores(maps: np.ndarray, labels: np.ndarray, task: str = "sem_particl
 
 def bundle_classes(job: Job) -> tuple[list[str], bool]:
     """(names of the first head's classes, two or more of them: the model gets a class output;
-    whether any sample has class maps: the targets get ``class_extras``) of the job's bundles."""
+    whether any sample has class maps or weights: the targets get ``class_extras``) of the job's bundles."""
     from vexel.train.bundle import read
 
     names: list[str] = []
@@ -229,7 +232,7 @@ def bundle_classes(job: Job) -> tuple[list[str], bool]:
         if got and names and got != names:
             raise ValueError(f"bundles name different classes: {names} and {got}")
         names = names or got
-        maps = maps or any(head in s.classes for s in bun.samples)
+        maps = maps or any(head in s.classes or head in s.weights for s in bun.samples)
     return (names if len(names) >= 2 else []), maps or len(names) >= 2
 
 
@@ -258,10 +261,10 @@ def bundle_sets(job: Job, size: int, log: Callable[[str], None], extras: bool = 
             smp.image = normalise(smp.image)
             area = smp.image.shape[-2] * smp.image.shape[-1]
             one = type(bun)(bun.task, bun.heads, bun.license, bun.customer, [smp], bun.source, bun.classes)
-            for img, labs, cms in crops(one, size, rng, max(1, min(16, round(2 * area / size**2)))):
+            for img, labs, cms, wms in crops(one, size, rng, max(1, min(16, round(2 * area / size**2))), with_weights=True):
                 y = np.concatenate([targets(labs[h]) if h in labs else np.zeros((3, size, size), np.float32) for h in task.heads])
                 if extras:
-                    y = np.concatenate([y, class_extras(cms.get(task.heads[0]), (size, size))])
+                    y = np.concatenate([y, class_extras(cms.get(task.heads[0]), (size, size), wms.get(task.heads[0]))])
                 m = np.array([h in labs for h in task.heads], np.float32)
                 lab = np.stack([labs.get(h, np.zeros((size, size), np.int32)) for h in task.heads])
                 parts[held].append((img.astype(np.float16) if img.ndim == 3 else img.astype(np.float16)[None], y.astype(np.float16), m, lab))

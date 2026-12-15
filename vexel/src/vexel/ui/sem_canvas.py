@@ -48,7 +48,7 @@ from vexel.ui.visual_tokens import (DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACIT
                                      INSTANCE_PALETTE_HEX, fill_opacity_to_alpha)
 
 AUTO_FINISH = {"line": 2, "profile": 2, "angle": 3, "calibrate": 2, "region": 2, "train_roi": 2, "hprofile": 2, "box_lower": 2, "box_upper": 2,
-               "fix_delete": 1, "fix_split": 2, "fix_classify": 1}  # fmt: skip
+               "fix_delete": 1, "fix_split": 2, "fix_classify": 1, "fix_confirm": 1}  # fmt: skip
 FINISH_ON_ENTER = {"polyline": 2, "polygon": 3, "circle": 3, "ellipse": 5, "point": 1, "fix_merge": 2}
 PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment Anything, or the magic wand without it)
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
@@ -74,6 +74,7 @@ TOOL_HINTS = {
     "fix_brush_erase": tr("按住鼠标涂在多出来的部分上（误检、粘连的边）；滚轮调笔刷大小，回车擦除，Esc 放弃"),
     "fix_merge": tr("依次点击应当是同一个颗粒的几部分，回车合并"),
     "fix_classify": tr("点击颗粒，把它改成当前类别"),
+    "fix_confirm": tr("点击看过、没问题的自动颗粒（橙点），确认它是对的；确认过的颗粒才算真值"),
     "fix_background": tr("按住鼠标涂在确定是背景的地方（Alt 或右键擦掉涂错的）；滚轮调笔刷大小，回车标为背景，Esc 放弃"),
     "fix_split": tr("在粘在一起的颗粒之间画一条线：点击线的两端"),
     "fix_draw": tr("按住鼠标沿颗粒轮廓画一圈，松开添加"),
@@ -235,6 +236,7 @@ class ImageView(QGraphicsView):
         self._region_item: Any = None
         self._region_extras: list[Any] = []
         self._examples: list[Any] = []  # "this one" / "not this" markers
+        self._suggested: list[Any] = []  # 建议标哪里: dashed boxes (Q5)
         self.shapes: list[tuple[int, str, Any, str, tuple[float, float], str]] = []
         self._freehand = False
         self.selected: int | None = None
@@ -312,6 +314,7 @@ class ImageView(QGraphicsView):
         self.overlay, self._preview, self._handles, self._drawn, self.points = [], [], [], {}, []
         self._before = self._divider = self._mask_item = self._original = None
         self._auto, self._region_item, self._region_extras, self._examples = [], None, [], []
+        self._suggested = []
         self._brush_item = self._brush_cursor = self._crop_line = self._bar_line = None
         self._bar_ends = []
         self._highlight = []
@@ -544,7 +547,7 @@ class ImageView(QGraphicsView):
 
     def _apply_overlays(self) -> None:
         groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": list(self._auto),
-                  "saturation": [self._mask_item], "marks": list(self._examples) + [self._region_item, *self._region_extras]}  # fmt: skip
+                  "saturation": [self._mask_item], "marks": list(self._examples) + list(self._suggested) + [self._region_item, *self._region_extras]}  # fmt: skip
         auto_alpha = self.overlay_opacity * (0.22 if self._spotlight_active else 1.0)
         for key, items in groups.items():
             vis = self.layer_shown(key)
@@ -986,8 +989,9 @@ class ImageView(QGraphicsView):
             it.setZValue(-5)
         self._apply_overlays()
 
-    def show_examples(self, positives: list[list[float]], negatives: list[list[float]]) -> None:
-        """Markers of the clicked examples: a green ring for "this one", a red cross for "not this"."""
+    def show_examples(self, positives: list[list[float]], negatives: list[list[float]], unreviewed: list[list[float]] | None = None) -> None:
+        """Markers of the clicked examples: a green ring for "this one", a red cross for "not this";
+        ``unreviewed``: an amber dot on each particle found automatically that nobody reviewed yet."""
         for it in self._examples:
             self.scene().removeItem(it)
         self._examples = []
@@ -1000,7 +1004,30 @@ class ImageView(QGraphicsView):
             pen.setCosmetic(True)
             self._examples.append(self.scene().addLine(x - 6, y - 6, x + 6, y + 6, pen))
             self._examples.append(self.scene().addLine(x - 6, y + 6, x + 6, y - 6, pen))
+        for x, y in unreviewed or []:
+            pen = _pen("#7c2d12", 1.0)
+            pen.setCosmetic(True)
+            self._examples.append(self.scene().addEllipse(QRectF(x - 3, y - 3, 6, 6), pen, QBrush(QColor("#f59e0b"))))
         for it in self._examples:
+            it.setZValue(5)
+        self._apply_overlays()
+
+    def show_suggestions(self, boxes: list[list[float]]) -> None:
+        """建议标哪里: an amber dashed box with its rank on each suggested region (empty: none)."""
+        for it in self._suggested:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self._suggested = []
+        for i, (x0, y0, x1, y1) in enumerate(boxes, start=1):
+            pen = _pen("#f59e0b", 2.0, dash=True)
+            pen.setCosmetic(True)
+            self._suggested.append(self.scene().addRect(QRectF(x0, y0, x1 - x0, y1 - y0), pen))
+            text = self.scene().addSimpleText(f"建议 {i}")
+            text.setBrush(QBrush(QColor("#f59e0b")))
+            text.setFlag(text.GraphicsItemFlag.ItemIgnoresTransformations)
+            text.setPos(QPointF(x0 + 3, y0 + 3))
+            self._suggested.append(text)
+        for it in self._suggested:
             it.setZValue(5)
         self._apply_overlays()
 

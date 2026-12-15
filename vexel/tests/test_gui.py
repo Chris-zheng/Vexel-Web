@@ -2148,7 +2148,8 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
     if res["enabled"]:  # a one-epoch model is rarely better; when it is, it becomes 我的模型
         assert w._particle_model() == res["ref"] and w.my_model_btn.isEnabled()
     else:
-        assert "未启用" in w.train_result.text() and train_panel.my_model() != res["ref"]  # shown, but not switched in
+        assert "没有启用" in w.train_result.text() and train_panel.my_model() != res["ref"]  # shown, but not switched in
+        assert hist[-1]["gate"]["verdict"] in ("worse_classical", "worse_current", "unverified")
     assert res.get("engine") != "roi_finetune"  # no checkpoint to start from: synthetic images and the regions
     # again: the model just trained kept its checkpoint, so this run fine-tunes it on the regions only
     monkeypatch.setitem(train_panel.FINETUNE, "quick", (1, 2, 5.0))
@@ -2156,6 +2157,57 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
     res2 = w.train_model(license="test images", customer=False, quality="quick", wait=True)
     assert res2 is not None and res2["engine"] == "roi_finetune" and res2["test"] is not None, res2
     assert train_panel.history()[-1]["ref"] == res2["ref"] != res["ref"]
+    # Q3: the regions went into the training set; Q4: the card says where the model came from
+    assert "训练集：1 张图、3 个区域" in w.trainset_info.text() and "在训练集里" in w.trainset_info.text()
+    lin = w.show_model_lineage(res2["ref"], show=False)
+    assert f"从 {res['ref']} 继续训练" in lin and "训练集 default 第" in lin, lin
+    from vexel.runtime.model_store import card_raw
+
+    assert card_raw(res2["ref"])["lineage"]["parent"] == res["ref"]
+    train_panel.enable(res2["ref"])
+    w._pmodel = False
+    assert w.disable_my_model(ask=False) in (res["ref"] if res["enabled"] else None, None)  # back to the one before (or the classical method)
+    assert train_panel.status(res2["ref"]) == "已停用"
+    w.close()
+
+
+def test_sem_training_set_and_suggested_regions(app, tmp_path, monkeypatch):
+    """加入训练集 without training (Q3), and 建议标哪里 (Q5): dashed boxes where two methods disagree,
+    away from the regions drawn; one becomes a training region."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.train.trainset import TrainSet
+    from vexel.ui.sem_window import TAB_AUTO, SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    for i, name in enumerate(("a.tif", "b.tif")):
+        p = tmp_path / name
+        write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400, seed=i)
+        assert w.open_path(p, wait=True)
+        w.confirm_databar()
+        w._sync = True
+        w.tabs.setCurrentIndex(TAB_AUTO)
+        w.recipe_tile["particles"].click()
+        w.run_analysis()
+        w.improve_btn.click()
+        r = w.add_training_roi([10, 10, 210, 140])
+        w.roi_done_btn.setChecked(True)
+        assert r.checked
+        got = w.add_to_trainset(license="test images", customer=False)
+        assert got is not None and got["split"] == ("train" if i == 0 else "test")
+    s = TrainSet.open().summary()
+    assert s["images"] == 2 and s["test_images"] == 1 and "这张图是测试图" in w.trainset_info.text()
+    boxes = w.suggest_regions()
+    for b in boxes:  # away from the region drawn
+        ov = max(0, min(b[2], 210) - max(b[0], 10)) * max(0, min(b[3], 140) - max(b[1], 10))
+        assert ov * 4 <= (b[2] - b[0]) * (b[3] - b[1])
+    if boxes:
+        n = len(w._rois())
+        assert w.roi_suggest_add_btn.isVisibleTo(w)
+        spec = w.add_suggested_region(0)
+        assert spec is not None and spec.purpose == "train" and len(w._rois()) == n + 1
     w.close()
 
 def test_theme_light_and_dark_contrast_and_icons(app):

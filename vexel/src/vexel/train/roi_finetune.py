@@ -32,7 +32,7 @@ import resource
 import shutil
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -62,6 +62,9 @@ class RoiSample:
     note: str = ""
     annotated: tuple[bool, ...] | None = None  # which heads were outlined (default: every plane given)
     classes: np.ndarray | None = None  # (H, W) class map of the first head: -1 unknown, 0 background, k class k (vexel.packs.sem.annotate)
+    weights: np.ndarray | None = None  # (H, W) loss weight of the first head's pixels (0.5 on particles nobody reviewed); None: all 1
+    pixel_size: float | None = None  # metres per pixel of the image it came from (``RoiTrainConfig.pixel_size`` resamples to one size)
+    group: str = ""  # the image it came from: regions of one image share its brightness levels (``_normalise_rois``)
 
     def planes(self) -> np.ndarray:
         """Labels as (k_given, H, W)."""
@@ -102,6 +105,9 @@ class RoiTrainConfig:
     register_model: bool = True
     classes: tuple[str, ...] = ()  # names of the first head's classes 1..; two or more: the model gets a class output
     amp: bool = True  # mixed precision where it helps (vexel.train.run.precision)
+    pixel_size: float | None = None  # Q6: train at this many metres per pixel (regions resampled; the card asks for it at inference)
+    scale_aug: float = 0.0  # Q6: random zoom of +- this fraction per batch (0: off)
+    elastic: float = 0.0  # Q6: smooth random displacement of about this many pixels per batch (0: off)
 
     def validate(self) -> None:
         if not SAFE_ID_RE.match(self.model_id):
@@ -128,6 +134,10 @@ class RoiTrainConfig:
             raise ValueError(f"max_seconds must be in [5, 600], got {self.max_seconds}")
         if self.device not in ALLOWED_DEVICES:
             raise ValueError(f"device must be one of {ALLOWED_DEVICES}, got {self.device!r}")
+        if not (0.0 <= self.scale_aug <= 0.5) or not (0.0 <= self.elastic <= 16.0):
+            raise ValueError("scale_aug must be in [0, 0.5] and elastic in [0, 16] pixels")
+        if self.pixel_size is not None and not (1e-12 < self.pixel_size < 1e-3):
+            raise ValueError(f"pixel_size: metres per pixel, got {self.pixel_size}")
         if len(self.classes) > 16 or len(set(self.classes)) != len(self.classes):
             raise ValueError("classes: at most 16 different names")
 
@@ -309,11 +319,11 @@ def split_roi_samples(rois: list[RoiSample]) -> tuple[list[RoiSample], list[RoiS
             if cut < w and int(left_lab.max()) > 0:
                 # the strip is held back even when it holds no particle: it still tests false detections.
                 # (Never the same pixels in both lists: validating on training data hides overfitting.)
-                cm = r.classes
-                train_list.append(RoiSample(f"{r.roi_id}_train", (x0, y0, x0 + cut, y1), r.image[..., :cut], left_lab, r.note, r.annotated,
-                                            None if cm is None else cm[:, :cut]))  # fmt: skip
-                val_list.append(RoiSample(f"{r.roi_id}_val", (x0 + cut, y0, x1, y1), r.image[..., cut:], right_lab, r.note, r.annotated,
-                                          None if cm is None else cm[:, cut:]))  # fmt: skip
+                cm, wm = r.classes, r.weights
+                train_list.append(replace(r, roi_id=f"{r.roi_id}_train", box=(x0, y0, x0 + cut, y1), image=r.image[..., :cut], labels=left_lab,
+                                          classes=None if cm is None else cm[:, :cut], weights=None if wm is None else wm[:, :cut]))  # fmt: skip
+                val_list.append(replace(r, roi_id=f"{r.roi_id}_val", box=(x0 + cut, y0, x1, y1), image=r.image[..., cut:], labels=right_lab,
+                                        classes=None if cm is None else cm[:, cut:], weights=None if wm is None else wm[:, cut:]))  # fmt: skip
             else:
                 train_list.append(r)
         if full:
@@ -382,11 +392,14 @@ def _sample_roi_crops(
         h, w = img.shape[-2:]
         tmap = np.concatenate([targets(lab[j]) if j < len(lab) and mask[j] else np.zeros((3, h, w), np.float32) for j in range(heads)])
         if extras:
-            cm = None
+            cm = wm = None
             if r.classes is not None:
                 ph, pw = h - r.classes.shape[0], w - r.classes.shape[1]
                 cm = np.pad(r.classes, ((0, ph), (0, pw)), mode="symmetric") if ph or pw else r.classes
-            tmap = np.concatenate([tmap, class_extras(cm, (h, w))])
+            if r.weights is not None:
+                ph, pw = h - r.weights.shape[0], w - r.weights.shape[1]
+                wm = np.pad(r.weights, ((0, ph), (0, pw)), mode="symmetric") if ph or pw else r.weights
+            tmap = np.concatenate([tmap, class_extras(cm, (h, w), wm)])
         edge = np.zeros((h, w), bool)
         for j in range(heads):
             if mask[j]:
@@ -413,9 +426,36 @@ def _sample_roi_crops(
     return np.stack(xs), np.stack(ys), np.stack(ms)
 
 
-def _augment_batch(x, y, invert_prob: float = 0.2):  # noqa: ANN001
-    """Microscopy-safe D4 dihedral + contrast/gamma/noise augmentation (contrast per channel)."""
+def _warp(x, y, scale_aug: float = 0.0, elastic: float = 0.0):  # noqa: ANN001, ANN202
+    """Q6: the same random zoom (+- ``scale_aug``) and smooth displacement (about ``elastic``
+    pixels) of the inputs (bilinear) and the targets (nearest), mirrored at the borders."""
     import torch
+    import torch.nn.functional as F
+
+    b, _c, h, w = x.shape
+    dev = x.device
+    s = 1.0 + (torch.rand(b, device=dev) * 2 - 1) * scale_aug
+    theta = torch.zeros(b, 2, 3, device=dev)
+    theta[:, 0, 0] = 1 / s
+    theta[:, 1, 1] = 1 / s
+    grid = F.affine_grid(theta, (b, 1, h, w), align_corners=False)
+    if elastic > 0:
+        coarse = torch.randn(b, 2, max(2, h // 32), max(2, w // 32), device=dev)
+        disp = F.interpolate(coarse, size=(h, w), mode="bicubic", align_corners=False)
+        disp = disp * (elastic * 2 / torch.tensor([w, h], device=dev, dtype=disp.dtype)).view(1, 2, 1, 1)
+        grid = grid + disp.permute(0, 2, 3, 1)
+    xw = F.grid_sample(x.float(), grid, mode="bilinear", padding_mode="reflection", align_corners=False).to(x.dtype)
+    yw = F.grid_sample(y.float(), grid, mode="nearest", padding_mode="reflection", align_corners=False).to(y.dtype)
+    return xw, yw
+
+
+def _augment_batch(x, y, invert_prob: float = 0.2, scale_aug: float = 0.0, elastic: float = 0.0):  # noqa: ANN001
+    """Microscopy-safe D4 dihedral + contrast/gamma/noise augmentation (contrast per channel);
+    with ``scale_aug`` / ``elastic`` (Q6), half the batches are also zoomed and warped (``_warp``)."""
+    import torch
+
+    if (scale_aug > 0 or elastic > 0) and torch.rand(1).item() < 0.5:
+        x, y = _warp(x, y, scale_aug, elastic)
 
     k = int(torch.randint(0, 4, (1,)).item())
     if k:
@@ -562,23 +602,63 @@ def _write_roi_acceptance(out_dir: Path, samples: list[RoiSample], min_area: int
 
 
 def _normalise_rois(rois: list[RoiSample], already_normalised: bool, full_image_percentiles: tuple[float, float] | None) -> list[RoiSample]:
-    """Whole-image 0.5/99.5 % levels (given, or over all regions), for each channel on its own."""
+    """Whole-image 0.5/99.5 % levels (given, or over all regions of the same image, ``RoiSample.group``),
+    for each channel on its own: regions from different images (the training set) keep their own levels."""
     if already_normalised:
         return list(rois)
     imgs = [r.image.astype(np.float32) for r in rois]
     multi = imgs[0].ndim == 3
-    if full_image_percentiles is not None and not multi:
-        levels = [full_image_percentiles]
-    elif multi:
-        levels = [tuple(np.percentile(np.concatenate([im[c].ravel() for im in imgs]), (0.5, 99.5))) for c in range(imgs[0].shape[0])]
-    else:
-        levels = [tuple(np.percentile(np.concatenate([im.ravel() for im in imgs]), (0.5, 99.5)))]
+    levels_of: dict[str, list[tuple[float, float]]] = {}
+    for g in dict.fromkeys(r.group for r in rois):
+        mine = [im for r, im in zip(rois, imgs) if r.group == g]
+        if full_image_percentiles is not None and not multi and len(levels_of) == 0 and len({r.group for r in rois}) == 1:
+            levels_of[g] = [full_image_percentiles]
+        elif multi:
+            levels_of[g] = [tuple(np.percentile(np.concatenate([im[c].ravel() for im in mine]), (0.5, 99.5))) for c in range(mine[0].shape[0])]
+        else:
+            levels_of[g] = [tuple(np.percentile(np.concatenate([im.ravel() for im in mine]), (0.5, 99.5)))]
     out = []
     for r, im in zip(rois, imgs):
         chans = im if multi else im[None]
+        levels = levels_of[r.group]
         n = np.stack([np.clip((ch - lo) / max(float(hi - lo), 1e-6), -0.5, 1.5) for ch, (lo, hi) in zip(chans, levels)]).astype(np.float32)
-        out.append(RoiSample(r.roi_id, r.box, n if multi else n[0], r.labels.astype(np.int32), r.note, r.annotated, r.classes))
+        out.append(replace(r, image=n if multi else n[0], labels=r.labels.astype(np.int32)))
     return out
+
+
+def resample_rois(rois: list[RoiSample], pixel_size: float | None) -> tuple[list[RoiSample], list[str]]:
+    """Each region resized to ``pixel_size`` metres per pixel (Q6: SEM magnifications differ a
+    lot); regions without a pixel size, or already within 5 %, stay as they are."""
+    if not pixel_size:
+        return list(rois), []
+    from scipy import ndimage as ndi
+
+    out, n, missing = [], 0, 0
+    for r in rois:
+        if not r.pixel_size:
+            out.append(r)
+            missing += 1
+            continue
+        z = float(r.pixel_size) / float(pixel_size)
+        if abs(z - 1) < 0.05:
+            out.append(r)
+            continue
+        z = min(max(z, 0.125), 8.0)
+        sp = (1,) * (r.image.ndim - 2) + (z, z)
+        img = ndi.zoom(r.image.astype(np.float32), sp, order=1)
+        hw = img.shape[-2:]
+
+        def nearest(a: np.ndarray) -> np.ndarray:
+            idx = [np.minimum((np.arange(m) * a.shape[-2 + k] / m).astype(int), a.shape[-2 + k] - 1) for k, m in enumerate(hw)]
+            return a[..., idx[0], :][..., idx[1]]
+
+        out.append(replace(r, image=img, labels=nearest(r.labels).astype(np.int32), classes=None if r.classes is None else nearest(r.classes),
+                           weights=None if r.weights is None else nearest(r.weights), pixel_size=float(pixel_size)))  # fmt: skip
+        n += 1
+    notes = [f"Resampled {n} region(s) to {pixel_size * 1e9:.2f} nm per pixel."] if n else []
+    if missing:
+        notes.append(f"{missing} region(s) without a pixel size kept their own scale.")
+    return out, notes
 
 
 def _roi_scores(model, rois: list[RoiSample], dev: str, areas: tuple[int, ...], heads: tuple[str, ...]) -> dict[str, float]:  # noqa: ANN001
@@ -663,6 +743,7 @@ def finetune_from_rois(
     k = len(task.heads)
     areas = ((config.min_area or task.min_area[0]),) + tuple(task.min_area[1:])
     patch = config.patch_size or task.finetune_patch
+    rois, resample_notes = resample_rois(rois, config.pixel_size)
     norm_rois = _normalise_rois(rois, already_normalised, full_image_percentiles)
     for r in norm_rois:
         c = 1 if r.image.ndim == 2 else r.image.shape[0]
@@ -670,8 +751,9 @@ def finetune_from_rois(
             raise ValueError(f"task {config.task} takes {task.channels} channel(s); region {r.roi_id} has {c}")
 
     train_rois, val_rois, split_notes = split_roi_samples(norm_rois)
+    split_notes = resample_notes + split_notes
     n_cls = len(config.classes) if len(config.classes) >= 2 else 0
-    extras = n_cls > 0 or any(r.classes is not None for r in norm_rois)
+    extras = n_cls > 0 or any(r.classes is not None or r.weights is not None for r in norm_rois)
     rng = np.random.default_rng(config.seed)
     xt, yt, mt = _sample_roi_crops(train_rois, patch, config.crops_per_roi, rng, boundary_focus_ratio=0.55, heads=k, extras=extras)
     xv, yv, mv = _sample_roi_crops(val_rois, patch, max(4, config.crops_per_roi // 2), rng, boundary_focus_ratio=0.35, heads=k, extras=extras)
@@ -725,7 +807,7 @@ def finetune_from_rois(
     invert = config.invert_prob if task.invert > 0 else 0.0  # brightfield droplets never flip polarity
     cfg = FitConfig(epochs=config.epochs, batch=config.batch_size, lr=config.lr, pct_start=0.15, patience=config.patience,
                     max_seconds=config.max_seconds, amp=config.amp, clip=2.0, val_batch=config.batch_size, sort=False)  # fmt: skip
-    f = fit(model, Pool([Part(xt, yt, mt)]), Pool([Part(xv, yv, mv)]), cfg, best_pt, dev=dev, augment=lambda x, y: _augment_batch(x, y, invert),
+    f = fit(model, Pool([Part(xt, yt, mt)]), Pool([Part(xv, yv, mv)]), cfg, best_pt, dev=dev, augment=lambda x, y: _augment_batch(x, y, invert, config.scale_aug, config.elastic),
             rng=rng, t0=t0, on_epoch=epoch_done, cancel=cancel_event, params=trainable)  # fmt: skip
     best_loss = f.best_val_loss
     stopped = f.stopped
@@ -759,7 +841,7 @@ def finetune_from_rois(
         ),
         file="model.onnx",
         sha256=onnx_sha,
-        input={"channels": task.channels, "normalise": norm, "multiple_of": 16},
+        input={"channels": task.channels, "normalise": norm, "multiple_of": 16} | ({"pixel_size": config.pixel_size} if config.pixel_size else {}),
         output={
             "heads": list(task.heads),
             "maps": ["foreground", "boundary", "centre"],
@@ -860,6 +942,7 @@ __all__ = [
     "class_accuracy",
     "finetune_from_rois",
     "rasterize_polygons_to_instances",
+    "resample_rois",
     "resolve_device",
     "split_roi_samples",
 ]

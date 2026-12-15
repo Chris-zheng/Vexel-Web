@@ -36,6 +36,8 @@ metres when the image is calibrated (else pixels).
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -226,6 +228,21 @@ def _holes(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
     return an
 
 
+PIXEL_SIZE: ContextVar[float | None] = ContextVar("vexel_sem_pixel_size", default=None)  # metres per pixel of the image being measured
+
+
+@contextmanager
+def pixel_size_of(pixel_size: float | None):  # noqa: ANN201
+    """Within this block a particle model trained at a fixed pixel size (``model_store.OnnxInstances.pixel_size``)
+    gets the image resampled to it; set wherever particles are found (``run``, the annotation tools), so the
+    labels a person corrected are the ones the measurement finds."""
+    token = PIXEL_SIZE.set(pixel_size)
+    try:
+        yield
+    finally:
+        PIXEL_SIZE.reset(token)
+
+
 def particle_base_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any], notes: list[str] | None = None, *, outlines: str = "",
                          origin: tuple[int, int] = (0, 0)) -> tuple[np.ndarray | None, np.ndarray | None]:  # fmt: skip
     """``_found_labels``, then (``refine_sam``) each particle's outline redrawn by Segment Anything
@@ -312,7 +329,9 @@ def _found_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any]) -> 
     if p.get("model"):
         from vexel.plugins import load_model
 
-        labels = load_model(p["model"]).instances(np.asarray(a, np.float32), 0)
+        from vexel.train.evaluate import model_instances
+
+        labels = model_instances(load_model(p["model"]), a, pixel_size=PIXEL_SIZE.get())
         return (np.where(mask, 0, labels) if mask is not None else labels), None
     if p["separation"] == "rim":
         from vexel.packs.sem.segment import rim_labels
@@ -962,7 +981,8 @@ def run(spec: AnalysisSpec, image: np.ndarray, scale: Any, mask: np.ndarray | No
             raise ValueError(f"区域内看不出结构：灰度差只有噪声的 {cnr:.1f} 倍，测出的数值只会是噪声（空白、失焦或噪声过大的图像）")
         if any(s.enabled for s in spec.prep):
             a, m, _r = analysis_input(spec, image, mask, crop_rows)
-        an = rec.run(a, m, X0, Y0, scale.sx, scale.sy, p, spec)
+        with pixel_size_of(getattr(scale, "pixel_size", None)):
+            an = rec.run(a, m, X0, Y0, scale.sx, scale.sy, p, spec)
     except ValueError as e:
         return Analysis(spec=spec, error=str(e))
     label = f"A{spec.id} {spec.name}" if spec.purpose == "train" and spec.name else f"A{spec.id} {spec.recipe}"

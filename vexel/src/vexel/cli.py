@@ -1134,6 +1134,128 @@ def cmd_models(args: argparse.Namespace) -> int:
     return 2
 
 
+def _eval_data(args: argparse.Namespace) -> tuple[list, list, dict | None, str]:
+    """(test samples, classical labels, training-set stamp or None, what it is) for ``vexel eval``."""
+    from vexel.train.trainset import TrainSet
+
+    if args.bundle:
+        from vexel.packs.sem.annotate import classical_labels
+        from vexel.train.bundle import read
+
+        b = read(args.bundle)
+        test = [smp for smp in b.samples if "particles" in smp.labels]
+        return test, [classical_labels(smp.image, {}) for smp in test], None, f"bundle {args.bundle} ({len(test)} samples)"
+    ts = TrainSet.open(args.set)
+    test = ts.samples("test")
+    s = ts.summary()
+    return test, ts.classical(test), ts.stamp(), f"training set {ts.path.name}: fixed test set v{ts.test_version}, {s['test_images']} image(s), {s['test_regions']} region(s)"
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """The classical method and particle models on the same fixed test data (plan P6 / Q3)."""
+    import json as _json
+    import time as _time
+
+    from vexel.runtime.model_store import installed, update_card
+    from vexel.train.evaluate import methods_for, score, table
+
+    test, classical, stamp, what = _eval_data(args)
+    if not test:
+        print("no test data: the training set has no test image yet (the second image with a complete region becomes one); or pass --bundle")
+        return 1
+    refs = list(args.model or [])
+    if not refs and not args.classical_only:
+        refs = [c.ref for c, _f in installed() if "particles" in (c.output.get("heads") or [])]
+    methods, cls = methods_for(refs, classical, tta=args.tta)
+    rows = score(methods, test, classes=cls)
+    print(what)
+    print(table(rows))
+    if args.json:
+        Path(args.json).write_text(_json.dumps({"data": what, "trainset": stamp, "tta": args.tta, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"wrote {args.json}")
+    if args.write_card and stamp:
+        for ref in refs:
+            r = rows[ref]
+            update_card(ref, eval={"test_version": stamp["test_version"], "trainset_version": stamp["version"], "date": _time.strftime("%Y-%m-%d %H:%M"),
+                                   "tta": args.tta, "classical_f1": round(rows["经典方法"]["f1"], 4)}
+                        | {k: round(float(v), 4) for k, v in r.items() if isinstance(v, float)} | {"objects": r["objects"]})  # fmt: skip
+        print(f"wrote the scores into {len(refs)} model card(s)")
+    return 0
+
+
+def cmd_trainset(args: argparse.Namespace) -> int:
+    """The organisation's training set on this computer (plan Q3): show, add records, remove, train."""
+    from vexel.train.trainset import TrainSet
+
+    ts = TrainSet.open(args.set)
+    c = args.trainset_command
+    if c == "show":
+        s = ts.summary()
+        print(f"{ts.path}\nversion {s['version']}, test version {s['test_version']}: {s['images']} image(s), {s['regions']} region(s); "
+              f"train {s['train_images']} image(s) / {s['train_regions']} region(s); test {s['test_images']} image(s) / {s['test_regions']} region(s), "
+              f"{s['test_objects']} reviewed particles; classes {s['classes'] or '-'}")  # fmt: skip
+        for sha, info in ts.images.items():
+            rs = ts.regions_of(image=sha)
+            print(f"  {info['split']:5s} {sha[:12]} {info.get('name', ''):32s} {len(rs)} region(s), {sum(r['objects'] for r in rs)} particles, "
+                  f"{sum(r['reviewed'] for r in rs)} reviewed; licence {info.get('license')}{' (customer)' if info.get('customer') else ''}")  # fmt: skip
+        return 0
+    if c == "add":
+        from vexel.packs.sem import calibrate as semcal
+        from vexel.packs.sem import measure_io
+        from vexel.packs.sem.annotate import region_items
+        from vexel.packs.sem.classes import names
+
+        n = 0
+        for f in args.paths:
+            path = Path(f)
+            cal = semcal.for_file(path, use_ocr=not args.no_ocr)
+            ms = measure_io.load_record(cal.sha256)
+            items = region_items(ms, semcal.load_image(path)) if ms is not None else []
+            if not items:
+                print(f"skipped {path.name}: no usable training regions in its record")
+                continue
+            got = ts.add(cal.sha256, path.name, items, license=args.license, customer=args.customer, pixel_size=getattr(ms.scale, "pixel_size", None),
+                         class_names=names(ms))  # fmt: skip
+            print(f"{path.name}: {got['added']} region(s), {got['split']} image")
+            n += 1
+        return 0 if n else 1
+    if c == "remove":
+        n = ts.remove_image(args.image)
+        print(f"removed {n} region(s)" if n else f"no image {args.image} in the training set")
+        return 0 if n else 1
+    if c == "train":
+        return _trainset_train(ts, args)
+    return 2
+
+
+def _trainset_train(ts, args: argparse.Namespace) -> int:  # noqa: ANN001
+    """Train a particle model on the whole training set and score it on the fixed test images,
+    with the Q6 switches; it is switched in only by the gate (or never, with --no-enable)."""
+    from vexel.ui.train_panel import TrainJob, base_checkpoint, my_model, training_summary
+
+    train, test = ts.samples("train"), ts.samples("test")
+    if not train:
+        print("the training set has no training regions")
+        return 1
+    if not test:
+        print("note: no test image yet - the new model is not compared with anything and is not switched in")
+    start = args.base or my_model()
+    options = {"pixel_size": args.pixel_nm * 1e-9 if args.pixel_nm else None, "scale_aug": args.scale_aug, "elastic": args.elastic}
+    lic = "; ".join(sorted({str(i.get("license")) for i in ts.images.values()}))
+    job = TrainJob(train, license=lic or "local", customer=ts.summary()["customer"], quality=args.quality, base=base_checkpoint(start), test=test,
+                   classical=ts.classical(test), base_ref=start, classes=ts.classes if len(ts.classes) >= 2 else None, current_ref=my_model(),
+                   trainset=ts.stamp(), options={k: v for k, v in options.items() if v})  # fmt: skip
+    job.progress.connect(lambda line: print(line, flush=True))
+    res = job._run()
+    if args.no_enable and res.get("enabled"):
+        from vexel.ui.train_panel import disable
+
+        disable(res["ref"])
+        res["enabled"] = False
+    print(training_summary(res))
+    return 0
+
+
 def cmd_sem_benchmark(args: argparse.Namespace) -> int:
     from vexel.packs.sem import benchmark as B
 
@@ -1598,6 +1720,36 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--sha256", help="the pack's checksum printed by 'vexel models pack'")
     m.add_argument("--replace", action="store_true", help="replace models already installed")
     p.set_defaults(func=cmd_models)
+
+    p = sub.add_parser("eval", help="the classical method and particle models on the training set's fixed test images (or a bundle): one table")
+    p.add_argument("--set", help="training set name (default: VEXEL_ORG or 'default')")
+    p.add_argument("--bundle", help="score on every sample of this training bundle instead")
+    p.add_argument("--model", action="append", help="<id>@<version> to score (repeatable; default: every installed particle model)")
+    p.add_argument("--classical-only", action="store_true", help="only the classical method")
+    p.add_argument("--tta", action="store_true", help="average each model over the image and its flips")
+    p.add_argument("--json", help="also write the rows to this file")
+    p.add_argument("--write-card", action="store_true", help="write each model's row into its card (eval)")
+    p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("trainset", help="the organisation's training set on this computer: show, add, remove, train")
+    p.add_argument("--set", help="training set name (default: VEXEL_ORG or 'default')")
+    tsub = p.add_subparsers(dest="trainset_command", required=True)
+    tsub.add_parser("show", help="images, regions and which images are test images")
+    t = tsub.add_parser("add", help="add the training regions in these SEM images' records")
+    t.add_argument("paths", nargs="+")
+    t.add_argument("--license", required=True, help="who owns the images and whether they may be used for training")
+    t.add_argument("--customer", action="store_true", help="another organisation's images (online training needs their consent)")
+    t.add_argument("--no-ocr", action="store_true")
+    t = tsub.add_parser("remove", help="take an image out (SHA-256, its start, or the file name)")
+    t.add_argument("image")
+    t = tsub.add_parser("train", help="train on the whole set on this computer and score on the fixed test images")
+    t.add_argument("--base", help="the model to continue from (default: my model)")
+    t.add_argument("--quality", choices=["quick", "standard"], default="quick")
+    t.add_argument("--pixel-nm", type=float, help="Q6: resample every region to this many nm per pixel (the model asks for it at inference)")
+    t.add_argument("--scale-aug", type=float, default=0.0, help="Q6: random zoom of +- this fraction (e.g. 0.2)")
+    t.add_argument("--elastic", type=float, default=0.0, help="Q6: smooth random displacement of about this many pixels (e.g. 4)")
+    t.add_argument("--no-enable", action="store_true", help="never switch the new model in (for experiments)")
+    p.set_defaults(func=cmd_trainset)
 
     p = sub.add_parser("brush", help="train a pixel classifier by painting strokes; writes a recipe that uses it")
     p.add_argument("input", help="data to paint on")

@@ -14,6 +14,11 @@ listed in the sample's ``"classes"``, and ``"classes": {head: [names of classes 
 ``bundle.json``. Where a class map is -1 the sample says nothing (no loss), so a region can be
 annotated in part. Format 1 bundles are read as before.
 
+Either format may carry, per sample, ``weights_<head>`` (float16, 0..1: how much each pixel counts
+in the loss) for the heads listed in the sample's ``"weights"``: particles found automatically that
+nobody reviewed train with less weight (``vexel.packs.sem.annotate.weight_map``). A reader that
+does not know them trains as if every weight were 1.
+
 A head missing from a sample is "not annotated" (no loss for it there), not "no objects": a
 person who corrected droplet outlines has said nothing about the cells. Bundles carry no
 pixel-size requirement; the training data must simply be at the scale the model will see.
@@ -50,6 +55,11 @@ class Sample:
     labels: dict[str, np.ndarray]  # head -> instances; only the annotated heads
     note: str = ""
     classes: dict[str, np.ndarray] = field(default_factory=dict)  # head -> class map (-1 unknown, 0 background, k class k); optional
+    weights: dict[str, np.ndarray] = field(default_factory=dict)  # head -> (H, W) loss weight 0..1 of each pixel; optional (default 1)
+    ignore: dict[str, list[int]] = field(default_factory=dict)  # head -> labels left out of scoring (held-back samples; never written)
+    pixel_size: float | None = None  # metres per pixel of the image it came from, when calibrated (never written)
+    classical: dict[str, Any] = field(default_factory=dict)  # the classical method's settings for this region: the baseline (never written)
+    group: str = ""  # the image it came from (SHA-256): regions of one image share brightness levels when training (never written)
 
 
 @dataclass
@@ -109,11 +119,18 @@ def write(path: str | Path, bundle: Bundle) -> str:
                 if int(cm.min(initial=0)) < -1 or int(cm.max(initial=0)) > k:
                     raise BundleError(f"sample {i}: classes_{h} must be -1 (unknown), 0 (background) or 1..{k}")
                 arrays[f"classes_{h}"] = np.asarray(cm, np.int16)
+            for h, wm in s.weights.items():
+                if h not in s.labels:
+                    raise BundleError(f"sample {i}: weights for {h}, which it does not annotate")
+                if wm.shape != img.shape[-2:]:
+                    raise BundleError(f"sample {i}: weights_{h} is {wm.shape}, the image {img.shape}")
+                arrays[f"weights_{h}"] = np.clip(np.asarray(wm, np.float32), 0, 1).astype(np.float16)
             buf = io.BytesIO()
             np.savez_compressed(buf, **arrays)
             name = f"samples/{i:04d}.npz"
             zf.writestr(name, buf.getvalue())
-            meta["samples"].append({"file": name, "heads": sorted(s.labels), "note": s.note} | ({"classes": sorted(s.classes)} if v2 else {}))
+            meta["samples"].append({"file": name, "heads": sorted(s.labels), "note": s.note} | ({"classes": sorted(s.classes)} if v2 else {})
+                                   | ({"weights": sorted(s.weights)} if s.weights else {}))  # fmt: skip
         zf.writestr("bundle.json", json.dumps(meta, indent=1, ensure_ascii=False))
     return sha256(path)
 
@@ -140,9 +157,35 @@ def read(path: str | Path, expect_sha256: str | None = None, task: str | None = 
         for s in meta["samples"]:
             with np.load(io.BytesIO(zf.read(s["file"]))) as z:
                 samples.append(Sample(z["image"].astype(np.float32), {h: z[f"labels_{h}"].astype(np.int32) for h in s["heads"]}, s.get("note", ""),
-                                      {h: z[f"classes_{h}"].astype(np.int16) for h in s.get("classes", [])}))  # fmt: skip
+                                      {h: z[f"classes_{h}"].astype(np.int16) for h in s.get("classes", [])},
+                                      {h: z[f"weights_{h}"].astype(np.float32) for h in s.get("weights", [])}))  # fmt: skip
     return Bundle(meta["task"], meta["heads"], meta["license"], bool(meta.get("customer")), samples, meta.get("source", ""),
                   {h: list(v) for h, v in (meta.get("classes") or {}).items()})  # fmt: skip
+
+
+def split_run(bundle: Bundle, run_dir: str | Path, every: int = 4) -> tuple[Bundle, list[Sample], list[np.ndarray]]:
+    """Hold back corrected droplet frames for the gate (``vexel.train.gate``): every ``every``-th
+    frame whose droplet outlines were corrected (at least one when there are three or more), never
+    trained on. Returns (the bundle without them, held-back samples (droplets only), the run's own
+    droplet labels of those frames before the corrections: the baseline)."""
+    from vexel.engine.review import FrameInspector
+
+    with_droplets = [i for i, s in enumerate(bundle.samples) if "droplets" in s.labels]
+    if len(with_droplets) < 3:
+        return bundle, [], []
+    held = set(with_droplets[every - 1 :: every] or with_droplets[-1:])
+    ins = FrameInspector(run_dir)
+    test, before = [], []
+    for i in sorted(held):
+        s = bundle.samples[i]
+        t = int(s.note.split()[-1]) if s.note.startswith("frame ") else None
+        if t is None:
+            continue
+        test.append(Sample(s.image, {"droplets": s.labels["droplets"]}, s.note + " (held back)"))
+        before.append(np.asarray(ins.view(t, edits=False)[1], np.int32))
+    rest = [s for i, s in enumerate(bundle.samples) if i not in held]
+    return Bundle(bundle.task, bundle.heads, bundle.license, bundle.customer, rest, bundle.source + f"; held back {len(test)} frame(s)",
+                  bundle.classes), test, before  # fmt: skip
 
 
 def from_run(run_dir: str | Path, *, license: str, customer: bool, frames: list[int] | None = None) -> Bundle:
@@ -173,11 +216,11 @@ def from_run(run_dir: str | Path, *, license: str, customer: bool, frames: list[
     return Bundle("droplet_cells", ["droplets", "cells"], license, customer, samples, f"run {Path(run_dir).name} ({recipe}), corrected frames {frames}")
 
 
-def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int) -> list[tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]]:
-    """Random ``size`` x ``size`` crops for training: (image, labels, class maps). Images smaller
-    than that are mirrored at their edges, labels and class maps too (the mirrored objects are
-    objects of their own: an image of a narrow channel stays consistent, mirrored droplets are not
-    taught as background)."""
+def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int, with_weights: bool = False) -> list[tuple[Any, ...]]:
+    """Random ``size`` x ``size`` crops for training: (image, labels, class maps), and the weight
+    maps after them with ``with_weights``. Images smaller than that are mirrored at their edges,
+    labels, class maps and weights too (the mirrored objects are objects of their own: an image of
+    a narrow channel stays consistent, mirrored droplets are not taught as background)."""
     out = []
     for s in bundle.samples:
         img = s.image  # (H, W) or (C, H, W)
@@ -185,9 +228,11 @@ def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int) 
         ph, pw = max(0, size - H), max(0, size - W)
         labs = dict(s.labels)
         cms = dict(s.classes)
+        wms = dict(s.weights)
         if ph or pw:
             img = np.pad(img, ((0, 0),) * (img.ndim - 2) + ((0, ph), (0, pw)), mode="symmetric")
             cms = {h: np.pad(cm, ((0, ph), (0, pw)), mode="symmetric") for h, cm in cms.items()}
+            wms = {h: np.pad(wm, ((0, ph), (0, pw)), mode="symmetric") for h, wm in wms.items()}
             for h, lab in labs.items():
                 big = np.pad(lab, ((0, ph), (0, pw)), mode="symmetric")
                 copy = np.ones(big.shape, bool)
@@ -211,8 +256,9 @@ def crops(bundle: Bundle, size: int, rng: np.random.Generator, per_sample: int) 
         for _ in range(per_sample):
             y = int(rng.integers(0, img.shape[-2] - size + 1))
             x = int(rng.integers(0, img.shape[-1] - size + 1))
-            out.append((img[..., y : y + size, x : x + size], {h: lab[y : y + size, x : x + size] for h, lab in labs.items()},
-                        {h: cm[y : y + size, x : x + size] for h, cm in cms.items()}))  # fmt: skip
+            got = (img[..., y : y + size, x : x + size], {h: lab[y : y + size, x : x + size] for h, lab in labs.items()},
+                   {h: cm[y : y + size, x : x + size] for h, cm in cms.items()})  # fmt: skip
+            out.append(got + ({h: wm[y : y + size, x : x + size] for h, wm in wms.items()},) if with_weights else got)
     return out
 
 

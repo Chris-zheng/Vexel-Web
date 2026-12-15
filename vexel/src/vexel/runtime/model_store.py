@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import shutil
 import sys
@@ -98,24 +99,62 @@ class OnnxInstances:
         areas = self.card.output.get("min_area_px") or []
         return int(areas[head]) if head < len(areas) else 12
 
-    def predict(self, image: np.ndarray) -> np.ndarray:
+    def predict(self, image: np.ndarray, tta: bool | None = None) -> np.ndarray:
+        """The probability maps; ``tta`` (default: the card's ``output.tta`` or ``VEXEL_TTA=1``):
+        the mean of the maps of the image and its three flips (``docs/plan_next_phase.md`` Q6)."""
         from vexel.runtime.instances import OnnxInstanceModel
 
+        if tta is None:
+            tta = bool(self.card.output.get("tta")) or os.environ.get("VEXEL_TTA") == "1"
         a = np.ascontiguousarray(image, np.float32)
-        key = hashlib.blake2b(a.tobytes(), digest_size=16).digest() + str(a.shape).encode()
+        key = hashlib.blake2b(a.tobytes(), digest_size=16).digest() + str(a.shape).encode() + bytes([tta])
         if self._last is not None and self._last[0] == key:
             return self._last[1]
         if self._net is None:
             self._net = OnnxInstanceModel(str(self.card.path()), tile=self.tile, overlap=self.overlap, device="cpu")
-        maps = self._net.maps(a)
+        if tta:
+            maps = np.array(self._net.maps(a), np.float32)
+            for axes in ((-1,), (-2,), (-2, -1)):
+                maps += np.flip(self._net.maps(np.ascontiguousarray(np.flip(a, axes))), axes)
+            maps /= 4
+        else:
+            maps = self._net.maps(a)
         self._last = (key, maps)
         return maps
 
-    def instances(self, image: np.ndarray, head: int = 0, min_area: int | None = None) -> np.ndarray:
+    @property
+    def pixel_size(self) -> float | None:
+        """Metres per pixel the model was trained at (``input.pixel_size``), if it resamples."""
+        v = self.card.input.get("pixel_size")
+        return float(v) if v else None
+
+    def _zoom(self, pixel_size: float | None) -> float:
+        """How much an image with ``pixel_size`` is resized for this model (1: not at all)."""
+        if not pixel_size or not self.pixel_size:
+            return 1.0
+        z = float(pixel_size) / self.pixel_size
+        return 1.0 if abs(z - 1) < 0.05 else min(max(z, 0.125), 8.0)
+
+    def instances(self, image: np.ndarray, head: int = 0, min_area: int | None = None, *, tta: bool | None = None,
+                  pixel_size: float | None = None) -> np.ndarray:  # fmt: skip
+        """The instances of ``head``. ``pixel_size`` (metres per pixel of ``image``): a model
+        trained at a fixed pixel size gets the image resampled to it, and the labels come back at
+        the image's size."""
         from vexel.runtime.instances import to_instances
 
-        maps = self.predict(image)
-        return to_instances(maps[3 * head : 3 * head + 3], min_area=self.min_area(head) if min_area is None else min_area)
+        area = self.min_area(head) if min_area is None else min_area
+        z = self._zoom(pixel_size)
+        if z == 1.0:
+            maps = self.predict(image, tta)
+            return to_instances(maps[3 * head : 3 * head + 3], min_area=area)
+        from scipy import ndimage as ndi
+
+        a = np.asarray(image, np.float32)
+        small = ndi.zoom(a, (1,) * (a.ndim - 2) + (z, z), order=1)
+        maps = self.predict(small, tta)
+        lab = to_instances(maps[3 * head : 3 * head + 3], min_area=max(1, int(round(area * min(z * z, 1.0)))))
+        idx = [np.minimum((np.arange(n) * lab.shape[k] / n).astype(int), lab.shape[k] - 1) for k, n in enumerate(a.shape[-2:])]
+        return lab[np.ix_(idx[0], idx[1])]
 
     @property
     def classes(self) -> list[str]:
@@ -124,13 +163,22 @@ class OnnxInstances:
         got = [str(c) for c in (self.card.output.get("classes") or [])]
         return got if len(got) >= 2 else []
 
-    def instance_classes(self, image: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    def instance_classes(self, image: np.ndarray, labels: np.ndarray, pixel_size: float | None = None) -> np.ndarray:
         """The class (1..) of each instance of ``labels`` found on ``image`` (index = label)."""
         from vexel.runtime.instances import instance_classes
 
         k = 3 * len(self.heads)
         c = len(self.classes)
+        z = self._zoom(pixel_size)
+        if z != 1.0:
+            from scipy import ndimage as ndi
+
+            a = np.asarray(image, np.float32)
+            image = ndi.zoom(a, (1,) * (a.ndim - 2) + (z, z), order=1)
         maps = self.predict(image)
+        if maps.shape[-2:] != labels.shape:  # a resampling model: classes from the maps resized to the labels
+            ix = [np.minimum((np.arange(n) * maps.shape[-2 + d] / n).astype(int), maps.shape[-2 + d] - 1) for d, n in enumerate(labels.shape)]
+            maps = maps[:, ix[0]][:, :, ix[1]]
         if not c or maps.shape[0] < k + c:
             return instance_classes(labels, maps[:0])
         return instance_classes(labels, maps[k : k + c])
@@ -385,6 +433,37 @@ def import_model(src: str | Path, *, replace: bool = False) -> Check:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def card_raw(ref: str) -> dict[str, Any]:
+    """The installed card.json of ``ref`` as written (with fields the checks do not read, such as
+    ``lineage``); empty when not installed."""
+    for card, folder in installed() + prompt_models():
+        if card.ref == ref:
+            try:
+                return dict(json.loads((folder / CARD).read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
+def update_card(ref: str, **extra: Any) -> bool:
+    """Add record-keeping fields (not checked, not part of the model: ``lineage``, ``eval``) to an
+    installed model's card.json; dicts are merged. Returns whether the model was found."""
+    for card, folder in installed() + prompt_models():
+        if card.ref != ref:
+            continue
+        path = folder / CARD
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        for k, v in extra.items():
+            if k in CARD_FIELDS:
+                raise ValueError(f"{k}: part of the model card, not a record-keeping field")
+            raw[k] = (dict(raw.get(k) or {}) | v) if isinstance(v, dict) and isinstance(raw.get(k), dict) else v
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(path)
+        return True
+    return False
+
+
 def unregister(ref: str) -> None:
     from vexel.plugins import _LOADED, _MODELS
 
@@ -405,5 +484,5 @@ def remove(ref: str) -> None:
     raise KeyError(f"没有导入过 {ref}")
 
 
-__all__ = ["ACCEPTANCE", "CARD", "WEIGHTS", "Check", "ImportError_", "OnnxInstances", "check", "import_model", "installed", "prompt_models",
+__all__ = ["ACCEPTANCE", "CARD", "WEIGHTS", "Check", "ImportError_", "OnnxInstances", "card_raw", "check", "update_card", "import_model", "installed", "prompt_models",
            "register_installed", "remove", "supported", "with_head", "write_acceptance", "write_prompt_acceptance"]  # fmt: skip

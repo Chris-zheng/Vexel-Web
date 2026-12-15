@@ -52,8 +52,8 @@ class ModelsDialog(QDialog):
             warn.setWordWrap(True)
             warn.setStyleSheet("color:#b45309")
             v.addWidget(warn)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels([tr("模型"), tr("找什么"), tr("训练数据（许可证）"), tr("商用")])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels([tr("模型"), tr("找什么"), tr("训练数据（许可证）"), tr("商用"), tr("状态")])
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(2, self.table.horizontalHeader().ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -65,8 +65,19 @@ class ModelsDialog(QDialog):
         self.import_btn.setEnabled(self.why is None)
         self.remove_btn = QPushButton(tr("删除"))
         self.remove_btn.clicked.connect(self.remove_selected)
+        self.lineage_btn = QPushButton(tr("履历…"))
+        self.lineage_btn.setToolTip(tr("这个模型从哪个模型继续训练、用了哪一版训练集、在测试图上和经典方法比的结果"))
+        self.lineage_btn.clicked.connect(lambda: self.show_lineage())
+        self.disable_btn = QPushButton(tr("停用"))
+        self.disable_btn.setToolTip(tr("不再把这个在本机训练的模型当作我的模型：回到上一版（或经典方法）。模型仍保留，可以再启用"))
+        self.disable_btn.clicked.connect(lambda: self.disable_selected())
+        self.enable_btn = QPushButton(tr("设为我的模型"))
+        self.enable_btn.clicked.connect(lambda: self.enable_selected())
         row.addWidget(self.import_btn)
         row.addWidget(self.remove_btn)
+        row.addWidget(self.lineage_btn)
+        row.addWidget(self.disable_btn)
+        row.addWidget(self.enable_btn)
         row.addStretch(1)
         v.addLayout(row)
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -77,11 +88,13 @@ class ModelsDialog(QDialog):
     def refresh(self) -> None:
         from vexel.runtime.model_store import installed, prompt_models
 
+        from vexel.ui.train_panel import status
+
         items = installed() + prompt_models()
         self.table.setRowCount(len(items))
         for i, (card, _folder) in enumerate(items):
             heads, data, use = describe(card)
-            for j, text in enumerate((card.ref, heads, data, use)):
+            for j, text in enumerate((card.ref, heads, data, use, status(card.ref))):
                 cell = QTableWidgetItem(tr(text) if j else text)
                 cell.setData(Qt.ItemDataRole.UserRole, card.ref)
                 if j == 0 and card.description:
@@ -89,6 +102,51 @@ class ModelsDialog(QDialog):
                 self.table.setItem(i, j, cell)
         self.table.resizeColumnsToContents()
         self.remove_btn.setEnabled(bool(items))
+        for b in (self.lineage_btn, self.disable_btn, self.enable_btn):
+            b.setEnabled(bool(items))
+
+    def selected_ref(self) -> str | None:
+        rows = {i.row() for i in self.table.selectedItems()}
+        return self.table.item(min(rows), 0).data(Qt.ItemDataRole.UserRole) if rows else None
+
+    def show_lineage(self, ref: str | None = None, show: bool = True) -> str:
+        from vexel.ui.train_panel import lineage_text
+
+        ref = ref or self.selected_ref()
+        if not ref:
+            return ""
+        text = lineage_text(ref)
+        if show:
+            QMessageBox.information(self, tr("模型履历"), tr(text))
+        return text
+
+    def disable_selected(self, ref: str | None = None) -> str | None:
+        """停用 a model trained here (``train_panel.disable``): the one before it is used again."""
+        from vexel.ui.train_panel import disable, status
+
+        ref = ref or self.selected_ref()
+        if not ref:
+            return None
+        if not status(ref):
+            QMessageBox.information(self, tr("停用"), tr("只有在本机训练的模型可以停用；导入的模型可以删除"))
+            return None
+        now = disable(ref)
+        self.refresh()
+        self.changed.emit()
+        return now
+
+    def enable_selected(self, ref: str | None = None) -> bool:
+        from vexel.ui.train_panel import enable, status
+
+        ref = ref or self.selected_ref()
+        if not ref or not status(ref):
+            if ref:
+                QMessageBox.information(self, tr("设为我的模型"), tr("只有在本机训练的模型可以设为我的模型；导入的模型在分割设置里直接选用"))
+            return False
+        ok = enable(ref)
+        self.refresh()
+        self.changed.emit()
+        return ok
 
     def import_from(self, path: str | Path | None = None) -> bool:
         """Import a model folder or zip; without ``path`` the person picks one. Returns success."""
