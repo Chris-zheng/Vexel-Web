@@ -89,7 +89,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
       - name: Build wheel, constraints and checksums
         shell: bash
-        run: scripts/build_dist.sh
+        run: scripts/build_dist.sh --skip-web  # the web half is frozen; testers install the desktop wheel
       - name: Install the wheel with pinned versions into a clean tool environment
         shell: bash
         run: |

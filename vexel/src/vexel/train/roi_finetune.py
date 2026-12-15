@@ -28,7 +28,6 @@ import hashlib
 import json
 import math
 import re
-import resource
 import shutil
 import threading
 import time
@@ -222,10 +221,20 @@ def resolve_device(preferred: str = "auto") -> str:
 
 
 def _peak_rss_mb() -> float:
-    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    # macOS reports bytes; Linux reports kilobytes
+    """Peak memory of this process in MB (0 where the platform does not report it)."""
     import sys
 
+    try:
+        import resource  # not on Windows
+    except ImportError:
+        try:
+            import psutil
+
+            return float(psutil.Process().memory_info().peak_wset) / (1024.0 * 1024.0)
+        except Exception:  # noqa: BLE001 - a statistic only
+            return 0.0
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # macOS reports bytes; Linux reports kilobytes
     return float(usage) / (1024.0 * 1024.0) if sys.platform == "darwin" else float(usage) / 1024.0
 
 
