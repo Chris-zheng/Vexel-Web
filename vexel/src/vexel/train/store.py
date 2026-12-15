@@ -3,7 +3,7 @@
 A job's synthetic set is generated in chunks by a process pool. When it fits in the memory
 budget (``VEXEL_TRAIN_MEMORY_GB``, default 2 GB) it stays in memory as before; otherwise each
 chunk is appended to raw files next to the job's output (``DiskArray``) and training reads one
-batch at a time with ``os.pread``. The files are not memory-mapped: mapped pages would count
+batch at a time (``os.pread``, or seek and read on Windows). The files are not memory-mapped: mapped pages would count
 against the process, while reads go through the system's file cache, which the system can drop.
 
 Sample ``i`` still uses seed ``seed * 1_000_003 + i``, so the data is the same in memory, on disk
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,19 @@ def budget_bytes() -> int:
     except ValueError:
         gb = DEFAULT_BUDGET_GB
     return int(max(gb, 0.0) * 1e9)
+
+
+_SEEK_LOCK = threading.Lock()
+
+
+def _read_at(fd: int, n: int, offset: int) -> bytes:
+    """``n`` bytes of ``fd`` from ``offset``. Windows has no ``os.pread``: seek and read there,
+    one thread at a time, since the threads share the file position."""
+    if hasattr(os, "pread"):
+        return os.pread(fd, n, offset)
+    with _SEEK_LOCK:
+        os.lseek(fd, offset, os.SEEK_SET)
+        return os.read(fd, n)
 
 
 class DiskArray:
@@ -49,7 +63,7 @@ class DiskArray:
 
     def _file(self) -> int:
         if self._fd is None:
-            self._fd = os.open(self.path, os.O_RDONLY)
+            self._fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_BINARY", 0))  # Windows opens as text otherwise
         return self._fd
 
     def __getitem__(self, idx) -> np.ndarray:  # noqa: ANN001
@@ -64,7 +78,7 @@ class DiskArray:
         for j, i in enumerate(idx):
             if not 0 <= i < self.n:
                 raise IndexError(i)
-            got = os.pread(fd, self.row_bytes, int(i) * self.row_bytes)
+            got = _read_at(fd, self.row_bytes, int(i) * self.row_bytes)
             buf[j] = np.frombuffer(got, np.uint8)
         return out
 

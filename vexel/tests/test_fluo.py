@@ -245,7 +245,8 @@ def test_cellsam_blocked_by_policy_or_missing_terms_or_token(tmp_path, monkeypat
     import os
     import stat
 
-    assert stat.S_IMODE(os.stat(where).st_mode) == 0o600
+    if os.name == "posix":  # Windows has no such modes: the file is protected by the user folder's own permissions
+        assert stat.S_IMODE(os.stat(where).st_mode) == 0o600
     pol = tmp_path / "policy.json"
     pol.write_text(json.dumps({"allow_noncommercial_models": False}))
     monkeypatch.setenv("VEXEL_POLICY", str(pol))

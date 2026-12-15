@@ -1784,6 +1784,22 @@ def test_sem_live_preview_overlay_toggle_and_panel_width(app, tmp_path, monkeypa
     page = w.tabs.currentWidget()
     app.processEvents()
     assert page.widget().minimumSizeHint().width() <= page.viewport().width()
+    # wider contents (Windows fonts) widen the side panel instead of being cut off, up to a limit
+    from qtpy.QtWidgets import QLabel
+
+    side, before = page._side, page._side.width()
+    wide = QLabel("")
+    page.widget().layout().addWidget(wide)
+    for extra, grown in ((8, None), (500, page._most)):
+        wide.setMinimumWidth(page.viewport().width() + extra)
+        app.processEvents()
+        app.processEvents()
+        assert side.width() > before
+        if grown is None:
+            assert page.widget().minimumSizeHint().width() <= page.viewport().width() and side.width() < page._most
+        else:
+            assert side.width() == grown
+    wide.setParent(None)
     # leaving the page takes a preview away
     w.auto_list.setCurrentRow(-1)
     w.recipe_tile["pores"].click()

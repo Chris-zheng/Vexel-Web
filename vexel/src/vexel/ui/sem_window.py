@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from qtpy.QtCore import QObject, Qt, QThread, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from qtpy.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from qtpy.QtWidgets import (
     QAbstractItemView,
@@ -398,6 +398,30 @@ def _set_config(key: str, value: Any) -> None:
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+class _PanelScroll(QScrollArea):
+    """One page of the side bar. It never scrolls sideways, so when its contents need more than
+    the side bar's width (wider fonts, as on Windows) the side bar grows, by ``GROW`` px at most."""
+
+    GROW = 40
+
+    def __init__(self, side: QWidget) -> None:
+        super().__init__()
+        self._side, self._most = side, side.width() + self.GROW
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # the panel wraps instead
+
+    def eventFilter(self, o: Any, e: Any) -> bool:  # noqa: N802 - Qt's name; Qt calls it for the page's events
+        done = super().eventFilter(o, e)
+        if e.type() == QEvent.Type.LayoutRequest and o is self.widget():
+            self.fit()
+        return done
+
+    def fit(self) -> None:
+        need = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width() + 2 * self.frameWidth()
+        if need > self._side.width() and self._side.width() < self._most:
+            self._side.setFixedWidth(min(need, self._most))
+
+
 class SemWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -513,9 +537,7 @@ class SemWindow(QMainWindow):
         for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像处理"), self._build_processing),
                              (tr("测量"), self._build_measurements), (tr("分割"), self._build_auto), (tr("报告"), self._build_report),
                              (tr("三维"), self._build_3d)):  # fmt: skip
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # the panel wraps instead
+            scroll = _PanelScroll(side)
             panel = QFrame()
             panel.setObjectName("sidebar")
             scroll.setWidget(panel)

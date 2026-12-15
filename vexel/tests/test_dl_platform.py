@@ -173,8 +173,12 @@ def test_advice_here_or_rented_gpu_by_region():
 # --- D3: one training loop, region fine-tuning for any task, synthetic data with a memory ceiling ---
 
 
-def test_synthetic_data_on_disk_is_the_same_as_in_memory(tmp_path):
+@pytest.mark.parametrize("pread", [True, False])
+def test_synthetic_data_on_disk_is_the_same_as_in_memory(tmp_path, monkeypatch, pread):
     from vexel.train.store import DiskArray, generate
+
+    if not pread:  # as on Windows
+        monkeypatch.delattr("os.pread", raising=False)
 
     mem = generate(40, 64, 3, task="droplet_cells", workers=1)
     disk = generate(40, 64, 3, task="droplet_cells", workers=1, cache_dir=tmp_path, budget=0)

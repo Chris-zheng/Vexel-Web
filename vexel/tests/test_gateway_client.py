@@ -5,6 +5,7 @@ unreachable, and keep the token out of diagnostics."""
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -55,7 +56,8 @@ def test_sign_in_plan_and_fall_back(gateway, tmp_path, monkeypatch):
     got = models.gateway_request(cfg["gateway"], "/v1/auth/redeem", {"invite": store.new_invite("lab"), "label": "pc"})
     cfg["gateway"]["token"] = got["token"]
     path = models.save_config(cfg)
-    assert oct(path.stat().st_mode)[-3:] == "600"
+    if os.name == "posix":  # Windows has no such modes: the file is protected by the user folder's own permissions
+        assert oct(path.stat().st_mode)[-3:] == "600"
     assert models.load_config()["order"] == ["gateway", "rules"]  # signed in: the service, then the rules
     q = models.gateway_request(models.load_config()["gateway"], "/v1/quota")
     assert q["org"] == "lab" and q["requests_left_today"] == 30
