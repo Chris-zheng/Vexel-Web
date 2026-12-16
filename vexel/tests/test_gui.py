@@ -1244,8 +1244,13 @@ def test_sem_window_plan_card_banner_and_panel(app, tmp_path, monkeypatch):
     assert not w.cal.ok and w.banner.button.isVisibleTo(w)
     w.banner.button.click()
     assert w.tabs.currentIndex() == TAB_CALIBRATION
-    # no panel is wider than the side bar
-    for sc in w.tabs.findChildren(QScrollArea):
+    # no page is wider than the side bar (a hidden page keeps its old size: show each one, then look)
+    for i in range(w.tabs.count()):
+        w.tabs.setCurrentIndex(i)
+        for _ in range(3):
+            app.processEvents()
+        sc = w.tabs.widget(i)
+        assert isinstance(sc, QScrollArea) and sc.viewport().width() <= sc._most
         assert sc.widget().minimumSizeHint().width() <= sc.viewport().width() + 1, sc
     _dispose(w)
 
