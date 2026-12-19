@@ -167,7 +167,8 @@ def detect_shortcut_conflicts(mapping: dict[str, str]) -> dict[str, list[str]]:
 
 
 class PreferencesDialog(QDialog):
-    """User preferences dialog for wheel behavior, live preview, display and shortcuts."""
+    """User preferences dialog for wheel behavior, live preview, the opening step and shortcuts
+    (display style and opacities are set in the 图层 panel)."""
 
     applied = Signal(dict)
 
@@ -225,11 +226,12 @@ class PreferencesDialog(QDialog):
         self.open_step.addItem(tr("② 预处理 · 标定（默认）"), "preprocess")
         self.open_step.addItem(tr("跳过预处理，直接进入 ③ 测量"), "measure")
         self.open_step.addItem(tr("跳过预处理与测量，直接进入 ④ 分割"), "segment")
-        f2.addRow(tr("默认分割显示样式"), self.overlay_style)
-        f2.addRow(tr("标注与轮廓透明度"), self.overlay_opacity)
-        f2.addRow(tr("掩膜填充透明度（默认 0.60）"), self.mask_fill_opacity)
+        # the result's drawing style and opacities: 视图 → 图层面板 (kept from there), not a second copy here
+        for wdg in (self.overlay_style, self.overlay_opacity, self.mask_fill_opacity):
+            wdg.setParent(t_disp)
+            wdg.hide()
         f2.addRow(tr("导入图片后默认步骤"), self.open_step)
-        tabs.addTab(t_disp, tr("显示与工作流"))
+        tabs.addTab(t_disp, tr("工作流"))
 
         # Tab 3: Shortcuts
         t_keys = QWidget()

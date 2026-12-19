@@ -177,6 +177,9 @@ class MainWindow(QMainWindow):
         file_menu.addAction("批量分析（多个文件、分组统计）…", self.open_batch)
         file_menu.addSeparator()
         file_menu.addAction("模型（导入、删除）…", self.open_models)
+        from vexel.ui.theme import add_appearance_menu
+
+        add_appearance_menu(self.menuBar().addMenu("视图"), self)  # the same 外观 choice as the SEM and 荧光 windows
         help_menu = self.menuBar().addMenu("帮助")
         help_menu.addAction("显示引导", self.show_guide)
         help_menu.addAction("打开示例数据", self.open_sample)

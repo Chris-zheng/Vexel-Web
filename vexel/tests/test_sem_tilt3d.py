@@ -118,6 +118,32 @@ def test_profiles_files_and_previews(tmp_path):
     assert T.colour(hm.z, hm.valid).shape == (ROWS, COLS, 3)
     pic = T.render_3d(hm.z, mask=hm.valid, size=300)
     assert pic.ndim == 3 and pic.shape[1] == 301 and (pic < 250).any()
+    # turning in a fixed frame keeps the picture's size; a stereo pair differs only by parallax
+    a1 = T.render_3d(hm.z, mask=hm.valid, size=300, fixed=True, azimuth=10)
+    a2 = T.render_3d(hm.z, mask=hm.valid, size=300, fixed=True, azimuth=100)
+    assert a1.shape == a2.shape
+    left, right = T.stereo_views(hm.z, mask=hm.valid, texture=hm.confidence, size=300, exaggeration=3)
+    assert left.shape == right.shape and 0 < np.abs(left.astype(int) - right).mean() < 60
+    ana = T.anaglyph(left, right)
+    assert ana.shape == (*left.shape[:2], 3) and (ana[..., 1] == ana[..., 2]).all()
+    glb = T.save_glb(hm, tmp_path / "h.glb").read_bytes()
+    n_json = int.from_bytes(glb[12:16], "little")
+    g = json.loads(glb[20 : 20 + n_json])
+    assert glb[:4] == b"glTF" and int.from_bytes(glb[8:12], "little") == len(glb)
+    assert g["accessors"][1]["max"][0] == pytest.approx(0.5, abs=0.01) and g["images"][0]["mimeType"] == "image/png"
+
+
+def test_tilt_pair_as_stereo_needs_no_reconstruction():
+    """The two tilted views themselves, turned so the tilt axis is vertical and the whole-image
+    shift removed: the parallax that is left runs left-right."""
+    z = S.height_map("pyramid", ROWS, COLS, height=20, seed=1)
+    v = views(z, (-4, 4))
+    a, b = T.tilt_stereo(v[0], v[1], axis=0.0)
+    assert a.shape == b.shape and a.dtype == np.uint8 and a.shape[0] >= COLS - 10  # turned by 90°
+    from skimage.registration import phase_cross_correlation
+
+    shift, _e, _p = phase_cross_correlation(a.astype(float), b.astype(float), upsample_factor=4)
+    assert np.abs(shift).max() < 1.5  # the whole-image shift is gone
 
 
 def test_wrong_input_is_refused():

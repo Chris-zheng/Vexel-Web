@@ -4,8 +4,11 @@ All functions take corrected channels (``vexel.packs.fluo.prep``) and label imag
 (``vexel.packs.fluo.segment``).
 
 - ``measure_cells``: one row per cell: shape; per channel mean, median, integrated
-  intensity, CTCF (integrated minus area x background), saturated pixels; with nuclei, the
-  nucleus and cytoplasm means and their ratio (background subtracted).
+  intensity, CTCF (integrated minus area x background), the background-corrected mean, the
+  fraction of the cell's pixels above the background threshold (median + k x MAD of the pixels
+  between the cells), saturated pixels; with nuclei, the nucleus and cytoplasm means and their
+  ratio (background subtracted), and optionally a perinuclear ring of a set width around each
+  nucleus (a cytoplasm measure that needs no cytoplasm stain).
 - ``gate``: positive / negative per cell and channel (Otsu on log intensities, a fixed value,
   or mean + 3 SD of negative-control cells); ``positivity`` counts single and double positives.
 - ``detect_spots``: spots (FISH, foci, vesicles) by Laplacian of Gaussian, assigned to cells.
@@ -39,10 +42,50 @@ def background_levels(channels: np.ndarray, cells: np.ndarray, *, margin: int = 
     return np.array([float(np.median(ch[outside])) for ch in c])
 
 
+def background_spread(channels: np.ndarray, cells: np.ndarray, *, margin: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """Per channel: the median and the MAD (median absolute deviation, scaled by 1.4826 so it
+    estimates the SD of normal noise) of the pixels outside every cell (cells grown by ``margin``)."""
+    from skimage.segmentation import expand_labels
+
+    outside = expand_labels(np.asarray(cells, np.int32), margin) == 0
+    c = np.asarray(channels, np.float32)
+    med, mad = [], []
+    for ch in c:
+        v = ch[outside] if outside.sum() >= 100 else ch[ch <= np.percentile(ch, 20)]
+        step = max(1, v.size // 2_000_000)
+        v = v[::step]
+        m = float(np.median(v))
+        med.append(m)
+        mad.append(1.4826 * float(np.median(np.abs(v - m))))
+    return np.array(med), np.array(mad)
+
+
+def perinuclear_ring(nuclei: np.ndarray, cells: np.ndarray | None, width: float) -> np.ndarray:
+    """Labels of a ring ``width`` pixels wide just outside each nucleus. With ``cells`` the ring
+    stays inside the nucleus' own cell (nucleus and cell share a label); without (only nuclei were
+    found) it grows freely, and touching rings split halfway between the nuclei."""
+    from skimage.segmentation import expand_labels
+
+    nuc = np.asarray(nuclei, np.int32)
+    if cells is not None:
+        lab = np.asarray(cells, np.int32)
+        nuc = np.where((nuc > 0) & (nuc == lab), lab, 0)
+    grown = expand_labels(nuc, max(1, int(round(width))))
+    ring = (grown > 0) & (nuc == 0)
+    if cells is not None:
+        ring &= grown == lab
+    return np.where(ring, grown, 0)
+
+
 def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuclei: np.ndarray | None = None,
                   pixel_size: float | None = None, saturation: float | None = None,
-                  background: np.ndarray | None = None) -> "pd.DataFrame":  # noqa: F821  # fmt: skip
-    """One row per cell (see the module docstring). Areas in µm² when ``pixel_size`` is known."""
+                  background: np.ndarray | None = None, mad_k: float = 3.0, ring_width: float | None = None,
+                  ring_nuclei: np.ndarray | None = None) -> "pd.DataFrame":  # noqa: F821  # fmt: skip
+    """One row per cell (see the module docstring). Areas in µm² when ``pixel_size`` is known.
+    ``mad_k``: the positive-pixel threshold is the background median + ``mad_k`` x MAD;
+    ``ring_width``: perinuclear ring width in pixels (None: no ring columns); the ring is around
+    ``ring_nuclei`` (default ``nuclei``). When the cells are the nuclei themselves, pass the nuclei
+    only as ``ring_nuclei``: the ring then grows outside them."""
     import pandas as pd
     from skimage.measure import regionprops_table
 
@@ -62,7 +105,9 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
         df["area_um2"] = df["area_px"] * pixel_size**2
         df["major_um"] = df["major_px"] * pixel_size
         df["minor_um"] = df["minor_px"] * pixel_size
-    bg = background_levels(c, lab) if background is None else np.asarray(background, np.float64)
+    bg_med, bg_mad = background_spread(c, lab)
+    bg = bg_med if background is None else np.asarray(background, np.float64)
+    threshold = bg + mad_k * bg_mad
     index = df["cell"].to_numpy()
     nuc_mask = None
     if nuclei is not None:
@@ -75,6 +120,14 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
             df["nucleus_area_um2"] = n_area * pixel_size**2
         df["nucleus_fraction"] = n_area / df["area_px"]
         nuc_mask = (nuc_in, cyto)
+    ring_nuc = nuclei if ring_nuclei is None else np.asarray(ring_nuclei, np.int32)
+    ring = None
+    if ring_width and ring_nuc is not None:
+        own_cells = nuclei is not None  # cells beyond the nuclei: the ring stays in its cell
+        ring = perinuclear_ring(ring_nuc, lab if own_cells else None, ring_width)
+        nuc_of_cell = np.where((ring_nuc > 0) & (ring_nuc == lab), lab, 0) if own_cells else np.where(ring_nuc > 0, ring_nuc, 0)
+        ring_area = np.asarray(ndi.sum(np.ones_like(lab), ring, index))
+        df["ring_area_px"] = ring_area
     for i, name in enumerate(names):
         ch = c[i]
         mean = np.asarray(ndi.mean(ch, lab, index))
@@ -82,6 +135,15 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
         df[f"{name}_median"] = np.asarray(ndi.median(ch, lab, index))
         df[f"{name}_integrated"] = mean * df["area_px"].to_numpy()
         df[f"{name}_ctcf"] = df[f"{name}_integrated"] - df["area_px"] * bg[i]
+        df[f"{name}_mean_corrected"] = mean - bg[i]
+        df[f"{name}_positive_fraction"] = np.asarray(ndi.mean((ch > threshold[i]).astype(np.float32), lab, index))
+        if ring is not None:
+            rm = np.asarray(ndi.mean(ch, ring, index)) if ring.any() else np.full(len(index), np.nan)
+            rm = np.where(ring_area > 0, rm, np.nan)
+            df[f"{name}_ring_mean"] = rm
+            nm_all = np.asarray(ndi.mean(ch, nuc_of_cell, index))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                df[f"{name}_nuc_ring_ratio"] = (nm_all - bg[i]) / (rm - bg[i])
         if saturation:
             df[f"{name}_saturated_px"] = np.asarray(ndi.sum((ch >= saturation).astype(np.float32), lab, index))
         if nuc_mask is not None:
@@ -100,6 +162,8 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
         sat_cols = [f"{n}_saturated_px" for n in names]
         df["saturated"] = (df[sat_cols].to_numpy() > 0.005 * df["area_px"].to_numpy()[:, None]).any(axis=1)
     df.attrs["background"] = {n: float(bg[i]) for i, n in enumerate(names)}
+    df.attrs["background_mad"] = {n: float(bg_mad[i]) for i, n in enumerate(names)}
+    df.attrs["positive_threshold"] = {n: float(threshold[i]) for i, n in enumerate(names)}
     return df
 
 
@@ -124,7 +188,9 @@ def gate_threshold(values: np.ndarray, method: str | float = "otsu", controls: n
 
         if v.size < 3:
             return float(np.inf)
-        pos = np.log(np.maximum(v, max(float(np.percentile(v, 1)), 1e-3)))
+        # the floor: negative cells read near 0 after background subtraction, and their logs
+        # would spread over orders of magnitude of noise; 1% of the bright end keeps them together
+        pos = np.log(np.maximum(v, max(float(np.percentile(v, 1)), 0.01 * float(np.percentile(v, 99)), 1e-3)))
         if np.ptp(pos) < 1e-6:
             return float(np.inf)
         return float(np.exp(threshold_otsu(pos)))

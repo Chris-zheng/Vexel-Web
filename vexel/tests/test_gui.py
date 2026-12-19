@@ -1327,8 +1327,31 @@ def test_sem_window_tilt_3d(app, tmp_path, monkeypatch):
     for name in ("h.tif", "h.stl", "h.obj", "h.png", "h.csv"):
         assert w.export_tilt(tmp_path / name).is_file()
     assert "三维" in __import__("openpyxl").load_workbook(w.export(tmp_path / "m.xlsx")[0]).sheetnames
-    w._show_3d_preview()
-    w._preview_dialog.close()
+    # 3D and red-cyan stereo in the image area (2026-12-19), only on the 三维 page
+    w.tilt_show.setCurrentIndex(w.tilt_show.findData("surface"))
+    assert w.image_stack.currentWidget() is w.surface_view and w.tilt3d_row.isVisibleTo(w) and not w.tilt_swap.isVisibleTo(w)
+    sv = w.surface_view
+    a0 = sv.azimuth
+    sv.turn(30, 10, fine=True)
+    sv.stretch(2.0)
+    assert sv.azimuth == pytest.approx((a0 + 30) % 360) and sv.exaggeration == 2.0 and sv._picture is not None
+    w.tilt_show.setCurrentIndex(w.tilt_show.findData("stereo_tilt"))
+    left, right = sv.stereo_pair()
+    assert left.shape == right.shape and left.ndim == 2 and sv._picture.shape[2] == 3
+    w.tilt_swap.setChecked(True)
+    assert sv.stereo_pair()[0] is right
+    w.tilt_show.setCurrentIndex(w.tilt_show.findData("stereo_height"))
+    assert sv._picture is not None and sv._picture.ndim == 3
+    for name, kind in (("v.png", "view"), ("a.png", "anaglyph"), ("p.png", "pair"), ("w.gif", None), ("m.glb", None)):
+        out = w.export_tilt(tmp_path / name, kind)
+        assert out.is_file() and out.stat().st_size > 1000, name
+    assert (tmp_path / "m.glb").read_bytes()[:4] == b"glTF"
+    w.jump_workflow(__import__("vexel.ui.workflow", fromlist=["WorkflowStep"]).WorkflowStep.MEASURE)
+    assert w.image_stack.currentWidget() is w.view  # other steps show the micrograph
+    w.tabs.setCurrentIndex(TAB_3D)
+    assert w.image_stack.currentWidget() is w.surface_view
+    w.tilt_show.setCurrentIndex(w.tilt_show.findData("image"))
+    assert w.image_stack.currentWidget() is w.view
     # changed settings are flagged until rebuilt; undo restores
     w.tilt_table.cellWidget(1, 1).setValue(6.0)
     assert "已改变" in w.tilt_info.text()
@@ -1380,11 +1403,17 @@ def test_language_setting(tmp_path, monkeypatch):
 
 def _visible_controls(w) -> int:
     """Interactive controls a person sees: buttons (toolbar ones too), inputs, visible tabs. The ⓘ
-    buttons are not counted: they only show an explanation and change nothing."""
-    from qtpy.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QSlider, QTabBar, QToolButton
+    buttons are not counted: they only show an explanation and change nothing. Nor is the 图层
+    panel (decided 2026-12-19): a display panel beside the steps, folded by default in SEM."""
+    from qtpy.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QDockWidget, QLineEdit, QSlider, QTabBar, QToolButton
+
+    docks = [d for d in w.findChildren(QDockWidget) if d.objectName() == "layerDock"]
+
+    def in_dock(c) -> bool:  # noqa: ANN001
+        return any(d.isAncestorOf(c) or c is d for d in docks)
 
     n = sum(c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar)) and c.objectName() != "infoButton"
-            for cls in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QSlider) for c in w.findChildren(cls))  # fmt: skip
+            and not in_dock(c) for cls in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QSlider) for c in w.findChildren(cls))  # fmt: skip
     return n + sum(tb.isTabVisible(i) for tb in w.findChildren(QTabBar) if tb.isVisible() for i in range(tb.count()))
 
 
@@ -2448,3 +2477,69 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     pause()
     assert w.skip_step() is not None and w.tabs.currentIndex() == TAB_REPORT
     _dispose(w)
+
+
+def test_sem_layer_panel_follows_the_annotations_and_folds_away(app, tmp_path, monkeypatch):
+    """图层 on the left: the image and each kind of annotation; an eye hides its kind, H or the
+    menu changes the eyes too; the result's style and opacity are under it; folding is remembered.
+    Dark is the default appearance; the choice is kept."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui import theme
+    from vexel.ui.sem_canvas import LAYERS
+    from vexel.ui.sem_window import SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("VEXEL_THEME", raising=False)
+    assert theme.choice() == "dark"
+    theme.set_choice("light")
+    assert theme.choice() == "light" and not theme.is_dark()
+    monkeypatch.setenv("VEXEL_THEME", "dark")
+    assert theme.is_dark()
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1440, 900)
+    w.show()
+    assert w.open_path(p, wait=True)
+    dock = w.layer_dock
+    assert not dock.isVisible()  # folded by default in SEM
+    dock.toggle_action.trigger()
+    assert dock.isVisible()
+    assert list(dock.rows) == ["image"] + [k for k, _ in LAYERS] and not dock.rows["image"].eye.isVisibleTo(dock)
+    assert "a.tif" in dock.rows["image"].note.text() and "4 nm" in dock.rows["image"].note.text()
+    dock.rows["auto"].eye.setChecked(False)
+    assert not w.view.layers["auto"] and w.view.layers["measure"]
+    w.view.layer_actions["auto"].setChecked(True)
+    assert dock.is_visible("auto")
+    w.overlay_act.trigger()  # H: everything hidden, every eye closed
+    assert not any(dock.is_visible(k) for k, _ in LAYERS)
+    dock.rows["measure"].eye.setChecked(True)  # one kind back shows the annotations again
+    assert w.view.overlays_on and dock.is_visible("measure")
+    dock.pick("auto")
+    w.layer_style.setCurrentIndex(w.layer_style.findData("outline"))
+    assert w.view.auto_style == "outline"
+    w.layer_fill.setValue(30)
+    assert w.view.mask_fill_opacity == pytest.approx(0.30)
+    w.view.set_fill_opacity(0.5, emit=True)
+    assert w.layer_fill.value() == 50
+    # one place for each thing (2026-12-19): the style is kept, 过曝 has one switch, the curtain one button
+    from vexel.ui.preferences import load_prefs
+
+    assert load_prefs()["overlay_style"] == "outline"
+    w.cycle_segmentation_style()  # Shift+C moves the panel's choice too
+    assert w.layer_style.currentData() == w.view.auto_style == load_prefs()["overlay_style"]
+    assert not dock.is_visible("saturation") and not w.sat_show.isChecked()
+    dock.rows["saturation"].eye.setChecked(True)
+    assert w.sat_show.isChecked()
+    w.sat_show.setChecked(False)  # e.g. from the warning
+    assert not dock.is_visible("saturation")
+    assert not w.quick_prep.compare_btn.isVisibleTo(w) and not w.compare_on.isVisibleTo(w)
+    assert [a.text() for a in w.view.overlay_btn.menu().actions()] == [dock.toggle_action.text()]
+    dock.toggle_action.trigger()
+    assert not dock.isVisible()
+    w.close()
+    w2 = SemWindow()
+    w2.show()
+    assert not w2.layer_dock.isVisible()  # folded stays folded
+    assert w2.view.auto_style == load_prefs()["overlay_style"]
+    w2.close()

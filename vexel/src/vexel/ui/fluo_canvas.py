@@ -32,8 +32,10 @@ def auto_range(channel: np.ndarray) -> tuple[float, float]:
     return float(lo), float(max(hi, lo + 1e-3))
 
 
-def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float, float]], visible: list[bool]) -> np.ndarray:
-    """RGB uint8 ``(Y, X, 3)``: the visible channels added in their colours."""
+def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float, float]], visible: list[bool],
+              gammas: list[float] | None = None) -> np.ndarray:  # fmt: skip
+    """RGB uint8 ``(Y, X, 3)``: the visible channels added in their colours. ``gammas``: per
+    channel, the scaled value is raised to this power (1: linear; below 1 brightens faint signal)."""
     c = np.asarray(channels, np.float32)
     out = np.zeros(c.shape[1:] + (3,), np.float32)
     for i in range(c.shape[0]):
@@ -41,6 +43,8 @@ def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float
             continue
         lo, hi = ranges[i]
         v = np.clip((c[i] - lo) / max(hi - lo, 1e-6), 0, 1)
+        if gammas is not None and abs(gammas[i] - 1.0) > 1e-3:
+            v = v ** gammas[i]
         r, g, b = hex_rgb(colours[i])
         out[..., 0] += v * r
         out[..., 1] += v * g
@@ -114,6 +118,7 @@ def _qimage(a: np.ndarray) -> QImage:
 
 class FluoView(QGraphicsView):
     hovered = Signal(int, int)  # pixel under the mouse
+    clicked = Signal(int, int)  # a click without dragging (y, x in the picture)
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -136,6 +141,8 @@ class FluoView(QGraphicsView):
         self.fill_opacity: float = DEFAULT_MASK_FILL_OPACITY
         self._last_cells: np.ndarray | None = None
         self._last_nuclei: np.ndarray | None = None
+        self.overlays_allowed = True  # off while the picture is not the XY image (orthogonal views)
+        self._press: QPointF | None = None
 
     def set_composite(self, rgb: np.ndarray) -> None:
         first = self.shape is None or self.shape != rgb.shape[:2]
@@ -191,10 +198,27 @@ class FluoView(QGraphicsView):
         self._apply_visibility()
 
     def _apply_visibility(self) -> None:
-        self.cells_item.setVisible(self.show_outlines)
-        self.nuclei_item.setVisible(self.show_outlines)
+        self.cells_item.setVisible(self.show_outlines and self.overlays_allowed)
+        self.nuclei_item.setVisible(self.show_outlines and self.overlays_allowed)
         for it in self.spot_items:
-            it.setVisible(self.show_spots)
+            it.setVisible(self.show_spots and self.overlays_allowed)
+
+    def allow_overlays(self, on: bool) -> None:
+        self.overlays_allowed = bool(on)
+        self._apply_visibility()
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        self._press = event.position()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().mouseReleaseEvent(event)
+        if self._press is not None and (event.position() - self._press).manhattanLength() < 4 and self.shape is not None:
+            p = self.mapToScene(event.position().toPoint())
+            y, x = int(p.y()), int(p.x())
+            if 0 <= y < self.shape[0] and 0 <= x < self.shape[1]:
+                self.clicked.emit(y, x)
+        self._press = None
 
     def has_outlines(self) -> bool:
         return not self.cells_item.pixmap().isNull() or not self.nuclei_item.pixmap().isNull()

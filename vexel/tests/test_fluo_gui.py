@@ -62,7 +62,8 @@ def window(app, image_path, monkeypatch):
 
 def test_opening_shows_channels_but_analyses_nothing_until_a_workflow_is_chosen(window):
     w = window
-    assert [r["visible"].text() for r in w.channel_rows] == NAMES
+    assert [r["row"].name.text() for r in w.channel_rows] == NAMES
+    assert set(w.layer_dock.rows) == {"outlines", "spots", "ch0", "ch1", "ch2", "ch3"}
     assert w.roles() == (0, 1, [2, 3])  # DAPI nucleus, Actin cytoplasm, the rest markers
     assert w.workflow is None and not w.run_button.isEnabled() and not w.view.has_outlines()
     assert not any(b.isChecked() for b in w.workflow_buttons.values())
@@ -281,3 +282,96 @@ def test_composite_and_outlines_helpers():
     assert o[2, 4, 3] > 0 and o[5, 5, 3] == 0 and o[0, 0, 3] == 0
     lo, hi = auto_range(c[0])
     assert hi > lo
+
+
+def test_z_stack_bar_views_and_analysis_plane(app, tmp_path, monkeypatch):
+    """A z-stack: a bar under the image (projection, plane, orthogonal views, turned 3D, red-cyan)
+    and 分析用 (max, mean, the slider's plane); 2D images show neither."""
+    import tifffile
+
+    from vexel.synthetic.fluo import NAMES, cells_stack
+    from vexel.ui.fluo_window import FluoWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    st, _t, _f = cells_stack(128, 8, planes=12, seed=1)
+    p = tmp_path / "s.ome.tif"
+    tifffile.imwrite(p, st, ome=True, metadata={"axes": "CZYX", "Channel": {"Name": list(NAMES)}, "PhysicalSizeX": 0.5,
+                                                "PhysicalSizeY": 0.5, "PhysicalSizeZ": 1.0})  # fmt: skip
+    w = FluoWindow()
+    w.show()
+    assert w.open_path(p)
+    assert w.z_bar.isVisibleTo(w) and w.analyse_row.isVisibleTo(w) and "12 层 z-stack" in w.image_label.text()
+    assert w.z_slider.maximum() == 11 and not w.z_slider.isEnabled()
+    w.z_mode.setCurrentIndex(w.z_mode.findData("plane"))
+    w.z_slider.setValue(3)
+    assert w.z_slider.isEnabled() and np.allclose(w._shown, st[:, 3]) and "4 / 12" in w.z_label.text()
+    w.z_mode.setCurrentIndex(w.z_mode.findData("ortho"))
+    assert w.view.shape[0] > 128 and not w.view.overlays_allowed
+    w._picture_clicked(140, 20)  # in XZ: picks the plane
+    assert w.z_slider.value() == int((140 - 128 - 4) / 2.0)
+    w.z_mode.setCurrentIndex(w.z_mode.findData("project"))
+    assert w.image_stack.currentWidget() is w.volume_view and w.volume_view._picture is not None
+    w.volume_view.turn(40)
+    w.volume_view.redraw()
+    assert w.volume_view.angle == pytest.approx(40)
+    w.z_mode.setCurrentIndex(w.z_mode.findData("stereo"))
+    assert w.z_swap.isVisibleTo(w) and w.volume_view._picture.shape[2] == 3
+    # what 运行 measures
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("plane"))
+    assert w.z_mode.currentData() == "plane" and w.image_stack.currentWidget() is w.view
+    w.z_slider.setValue(6)
+    assert np.allclose(w._analysis_image().channels, st[:, 6])
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("mean"))
+    assert np.allclose(w._analysis_image().channels, st.mean(axis=1), atol=1e-3)
+    w.choose_workflow("nuclei")
+    assert w.run(wait=True) and w.result is not None
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("max"))
+    assert w.result is None  # another image to measure: the old result goes
+    # a 2D image hides the bar
+    flat = tmp_path / "f.tif"
+    tifffile.imwrite(flat, st[:, 0], metadata={"axes": "CYX"})
+    assert w.open_path(flat) and not w.z_bar.isVisibleTo(w) and w.image_stack.currentWidget() is w.view
+    w.close()
+
+
+def test_z_stack_analysed_in_3d(app, tmp_path):
+    """分析用 → 三维: cells segmented in 3D; outlines follow the plane, the projection and the turned
+    view; the table has volumes; the export adds the 3D labels; spots are refused in 3D."""
+    import tifffile
+
+    from vexel.synthetic.fluo import cells_volume
+    from vexel.ui.fluo_window import FluoWindow
+
+    st, t = cells_volume(128, 10, planes=20, z_ratio=3.0, seed=4)
+    p = tmp_path / "v.ome.tif"
+    tifffile.imwrite(p, st, ome=True, metadata={"axes": "CZYX", "Channel": {"Name": ["DAPI", "Actin", "GFP"]}, "PhysicalSizeX": 0.3,
+                                                "PhysicalSizeY": 0.3, "PhysicalSizeZ": 0.9})  # fmt: skip
+    w = FluoWindow()
+    w.show()
+    assert w.open_path(p)
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("3d"))
+    assert w._analysis_image() is w.img
+    w.choose_workflow("spots")
+    assert not w.run(wait=True) and w.result is None
+    w.choose_workflow("cells")
+    assert w.run(wait=True) and w.result is not None and w.result.dims == 3
+    assert w.result.summary["cells"] == t.cells.max()
+    headers = [w.cell_table.horizontalHeaderItem(i).text() for i in range(w.cell_table.columnCount())]
+    assert "体积（µm³）" in headers and "球度" in headers
+    rows = {w.summary_table.item(r, 0).text(): w.summary_table.item(r, 1).text() for r in range(w.summary_table.rowCount())}
+    assert "µm³" in rows["细胞体积中位数"] and "三维分割" in rows["分割方法"]
+    w.z_mode.setCurrentIndex(w.z_mode.findData("plane"))
+    w.z_slider.setValue(2)
+    near_top = w._labels_2d()[0]
+    w.z_slider.setValue(10)
+    cells_z, _n = w._labels_2d()
+    assert cells_z.max() > 0 and np.array_equal(cells_z, w.result.segmentation.cells[10])
+    assert (near_top > 0).sum() < (cells_z > 0).sum()  # the outlines follow the plane
+    w.z_mode.setCurrentIndex(w.z_mode.findData("project"))
+    assert w.volume_view._labels is not None
+    out = w.export_csv(tmp_path / "v.csv")
+    lab = tifffile.imread(out.with_suffix(".labels.tif"))
+    assert lab.shape == st.shape[1:] and lab.max() == t.cells.max()
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("max"))
+    assert w.result is None and w.volume_view._labels is None
+    w.close()

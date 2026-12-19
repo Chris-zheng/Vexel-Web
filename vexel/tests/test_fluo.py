@@ -405,3 +405,105 @@ def test_cli_info_and_analyze(tmp_path, scene, capsys):
     rows = json.loads(capsys.readouterr().out)
     assert {r["id"] for r in rows} == {"cellsam", "stardist", "instanseg"}
     assert not next(r for r in rows if r["id"] == "cellsam")["commercial"]
+
+
+def test_perinuclear_ring_and_positive_pixel_fraction():
+    """The ring lies just outside each nucleus, inside its own cell (or freely when only nuclei
+    were found); nucleus / ring separates a nuclear stain from a cytoplasmic one; the positive
+    fraction is the share of a cell's pixels above background median + k x MAD."""
+    from vexel.packs.fluo import measure as M
+
+    nuc = np.zeros((40, 80), np.int32)
+    nuc[15:25, 10:20] = 1
+    nuc[15:25, 50:60] = 2
+    cells = np.zeros_like(nuc)
+    cells[8:32, 4:26] = 1
+    cells[8:32, 44:66] = 2
+    ring = M.perinuclear_ring(nuc, cells, 3)
+    assert set(np.unique(ring)) == {0, 1, 2} and not (ring & (nuc > 0)).any()
+    assert ((ring == 1) <= (cells == 1)).all() and 4 * 10 * 3 <= (ring == 1).sum() <= 16 * 16 - 100  # 3 px out, round corners
+    free = M.perinuclear_ring(nuc, None, 3)
+    assert (free == 2).sum() == (ring == 2).sum()
+    rng = np.random.default_rng(0)
+    nuclear = np.where(nuc > 0, 1000.0, 100.0) + rng.normal(0, 5, nuc.shape)
+    cyto = np.where((cells > 0) & (nuc == 0), 800.0, 100.0) + rng.normal(0, 5, nuc.shape)
+    df = M.measure_cells(np.stack([nuclear, cyto]), cells, ["N", "C"], nuclei=nuc, ring_width=3, mad_k=3)
+    assert (df["N_nuc_ring_ratio"] > 50).all() and (df["C_nuc_ring_ratio"] < 0.05).all()
+    assert df["N_positive_fraction"].to_numpy() == pytest.approx(100 / (24 * 22), abs=0.01)
+    assert df["C_positive_fraction"].to_numpy() == pytest.approx(1 - 100 / (24 * 22), abs=0.01)
+    assert df["N_mean_corrected"].to_numpy() == pytest.approx(df["N_mean"].to_numpy() - 100, abs=3)
+    assert 100 < df.attrs["positive_threshold"]["N"] < 130
+    assert "N_ring_mean" not in M.measure_cells(np.stack([nuclear, cyto]), cells, ["N", "C"], nuclei=nuc)
+
+
+def test_translocation_measures_the_ring_and_settings_keep_it(tmp_path):
+    img, _ = cells_image(256, 12, seed=2)
+    f = _write_ome(tmp_path / "t.ome.tif", img)
+    fi = io.read(f)
+    s = an.workflow_settings("translocation", fi)
+    assert s.ring_um == 1.0 and an.Settings.from_dict(s.to_dict()).ring_um == 1.0
+    r = an.run(fi, s)
+    assert "GFP_nuc_ring_ratio" in r.cells and "GFP_median_nuc_ring_ratio" in r.summary
+    assert set(r.summary["positive_threshold"]) == set(NAMES)
+
+
+def test_channels_are_named_and_coloured_by_wavelength(tmp_path):
+    """Generic channel names take the laser line from the OME metadata; colours follow the
+    usual dyes (405 blue, 488 green, 561 red, 638 magenta); transmitted light is grey."""
+    from vexel.packs.fluo.io import wavelength_text
+
+    data = np.random.default_rng(0).integers(0, 4000, (5, 32, 32)).astype(np.uint16)
+    p = tmp_path / "w.ome.tif"
+    tifffile.imwrite(p, data, ome=True, metadata={"axes": "CYX", "Channel": {"Name": ["C1", "C2", "C3", "C4", "TD"],
+                                                                            "ExcitationWavelength": [405, 488, 561, 638, 0]}})  # fmt: skip
+    fi = io.read(p)
+    assert fi.names == ["405 nm", "488 nm", "561 nm", "638 nm", "TD"]
+    assert fi.colours == ["#3b82f6", "#22c55e", "#ef4444", "#d946ef", "#e5e7eb"]
+    assert an.guess_roles(fi)[0] == 0  # 405 nm: the nuclear stain
+    assert wavelength_text("C2", 488.0, 520.0) == "激发 488 nm · 发射 520 nm"
+    assert wavelength_text("Alexa 647") == "激发 647 nm" and wavelength_text("DAPI") == ""
+
+
+def test_z_stack_is_kept_with_its_spacing_and_viewed_in_3d(tmp_path):
+    """A z-stack opens as its maximum projection for the analysis and keeps the planes (and the
+    z step) for looking: planes, orthogonal views, projections turned about the vertical axis."""
+    import tifffile
+
+    from vexel.packs.fluo import volume as V
+    from vexel.synthetic.fluo import NAMES, cells_stack
+
+    st, _truth, focus = cells_stack(128, 8, planes=16, seed=3)
+    p = tmp_path / "s.ome.tif"
+    tifffile.imwrite(p, st, ome=True, metadata={"axes": "CZYX", "Channel": {"Name": list(NAMES)}, "PhysicalSizeX": 0.5,
+                                                "PhysicalSizeY": 0.5, "PhysicalSizeZ": 1.5})  # fmt: skip
+    img = io.read(p)
+    assert img.stack is not None and img.stack.shape == st.shape and img.z_planes == 16
+    assert img.z_step == pytest.approx(1.5) and img.channels.shape == (4, 128, 128)
+    assert np.allclose(img.channels, st.max(axis=1))
+    plane = img.analysed_as(5)
+    assert np.allclose(plane.channels, st[:, 5]) and plane.stack is img.stack and img.projection == "max"
+    assert np.allclose(img.planes("mean"), st.mean(axis=1), atol=1e-3)
+    # orthogonal views: XZ through a row shows where the signal is in focus (deeper to the right)
+    xy, xz, yz = V.orthogonal(img.stack, 4, 64, 100)
+    assert xy.shape == (4, 128, 128) and xz.shape == (4, 16, 128) and yz.shape == (4, 128, 16)
+    dapi = img.stack[0].astype(float) - 100
+    col_l, col_r = dapi[:, :, 20:40].sum(axis=(1, 2)), dapi[:, :, 90:110].sum(axis=(1, 2))
+    assert np.argmax(col_l) < np.argmax(col_r)
+    pic, t, _ = V.mosaic(xy, xz, yz, ratio=3.0)
+    assert t == 48 and pic.shape == (4, 128 + 4 + 48, 128 + 4 + 48)
+    # isotropic volume: z stretched by 3 (1.5 µm / 0.5 µm); projections keep their size while turning
+    vol = V.prepare(img.stack, img.pixel_size, img.z_step, max_side=64)
+    assert vol.z_known and vol.data.shape[1] == pytest.approx(48 / 2, abs=1) and max(vol.data.shape[1:]) <= 64
+    front = V.rotated_projection(vol, 0)
+    assert np.allclose(front.max(), vol.data.max()) and front.shape == V.rotated_projection(vol, 63).shape
+    side = V.rotated_projection(vol, 90)
+    assert side.shape[2] == front.shape[2]
+    left, right = V.stereo_projections(vol, 20)
+    assert not np.allclose(left, right)
+    ana = V.anaglyph(np.stack([left[0]] * 3, -1), np.stack([right[0]] * 3, -1))
+    assert ana.dtype == np.uint8 and (ana[..., 1] == ana[..., 2]).all()
+    # a 2D image keeps no stack
+    assert io.read(tmp_path / "s.ome.tif", projection="max").stack is not None
+    flat = tmp_path / "f.tif"
+    tifffile.imwrite(flat, st[:, 0], metadata={"axes": "CYX"})
+    assert io.read(flat).stack is None

@@ -166,4 +166,78 @@ def single_stain_control(dye: int, size: int = 256, *, seed: int = 1, bleed: flo
     return np.clip(np.round(noisy + offset), 0, 4095).astype(np.uint16)
 
 
-__all__ = ["NAMES", "Truth", "cells_image", "single_stain_control"]
+def cells_stack(size: int = 256, n_cells: int = 20, *, planes: int = 24, depth_sigma: float = 2.0, seed: int = 0,
+                **kw: object) -> tuple[np.ndarray, Truth, np.ndarray]:  # fmt: skip
+    """A z-stack ``(4, Z, Y, X)`` uint16 of the cells of ``cells_image`` lying on a tilted layer: each
+    pixel's signal is in focus at a depth that rises from left to right (a quarter to three
+    quarters of the stack) and fades over ``depth_sigma`` planes. Returns the stack, the truth of
+    the 2D image and the in-focus depth of every column ``(X,)``."""
+    img, truth = cells_image(size, n_cells, seed=seed, **kw)  # type: ignore[arg-type]
+    rng = np.random.default_rng(seed + 1)
+    signal = img.astype(np.float32) - truth.offset
+    focus = planes * (0.25 + 0.5 * np.arange(size) / max(size - 1, 1))
+    z = np.arange(planes, dtype=np.float32)[:, None]
+    weight = np.exp(-0.5 * ((z - focus[None, :]) / depth_sigma) ** 2)  # (Z, X)
+    stack = signal[:, None] * weight[None, :, None, :]
+    noisy = rng.poisson(np.clip(stack, 0, None)).astype(np.float32) + rng.normal(0, 2.0, stack.shape)
+    return np.clip(np.round(noisy + truth.offset), 0, 4095).astype(np.uint16), truth, focus
+
+
+@dataclass
+class VolumeTruth:
+    nuclei: np.ndarray  # (Z, Y, X) labels
+    cells: np.ndarray  # (Z, Y, X) labels, nucleus i in cell i
+    z_ratio: float  # z step / pixel size
+    gfp_positive: set[int] = field(default_factory=set)
+    gfp_nc_ratio: dict[int, float] = field(default_factory=dict)  # GFP dye amount, nucleus / cytoplasm
+
+
+def cells_volume(size: int = 128, n_cells: int = 12, *, planes: int = 24, z_ratio: float = 3.0, seed: int = 0,
+                 nucleus_radius: float = 9.0, touching: bool = True) -> tuple[np.ndarray, VolumeTruth]:  # fmt: skip
+    """A z-stack ``(3, Z, Y, X)`` uint16 (``DAPI``, ``Actin``, ``GFP``) of cells in 3D: ellipsoidal
+    nuclei (radius ``nucleus_radius`` pixels in x and y; one z step is ``z_ratio`` pixels), each in
+    a cell grown about 0.7 nucleus radii around it, some touching (``touching``). GFP is positive in
+    about half the cells, nuclear in some of them (known nucleus / cytoplasm ratio). Blurred more
+    in z than in x and y, with background, offset 100 and Poisson / read noise."""
+    from skimage.segmentation import expand_labels
+
+    rng = np.random.default_rng(seed)
+    r = float(nucleus_radius)
+    rz = r / z_ratio
+    nuc = np.zeros((planes, size, size), np.int32)
+    zz, yy, xx = np.mgrid[:planes, :size, :size].astype(np.float32)
+    centres: list[tuple[float, float, float]] = []
+    gap = (1.6 if touching else 2.6) * r  # centre spacing in x / y pixels (z scaled)
+    tries = 0
+    while len(centres) < n_cells and tries < 5000:
+        tries += 1
+        c = (rng.uniform(rz + 1, planes - rz - 1), rng.uniform(r + 2, size - r - 2), rng.uniform(r + 2, size - r - 2))
+        if all(np.hypot(np.hypot((c[0] - o[0]) * z_ratio, c[1] - o[1]), c[2] - o[2]) >= gap for o in centres):
+            centres.append(c)
+    for i, (cz, cy, cx) in enumerate(centres, start=1):
+        ry, rx = r * rng.uniform(0.85, 1.15), r * rng.uniform(0.85, 1.15)
+        inside = ((zz - cz) / rz) ** 2 + ((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2 <= 1
+        nuc[inside & (nuc == 0)] = i
+    cells = expand_labels(nuc, distance=0.7 * r, spacing=(z_ratio, 1, 1)).astype(np.int32)
+    truth = VolumeTruth(nuc, cells, float(z_ratio))
+    gfp = np.zeros(nuc.shape, np.float32)
+    for i in range(1, len(centres) + 1):
+        if rng.random() < 0.5:
+            continue
+        truth.gfp_positive.add(i)
+        n_amt, c_amt = (900.0, 300.0) if rng.random() < 0.5 else (300.0, 600.0)
+        truth.gfp_nc_ratio[i] = n_amt / c_amt
+        gfp[nuc == i] = n_amt
+        gfp[(cells == i) & (nuc != i)] = c_amt
+    actin = np.where((cells > 0) & (nuc == 0), 500.0, np.where(nuc > 0, 150.0, 0.0)).astype(np.float32)
+    dapi = np.where(nuc > 0, 1200.0, 0.0).astype(np.float32)
+    sigma = (0.6, 1.0, 1.0)  # in planes, y, x: the PSF is about 2 x longer in z than across (0.6 planes = 1.8 px at z_ratio 3)
+    out = []
+    for dye, bg in ((dapi, 40.0), (actin, 60.0), (gfp, 50.0)):
+        sig = ndi.gaussian_filter(dye, sigma) + bg
+        noisy = rng.poisson(sig).astype(np.float32) + rng.normal(0, 3.0, sig.shape)
+        out.append(np.clip(np.round(noisy + 100), 0, 4095).astype(np.uint16))
+    return np.stack(out), truth
+
+
+__all__ = ["NAMES", "Truth", "VolumeTruth", "cells_image", "cells_stack", "cells_volume", "single_stain_control"]

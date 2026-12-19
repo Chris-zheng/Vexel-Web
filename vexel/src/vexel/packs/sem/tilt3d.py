@@ -375,14 +375,20 @@ def colour(z: np.ndarray, mask: np.ndarray | None = None, lo: float | None = Non
 
 
 def render_3d(z: np.ndarray, *, azimuth: float = 225.0, elevation: float = 35.0, exaggeration: float = 1.0, size: int = 600,
-              mask: np.ndarray | None = None, sx: float = 1.0, sy: float = 1.0) -> np.ndarray:  # fmt: skip
-    """A shaded perspective-free 3D view of a height map (RGB), coloured by height: a preview
-    for the person, not a measurement. ``exaggeration`` stretches the heights."""
-    from scipy import ndimage as ndi
+              mask: np.ndarray | None = None, sx: float = 1.0, sy: float = 1.0, texture: np.ndarray | None = None,
+              background: tuple[float, float, float] = (1.0, 1.0, 1.0), parallax: float = 0.0, fixed: bool = False,
+              max_grid: int = 400) -> np.ndarray:  # fmt: skip
+    """A shaded perspective-free 3D view of a height map (RGB): a preview for the person, not a
+    measurement. ``exaggeration`` stretches the heights.
 
+    ``texture`` (the micrograph, same size as ``z``) is draped over the surface instead of the
+    height colours. ``parallax`` turns the view about the screen's vertical axis by that many
+    degrees (an eye of a stereo pair: left −, right +). ``fixed`` keeps the frame the same for
+    every angle, so turning or a stereo pair does not rescale the picture. ``max_grid`` points a
+    side at most (fewer while dragging)."""
     v = np.nan_to_num(np.asarray(z, np.float64))
     rows, cols = v.shape
-    step = max(1, int(math.ceil(max(rows, cols) / 400)))
+    step = max(1, int(math.ceil(max(rows, cols) / max(16, max_grid))))
     v = v[::step, ::step]
     m = None if mask is None else mask[::step, ::step]
     r, c = v.shape
@@ -396,24 +402,173 @@ def render_3d(z: np.ndarray, *, azimuth: float = 225.0, elevation: float = 35.0,
     sxs = xr
     sys_ = -(yr * math.sin(el)) - hz * math.cos(el)
     depth = yr * math.cos(el) - hz * math.sin(el)
+    if parallax:
+        p = math.radians(parallax)
+        sxs, depth = sxs * math.cos(p) + depth * math.sin(p), -sxs * math.sin(p) + depth * math.cos(p)
     # shading: light from the upper left
     gy, gx = np.gradient(hz * max(r, c))
     nrm = np.sqrt(gx**2 + gy**2 + 1)
     light = np.array([-0.5, -0.6, 0.62])
     shade = np.clip((-gx * light[0] - gy * light[1] + light[2]) / nrm, 0.15, 1.0)
-    col = colour(v, m).astype(float) / 255 * (0.35 + 0.65 * shade[..., None])
+    if texture is not None:
+        t = np.asarray(texture, np.float64)[::step, ::step][:r, :c]
+        lo, hi = np.percentile(t, (0.5, 99.5))
+        t = np.clip((t - lo) / max(hi - lo, 1e-12), 0, 1)
+        base = np.repeat(t[..., None], 3, -1)
+        if m is not None:
+            base[~m] = base[~m] * 0.5 + np.array([0.55, 0.35, 0.35]) * 0.5  # unreliable: tinted
+        col = base * (0.55 + 0.45 * shade[..., None])
+    else:
+        col = colour(v, m).astype(float) / 255 * (0.35 + 0.65 * shade[..., None])
     W = size
-    u = ((sxs - sxs.min()) / max(np.ptp(sxs), 1e-12) * (W * 0.9) + W * 0.05).astype(int)
-    h_img = int(W * max(np.ptp(sys_) / max(np.ptp(sxs), 1e-12), 0.3)) + 2
-    vv = ((sys_ - sys_.min()) / max(np.ptp(sys_), 1e-12) * (h_img * 0.9) + h_img * 0.05).astype(int)
-    img = np.full((h_img + 1, W + 1, 3), 1.0)
+    if fixed:  # the frame of every angle: the disc the field turns in, and the highest point
+        R = 0.5 * math.hypot(c, r) / max(r, c) + 1e-9
+        H = float(hz.max())
+        x_lo, x_hi = -R - H, R + H
+        y_lo, y_hi = -R * math.sin(el) - H * math.cos(el) - H * abs(math.sin(math.radians(parallax))), R * math.sin(el) + 1e-9
+    else:
+        x_lo, x_hi, y_lo, y_hi = sxs.min(), sxs.max(), sys_.min(), sys_.max()
+    xw, yw = max(x_hi - x_lo, 1e-12), max(y_hi - y_lo, 1e-12)
+    u = ((sxs - x_lo) / xw * (W * 0.9) + W * 0.05).astype(int)
+    h_img = int(W * max(yw / xw, 0.3)) + 2
+    vv = ((sys_ - y_lo) / yw * (h_img * 0.9) + h_img * 0.05).astype(int)
+    img = np.empty((h_img + 1, W + 1, 3))
+    img[:] = background
     order = np.argsort(-depth.ravel())  # far first; nearer points overwrite
-    uu, vv2, dd = u.ravel()[order], vv.ravel()[order], depth.ravel()[order]
+    uu, vv2 = u.ravel()[order], vv.ravel()[order]
     cc = col.reshape(-1, 3)[order]
-    for du in (-1, 0, 1):  # splat 3x3 so steep, stretched parts have no holes
-        for dv in (-1, 0, 1):
+    splat = max(1, int(math.ceil(W / max(r, c) / 1.6)))  # no holes between points when the picture is larger than the grid
+    for du in range(-splat, splat + 1):
+        for dv in range(-splat, splat + 1):
             img[np.clip(vv2 + dv, 0, h_img), np.clip(uu + du, 0, W)] = cc
     return (np.clip(img, 0, 1) * 255).astype(np.uint8)
+
+
+def _grey(a: np.ndarray) -> np.ndarray:
+    a = np.asarray(a)
+    return a if a.ndim == 2 else (a[..., :3] @ np.array([0.299, 0.587, 0.114])).astype(a.dtype)
+
+
+def anaglyph(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Red-cyan stereo picture (red lens on the left eye): red from the left view, green and blue
+    from the right. Colour views are made grey first; the two must be the same size."""
+    lt, rt = _grey(left).astype(np.uint8), _grey(right).astype(np.uint8)
+    return np.stack([lt, rt, rt], -1)
+
+
+def stereo_views(z: np.ndarray, *, separation: float = 4.0, **kw: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Left and right views of the surface for a stereo pair (the views ``separation`` degrees
+    apart, about the screen's vertical axis), in the same frame. ``kw`` go to ``render_3d``."""
+    kw["fixed"] = True
+    return render_3d(z, parallax=-separation / 2, **kw), render_3d(z, parallax=separation / 2, **kw)
+
+
+def tilt_stereo(a: np.ndarray, b: np.ndarray, axis: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Two tilted micrographs as a stereo pair (8-bit), no reconstruction needed: turned so the
+    tilt axis is vertical (the parallax then runs between the eyes), the whole-image shift taken
+    out, contrast stretched and cut to what both show. ``a`` goes to the left eye."""
+    from scipy import ndimage as ndi
+    from skimage.registration import phase_cross_correlation
+
+    def prep(x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, np.float64)
+        lo, hi = np.percentile(x, (0.5, 99.5))
+        return np.clip((x - lo) / max(hi - lo, 1e-12), 0, 1)
+
+    turn = 90.0 - axis
+    A, B = prep(a), prep(b)
+    if abs(turn % 360) > 1e-6:
+        A = ndi.rotate(A, turn, reshape=True, order=1, cval=np.nan)
+        B = ndi.rotate(B, turn, reshape=True, order=1, cval=np.nan)
+    k = max(1, int(max(A.shape) // 1024))
+    shift, _err, _ph = phase_cross_correlation(np.nan_to_num(A[::k, ::k]), np.nan_to_num(B[::k, ::k]), upsample_factor=4)
+    B = ndi.shift(B, np.asarray(shift) * k, order=1, cval=np.nan)
+    ok = np.isfinite(A) & np.isfinite(B)
+    rows, cols = np.where(ok.any(1))[0], np.where(ok.any(0))[0]
+    sl = (slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1)) if rows.size and cols.size else (slice(None), slice(None))
+    to8 = lambda x: (np.nan_to_num(x[sl], nan=0.0) * 255).astype(np.uint8)  # noqa: E731
+    return to8(A), to8(B)
+
+
+def save_glb(hm: HeightMap, path: str | Path, z: np.ndarray | None = None, texture: np.ndarray | None = None,
+             max_side: int = 300, exaggeration: float = 1.0) -> Path:  # fmt: skip
+    """The surface as a binary glTF (GLB) with the micrograph or the height colours as its
+    texture: opens in PowerPoint, Windows and macOS viewers and browsers. Scaled so the field is
+    1 unit wide (the true size is in ``asset.extras``); y is up, unreliable cells are left out."""
+    import io
+    import struct
+
+    from PIL import Image
+
+    path = Path(path)
+    v = hm.z if z is None else z
+    rows, cols = v.shape
+    step = max(1, int(math.ceil(max(rows, cols) / max_side)))
+    vs = np.nan_to_num(v[::step, ::step]).astype(np.float64)
+    ok = hm.valid[::step, ::step]
+    r, c = vs.shape
+    width = max((c - 1) * step * hm.sx, (r - 1) * step * hm.sy, 1e-30)
+    f = 1.0 / width
+    yy, xx = np.mgrid[:r, :c].astype(np.float64)
+    pos = np.stack([xx * step * hm.sx * f - 0.5 * (c - 1) * step * hm.sx * f, (vs - vs[ok].min() if ok.any() else vs) * f * exaggeration,
+                    yy * step * hm.sy * f - 0.5 * (r - 1) * step * hm.sy * f], -1).reshape(-1, 3).astype(np.float32)  # fmt: skip
+    uv = np.stack([xx / max(c - 1, 1), yy / max(r - 1, 1)], -1).reshape(-1, 2).astype(np.float32)
+    idx = np.arange(r * c).reshape(r, c)
+    a, b, cc, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
+    good = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:]
+    tri = np.concatenate([np.stack([a[good], cc[good], b[good]], 1), np.stack([b[good], cc[good], d[good]], 1)]).astype(np.uint32)
+    if not len(tri):
+        raise ValueError("no reliable part of the height map to save")
+    p = pos.astype(np.float64)
+    fn = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
+    nrm = np.zeros_like(p)
+    for k in range(3):
+        np.add.at(nrm, tri[:, k], fn)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-20)
+    nrm[np.linalg.norm(nrm, axis=1) < 0.5] = (0, 1, 0)
+    nrm = nrm.astype(np.float32)
+    tex = colour(v, hm.valid) if texture is None else np.asarray(texture)
+    if tex.ndim == 2:
+        t = tex.astype(np.float64)
+        lo, hi = np.percentile(t, (0.5, 99.5))
+        t8 = (np.clip((t - lo) / max(hi - lo, 1e-12), 0, 1) * 255).astype(np.uint8)
+        tex = np.stack([t8] * 3, -1)
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(tex[:rows, :cols, :3]).astype(np.uint8)).save(buf, format="PNG")
+    png = buf.getvalue()
+    chunks, views, offset = [], [], 0
+    for data, target in ((tri.tobytes(), 34963), (pos.tobytes(), 34962), (nrm.tobytes(), 34962), (uv.tobytes(), 34962), (png, None)):
+        pad = (-len(data)) % 4
+        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(data)}
+        if target:
+            view["target"] = target
+        views.append(view)
+        chunks.append(data + b"\0" * pad)
+        offset += len(data) + pad
+    binary = b"".join(chunks)
+    gltf = {
+        "asset": {"version": "2.0", "generator": "Vexel", "extras": {"metres_per_unit": width, "height_exaggeration": exaggeration, "unit_of_heights": hm.unit}},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "height map"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 1, "NORMAL": 2, "TEXCOORD_0": 3}, "indices": 0, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 1.0}, "doubleSided": True}],
+        "textures": [{"source": 0, "sampler": 0}], "samplers": [{"magFilter": 9729, "minFilter": 9987}],
+        "images": [{"bufferView": 4, "mimeType": "image/png"}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5125, "count": int(tri.size), "type": "SCALAR"},
+            {"bufferView": 1, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": pos.min(0).tolist(), "max": pos.max(0).tolist()},
+            {"bufferView": 2, "componentType": 5126, "count": len(nrm), "type": "VEC3"},
+            {"bufferView": 3, "componentType": 5126, "count": len(uv), "type": "VEC2"},
+        ],
+        "buffers": [{"byteLength": len(binary)}],
+    }  # fmt: skip
+    js = json.dumps(gltf, separators=(",", ":")).encode()
+    js += b" " * ((-len(js)) % 4)
+    total = 12 + 8 + len(js) + 8 + len(binary)
+    with path.open("wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, total))
+        fh.write(struct.pack("<I4s", len(js), b"JSON") + js)
+        fh.write(struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+    return path
 
 
 def save_tiff(hm: HeightMap, path: str | Path, z: np.ndarray | None = None, meta: dict[str, Any] | None = None) -> Path:
@@ -469,8 +624,8 @@ def save_mesh(hm: HeightMap, path: str | Path, z: np.ndarray | None = None, max_
     return path
 
 
-__all__ = ["HeightMap", "colour", "level", "match_pair", "mesh", "profile", "profile_roughness", "reconstruct", "render_3d", "roughness", "save_mesh", "save_tiff",
-           "step_height"]  # fmt: skip
+__all__ = ["HeightMap", "anaglyph", "colour", "level", "match_pair", "mesh", "profile", "profile_roughness", "reconstruct", "render_3d", "roughness", "save_glb",
+           "save_mesh", "save_tiff", "step_height", "stereo_views", "tilt_stereo"]  # fmt: skip
 
 
 # -- kept in the measurement record --------------------------------------------------------------

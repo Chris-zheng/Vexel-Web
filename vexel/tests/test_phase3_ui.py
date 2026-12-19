@@ -37,14 +37,9 @@ def _dispose(window) -> None:
 
 
 def _visible_controls(w) -> int:
-    from qtpy.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QSlider, QTabBar, QToolButton
+    from test_gui import _visible_controls as count  # one rule for both (the 图层 panel is not counted)
 
-    n = sum(
-        c.isVisible() and not (isinstance(c, QToolButton) and isinstance(c.parent(), QTabBar)) and c.objectName() != "infoButton"  # ⓘ: help only
-        for cls in (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QSlider)
-        for c in w.findChildren(cls)
-    )
-    return n + sum(tb.isTabVisible(i) for tb in w.findChildren(QTabBar) if tb.isVisible() for i in range(tb.count()))
+    return count(w)
 
 
 def _open_sample(tmp_path: Path, monkeypatch, app, *, style: str = "thermo"):

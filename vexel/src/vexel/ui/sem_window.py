@@ -97,7 +97,7 @@ from vexel.ui.workflow import (
 # kept for backward compatibility with scripts and tests
 STEPS = [(TAB_CALIBRATION, tr("① 标定")), (TAB_DATABAR, tr("② 信息栏")), (TAB_MEASURE, tr("③ 测量")), (TAB_AUTO, tr("④ 分割")),
          (TAB_REPORT, tr("⑤ 报告"))]  # fmt: skip
-EXTRA_STEPS = [(TAB_PROCESSING, tr("图像处理")), (TAB_3D, tr("三维"))]
+EXTRA_STEPS = [(TAB_PROCESSING, tr("图像增强")), (TAB_3D, tr("三维"))]
 BRUSH_STEP = 1.2  # one wheel notch: the brush 20 % larger or smaller
 
 
@@ -498,7 +498,15 @@ class SemWindow(QMainWindow):
         cv = QVBoxLayout(canvas)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(0)
-        cv.addWidget(self.view, 1)
+        from qtpy.QtWidgets import QStackedWidget
+
+        from vexel.ui.surface_view import SurfaceView
+
+        self.image_stack = QStackedWidget()  # the micrograph, or the height map in 3D (三维 page)
+        self.image_stack.addWidget(self.view)
+        self.surface_view = SurfaceView()
+        self.image_stack.addWidget(self.surface_view)
+        cv.addWidget(self.image_stack, 1)
         self.task_bar = TaskBar()
         cv.addWidget(self.task_bar)
         root.addWidget(canvas, 1)
@@ -534,7 +542,7 @@ class SemWindow(QMainWindow):
         self.step_bar = self._build_steps()
         sv.addWidget(self.step_bar)
         sv.addWidget(self.tabs, 1)
-        for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像处理"), self._build_processing),
+        for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像增强"), self._build_processing),
                              (tr("测量"), self._build_measurements), (tr("分割"), self._build_auto), (tr("报告"), self._build_report),
                              (tr("三维"), self._build_3d)):  # fmt: skip
             scroll = _PanelScroll(side)
@@ -556,13 +564,9 @@ class SemWindow(QMainWindow):
         self.overlay_act.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）"))
         self.overlay_act.toggled.connect(self.view.set_overlays_visible)
         self.view.overlay_btn.toggled.connect(self.overlay_act.setChecked)
-        layers = QMenu(tr("标注"), self)
-        layers.addAction(self.overlay_act)
-        layers.addSeparator()
-        for act in self.view.layer_actions.values():
-            layers.addAction(act)
-        self.view_menu.insertMenu(self.processing_act, layers)
+        self.view_menu.insertAction(self.processing_act, self.overlay_act)  # each kind of annotation: the 图层 panel
         self.addAction(self.overlay_act)
+        self._build_layer_dock()
         self.view_menu.addSeparator()
         self.view_menu.addAction(self.live_toolbar_act)  # 实时预览 (the 分割 panel has the same switch)
         self.autoplan_act = self.view_menu.addAction(tr("打开图片时自动规划"))
@@ -602,6 +606,103 @@ class SemWindow(QMainWindow):
         self.say(tr("打开一张 SEM 图片开始"))
 
     # -- layout ---------------------------------------------------------------------------
+
+    def _build_layer_dock(self) -> None:
+        """The 图层 panel on the left: the image and each kind of annotation, with an eye each;
+        the segmentation result's drawing style and opacities under it when picked."""
+        from vexel.ui.layer_panel import LayerDock, controls_box, slider_row
+        from vexel.ui.sem_canvas import LAYERS
+
+        dock = self.layer_dock = LayerDock(self, "sem", default_open=False)  # folded: the SEM steps keep the first screen small
+        dock.add("image", tr("图像"), note=tr("尚未打开图片"))
+        for key, label in LAYERS:
+            controls = None
+            if key == "auto":
+                controls, v = controls_box()
+                v.addWidget(QLabel(tr("显示方式")))
+                style = self.layer_style = QComboBox()
+                for k, name in (("outline", tr("轮廓")), ("fill", tr("填充")), ("pseudocolor", tr("伪彩（相邻不同色）"))):
+                    style.addItem(name, k)
+                style.setCurrentIndex(max(0, style.findData(self.view.auto_style)))
+                style.currentIndexChanged.connect(lambda _i: self._set_auto_style(self.layer_style.currentData()))
+                v.addWidget(style)
+                box, self.layer_fill = slider_row(tr("填充不透明度"), 0, 95, int(round(self.view.mask_fill_opacity * 100)),
+                                                  lambda x: self.view.set_fill_opacity(x / 100, emit=True))  # fmt: skip
+                v.addWidget(box)
+                self.view.fill_opacity_changed.connect(self._sync_layer_fill)
+                box, self.layer_opacity = slider_row(tr("标注不透明度"), 10, 100, int(round(self.view.overlay_opacity * 100)),
+                                                     lambda x: self._set_overlay_opacity(x / 100))  # fmt: skip
+                v.addWidget(box)
+                v.addStretch(1)
+            dock.add(key, tr(label), visible=self.view.layers[key], on_visible=lambda on, k=key: self.view.set_layer(k, on), controls=controls)
+            self.view.layer_actions[key].toggled.connect(lambda _on: self._sync_layer_rows())
+        self.overlay_act.toggled.connect(lambda _on: self._sync_layer_rows())
+        sat = self.view.layer_actions["saturation"]  # 过曝: off until asked for, one state with sat_show
+        sat.setChecked(self.sat_show.isChecked())
+        sat.toggled.connect(lambda on: self.sat_show.isChecked() != on and self.sat_show.setChecked(on))
+        self.sat_show.toggled.connect(lambda on: sat.isChecked() != on and sat.setChecked(on))
+        self._sync_layer_rows()
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.view_menu.insertAction(self.processing_act, dock.toggle_action)
+        # the 标注 button on the image shows or hides everything (H); its arrow opens the panel, not a copy of it
+        pop = QMenu(self.view)
+        pop.addAction(dock.toggle_action)
+        self.view.overlay_btn.setMenu(pop)
+        self.view.overlay_btn.setToolTip(tr("显示或隐藏全部标注（H）；箭头：图层面板，逐层显示、样式与不透明度"))
+        from vexel.ui.theme import add_appearance_menu
+
+        add_appearance_menu(self.view_menu, self)
+
+    def _image_layer_note(self) -> None:
+        """Under 图像 in the layer list: the file, its size and its scale."""
+        if not hasattr(self, "layer_dock") or "image" not in self.layer_dock.rows:
+            return
+        if self.image is None:
+            self.layer_dock.rows["image"].set_note(tr("尚未打开图片"))
+            return
+        h, w = self.image.shape[:2]
+        px = getattr(getattr(self.ms, "scale", None), "pixel_size", None) if self.ms is not None else None
+        scale = f" · {px * 1e9:.3g} nm" if px else ""
+        self.layer_dock.rows["image"].set_note(f"{Path(self.path).name if self.path else ''}\n{w} × {h}{scale}")
+
+    def _sync_layer_rows(self) -> None:
+        """The eyes follow the layers however they were changed (H, the button on the image, menus)."""
+        for key, on in self.view.layers.items():
+            self.layer_dock.set_visible(key, on and self.view.overlays_on)
+
+    def _set_auto_style(self, style: str) -> None:
+        """How the result is drawn: one setting, changed in the 图层 panel or with Shift+C, kept."""
+        from vexel.ui.preferences import save_prefs
+
+        self.view.set_auto_style(style)
+        box = getattr(self, "layer_style", None)
+        if box is not None and box.currentData() != style:
+            box.blockSignals(True)
+            box.setCurrentIndex(max(0, box.findData(style)))
+            box.blockSignals(False)
+        self._prefs["overlay_style"] = style
+        save_prefs(self._prefs)
+
+    def _set_overlay_opacity(self, alpha: float) -> None:
+        from vexel.ui.preferences import save_prefs
+
+        alpha = round(max(0.1, min(1.0, float(alpha))), 2)
+        self.view.set_overlay_opacity(alpha)
+        s = getattr(self, "layer_opacity", None)
+        if s is not None and s.value() != int(round(alpha * 100)):
+            s.blockSignals(True)
+            s.setValue(int(round(alpha * 100)))
+            s.blockSignals(False)
+            s.show_value(s.value())
+        self._prefs["overlay_opacity"] = alpha
+        save_prefs(self._prefs)
+
+    def _sync_layer_fill(self, opacity: float) -> None:
+        s = self.layer_fill
+        s.blockSignals(True)
+        s.setValue(int(round(opacity * 100)))
+        s.blockSignals(False)
+        s.show_value(s.value())
 
     def _build_toolbar(self) -> None:
         """A short toolbar - open, the four everyday tools, the others under "更多工具", undo,
@@ -697,8 +798,9 @@ class SemWindow(QMainWindow):
         self.lang_act = QAction("English" if other == "en" else "中文", self)
         self.lang_act.triggered.connect(lambda: self.switch_language(other))
         self.lang_act.setToolTip("Show the SEM window in English (when it is next opened)" if other == "en" else "下次打开 SEM 窗口时使用中文界面")
-        self.processing_act = QAction(tr("图像处理"), self)
+        self.processing_act = QAction(tr("图像增强"), self)
         self.processing_act.setCheckable(True)
+        self.processing_act.setVisible(False)  # the 图像增强 link under ② 预处理 opens the page; no second way in the menu
         self.processing_act.setToolTip(tr("校平、去条纹、背景、去噪、对比度、饱和区与多帧平均"))
         self.processing_act.toggled.connect(lambda _on: self._update_tabs(show_processing=_on))
         menus = self.menuBar()
@@ -1067,6 +1169,8 @@ class SemWindow(QMainWindow):
         self.skip_btn.setText(tr("跳过报告 ↷") if cur == WorkflowStep.REPORT else tr("跳过此步 ↷"))
 
     def _step_shown(self, tab: int) -> None:
+        if hasattr(self, "image_stack"):  # the 3D picture belongs to the 三维 page
+            self._sync_image_stack()
         b = self.step_buttons.get(tab)
         if b is not None and not b.isChecked():
             b.setChecked(True)
@@ -1443,7 +1547,8 @@ class SemWindow(QMainWindow):
         self.sat_show = QCheckBox(tr("在图上显示（红色）"))
         self.sat_show.setChecked(False)  # a warning above the panel offers to show it
         self.sat_show.toggled.connect(lambda _on: (self._show_mask(), self._show_sat_badge()))
-        v.addWidget(self.sat_show)
+        self.sat_show.setParent(self)
+        self.sat_show.hide()  # the 过曝 eye in the 图层 panel (and the warning's link) is the one switch
         self.sat_info = muted("")
         v.addWidget(self.sat_info)
         self.proc_notes = QLabel("")
@@ -1452,7 +1557,8 @@ class SemWindow(QMainWindow):
         self.proc_notes.hide()
         v.addWidget(self.proc_notes)
 
-        v.addWidget(with_info(heading(tr("前后对比")), "左右对比原图和处理后的图，在图上拖动中线；Shift+B 开关，按住反斜杠暂时只看原图。")[0])  # fmt: skip
+        # 前后对比 is the 卷帘 switch on the toolbar (Shift+B) and the yellow line on the image; these
+        # two only keep its state, out of sight (2026-12-19: one switch, not three)
         crow = QHBoxLayout()
         self.compare_on = QCheckBox(tr("左侧显示原图"))
         self.compare_on.toggled.connect(lambda _on: self._apply_split())
@@ -1462,7 +1568,10 @@ class SemWindow(QMainWindow):
         self.compare_pos.valueChanged.connect(lambda _v: self._apply_split())
         crow.addWidget(self.compare_on)
         crow.addWidget(self.compare_pos, 1)
-        v.addLayout(crow)
+        compare_row = QWidget()
+        compare_row.setLayout(crow)
+        compare_row.hide()
+        v.addWidget(compare_row)
 
         v.addWidget(with_info(heading(tr("多帧与导出")), "多帧平均：同一位置连拍的几张图对齐后平均，降低噪声。导出处理后的图：带标定写成新的 TIFF，原文件不变。")[0])  # fmt: skip
         orow = QHBoxLayout()
@@ -1997,14 +2106,29 @@ class SemWindow(QMainWindow):
         srow = QHBoxLayout()
         srow.addWidget(QLabel(tr("显示")))
         self.tilt_show = QComboBox()
-        for k, label in (("image", tr("原图")), ("height", tr("高度图（彩色）")), ("confidence", tr("置信度"))):
+        for k, label in (("image", tr("原图")), ("height", tr("高度图（彩色）")), ("confidence", tr("置信度")), ("surface", tr("三维（拖动转动）")),
+                         ("stereo_height", tr("红青立体（高度图）")), ("stereo_tilt", tr("红青立体（倾转图）"))):  # fmt: skip
             self.tilt_show.addItem(label, k)
+        self.tilt_show.setToolTip(tr("三维和红青立体画在图像区：拖动转动，滚轮调高度放大。红青立体要戴红青眼镜（红色镜片在左眼）；"
+                                     "倾转图立体直接用两张倾转图，不经过重建"))  # fmt: skip
         self.tilt_show.currentIndexChanged.connect(lambda _i: self._show_tilt_picture())
         srow.addWidget(self.tilt_show, 1)
-        self.view3d_btn = QPushButton(tr("三维预览…"))
-        self.view3d_btn.clicked.connect(self._show_3d_preview)
-        srow.addWidget(self.view3d_btn)
         v.addLayout(srow)
+        self.tilt3d_row = QWidget()  # what the 3D and stereo pictures are made of
+        trow = QHBoxLayout(self.tilt3d_row)
+        trow.setContentsMargins(0, 0, 0, 0)
+        trow.addWidget(QLabel(tr("表面")))
+        self.tilt_texture = QComboBox()
+        self.tilt_texture.addItem(tr("原图贴在表面上"), "image")
+        self.tilt_texture.addItem(tr("按高度着色"), "height")
+        self.tilt_texture.currentIndexChanged.connect(lambda _i: self._show_tilt_picture())
+        trow.addWidget(self.tilt_texture, 1)
+        self.tilt_swap = QCheckBox(tr("左右互换"))
+        self.tilt_swap.setToolTip(tr("红青立体看起来凹凸反了，或者要交叉眼看并排图时，交换左右两眼的图"))
+        self.tilt_swap.toggled.connect(lambda on: self.surface_view.set_swap(on))
+        trow.addWidget(self.tilt_swap)
+        self.tilt3d_row.hide()
+        v.addWidget(self.tilt3d_row)
         mrow = QHBoxLayout()
         self.hprofile_btn = QPushButton(tr("画高度剖面"))
         self.hprofile_btn.clicked.connect(lambda: self.set_tool("hprofile"))
@@ -2028,7 +2152,7 @@ class SemWindow(QMainWindow):
         v.addWidget(self.height_plot)
         erow = QHBoxLayout()
         self.tilt_export_btn = QPushButton(tr("导出…"))
-        self.tilt_export_btn.setToolTip(tr("高度图 TIFF（高度、置信度、不确定度）、STL / OBJ 网格、彩色高度图 PNG、三维预览 PNG、剖面 CSV"))
+        self.tilt_export_btn.setToolTip(tr("高度图 TIFF（高度、置信度、不确定度）、STL / OBJ / GLB 三维模型、彩色高度图、三维视图、红青立体、并排立体 PNG、摆动立体 GIF、剖面 CSV"))
         self.tilt_export_btn.clicked.connect(self._export_tilt)
         self.tilt_clear_btn = QPushButton(tr("清除三维"))
         self.tilt_clear_btn.clicked.connect(self._clear_tilt)
@@ -2403,7 +2527,7 @@ class SemWindow(QMainWindow):
         self.tilt_cutoff.setEnabled(ready and self.ms.tilt3d is not None)
         self.tilt_remove_btn.setEnabled(has_tilt and self.tilt_table.currentRow() > 0)
         self.tilt_run_btn.setEnabled(has_tilt and self._tilt_thread is None)
-        for w in (self.tilt_show, self.view3d_btn, self.hprofile_btn, self.step_btn, self.tilt_export_btn):
+        for w in (self.tilt_show, self.hprofile_btn, self.step_btn, self.tilt_export_btn):
             w.setEnabled(done)
         self.tilt_clear_btn.setEnabled(ready and self.ms.tilt3d is not None)
         self.rerun_btn.setEnabled(ready and arow >= 0)
@@ -4723,6 +4847,7 @@ class SemWindow(QMainWindow):
             from vexel.packs.sem.analysis import PIXEL_SIZE
 
             PIXEL_SIZE.set(getattr(self.ms.scale, "pixel_size", None))
+        self._image_layer_note()
         from vexel.packs.sem import measure_io
         from vexel.packs.sem.measure import KIND_NAMES, compute_all
 
@@ -6552,6 +6677,10 @@ class SemWindow(QMainWindow):
         self._push_undo()
         self.ms.tilt3d = None
         self.tilt_result, self._tilt_key = None, None
+        self.surface_view.set_surface(None)
+        self.surface_view.set_tilt_pair(None)
+        self._surface_key = None
+        self.tilt_show.setCurrentIndex(self.tilt_show.findData("image"))
         self._changed()
 
     _filling_tilt = False
@@ -6660,6 +6789,7 @@ class SemWindow(QMainWindow):
     def _tilt_done(self, res: Any, key: str) -> None:
         self._end_tilt()
         self.tilt_result, self._tilt_key = res, key
+        self.surface_view.set_tilt_pair(None)  # the views may have changed: made again when asked for
         if self.tilt_show.currentData() == "image":
             self.tilt_show.setCurrentIndex(self.tilt_show.findData("height"))
         self._update_3d_tab()
@@ -6766,6 +6896,10 @@ class SemWindow(QMainWindow):
         from vexel.packs.sem.tilt3d import colour
 
         res, mode = self.tilt_result, self.tilt_show.currentData() if hasattr(self, "tilt_show") else "image"
+        self._sync_image_stack()
+        if res is not None and mode in ("surface", "stereo_height", "stereo_tilt"):
+            self._show_surface(res, mode)
+            return
         if res is None or mode == "image" or self.image is None:
             if self.result is not None:
                 self.view.set_picture(self.result.display, self.result.original)
@@ -6783,43 +6917,46 @@ class SemWindow(QMainWindow):
             full[pic.shape[0] :] = np.stack([bar] * 3, -1)
         self.view.set_picture(full, self.result.original if self.result is not None else None)
 
-    def _show_3d_preview(self) -> None:
-        from qtpy.QtWidgets import QDialog
+    def _sync_image_stack(self) -> None:
+        """The 3D view takes the image area only on the 三维 page, with a 3D picture chosen."""
+        mode = self.tilt_show.currentData() if hasattr(self, "tilt_show") else "image"
+        three_d = mode in ("surface", "stereo_height", "stereo_tilt") and self.tilt_result is not None and self.tabs.currentIndex() == TAB_3D
+        self.image_stack.setCurrentWidget(self.surface_view if three_d else self.view)
+        if hasattr(self, "tilt3d_row"):
+            self.tilt3d_row.setVisible(mode in ("surface", "stereo_height", "stereo_tilt") and self.tilt_result is not None)
+            self.tilt_texture.setEnabled(mode != "stereo_tilt")
+            self.tilt_swap.setVisible(mode != "surface")
 
-        from vexel.packs.sem.tilt3d import render_3d
-        from vexel.ui.sem_canvas import to_qimage
+    def _show_surface(self, res: Any, mode: str) -> None:
+        hm = res.hm
+        texture = None
+        if self.tilt_texture.currentData() == "image" and self.image is not None:
+            texture = np.asarray(self.image)[: res.z.shape[0], : res.z.shape[1]]
+            if texture.ndim == 3:
+                texture = texture[..., :3].mean(-1)
+        key = (id(res), self.tilt_texture.currentData())
+        if getattr(self, "_surface_key", None) != key:
+            self._surface_key = key
+            self.surface_view.set_surface(res.z, hm.valid, hm.sx, hm.sy, texture)
+        if mode == "stereo_tilt" and not self.surface_view.has_pair:
+            self.surface_view.set_tilt_pair(self._tilt_pair())
+        self.surface_view.set_mode(mode)
 
-        res = self.tilt_result
-        if res is None:
-            return
-        from qtpy.QtGui import QPixmap
+    def _tilt_pair(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """The reference and the view with the largest tilt difference, as a stereo pair (the lower
+        tilt for the left eye; 左右互换 when it looks inside out)."""
+        from vexel.packs.sem.tilt3d import load_views, tilt_stereo
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle(tr("三维预览（示意，不用于测量）"))
-        lay = QVBoxLayout(dlg)
-        pic = QLabel()
-        lay.addWidget(pic, 1)
-        form = QFormLayout()
-        sliders = {}
-        for key, label, lo, hi, val in (("azimuth", tr("方位角"), 0, 360, 225), ("elevation", tr("仰角"), 10, 80, 35), ("exaggeration", tr("高度放大"), 1, 20, 1)):
-            sl = QSlider(Qt.Orientation.Horizontal)
-            sl.setRange(lo, hi)
-            sl.setValue(val)
-            form.addRow(label, sl)
-            sliders[key] = sl
-        lay.addLayout(form)
-
-        def draw() -> None:
-            img = render_3d(res.z, azimuth=sliders["azimuth"].value(), elevation=sliders["elevation"].value(),
-                            exaggeration=sliders["exaggeration"].value(), mask=res.hm.valid, sx=res.hm.sx, sy=res.hm.sy)  # fmt: skip
-            pic.setPixmap(QPixmap.fromImage(to_qimage(img)))
-
-        for sl in sliders.values():
-            sl.valueChanged.connect(lambda _v: draw())
-        draw()
-        dlg.resize(700, 620)
-        self._preview_dialog = dlg
-        dlg.show()
+        spec = self.ms.tilt3d if self.ms is not None else None
+        if spec is None or not spec.views or self.path is None:
+            return None
+        try:
+            images, tilts, _cal, _w = load_views(spec, self.path)
+        except (OSError, ValueError):
+            return None
+        far = max(range(1, len(tilts)), key=lambda i: abs(tilts[i] - tilts[0]))
+        a, b = (0, far) if tilts[0] <= tilts[far] else (far, 0)
+        return tilt_stereo(images[a], images[b], axis=spec.axis)
 
     def _tilt_sheet(self, path: Path) -> None:
         """The height map's results as one more sheet of an Excel export."""
@@ -6841,11 +6978,20 @@ class SemWindow(QMainWindow):
         if self.tilt_result is None or self.path is None:
             return
         path, _ = QFileDialog.getSaveFileName(self, tr("导出三维"), str(self.path.with_name(self.path.stem + "_height")),
-                                              tr("高度图 TIFF (*.tif);;STL 网格 (*.stl);;OBJ 网格 (*.obj);;彩色高度图 PNG (*.png);;剖面 CSV (*.csv)"))  # fmt: skip
+                                              ";;".join(tr(f) for f, _k in self._TILT_FILTERS))
         if path:
-            self.export_tilt(path)
+            kind = next((k for f, k in self._TILT_FILTERS if tr(f) == _), None)
+            self.export_tilt(path, kind)
 
-    def export_tilt(self, path: str | Path) -> Path | None:
+    _TILT_FILTERS = (("高度图 TIFF (*.tif)", None), ("STL 网格 (*.stl)", None), ("OBJ 网格 (*.obj)", None),
+                     ("GLB 三维模型，带贴图（PowerPoint、浏览器） (*.glb)", None), ("彩色高度图 PNG (*.png)", "height"),
+                     ("三维视图 PNG (*.png)", "view"), ("红青立体 PNG (*.png)", "anaglyph"), ("左右并排立体 PNG (*.png)", "pair"),
+                     ("摆动立体 GIF (*.gif)", None), ("剖面 CSV (*.csv)", None))  # fmt: skip
+
+    def export_tilt(self, path: str | Path, kind: str | None = None) -> Path | None:
+        """By the file's suffix; a PNG by ``kind``: "height" (colour map, default), "view" (the 3D
+        view as shown), "anaglyph" (red-cyan) or "pair" (left and right side by side). The stereo
+        ones use the tilt pair when that is shown, the surface otherwise."""
         from PIL import Image
 
         from vexel.packs.sem import tilt3d as T
@@ -6859,6 +7005,33 @@ class SemWindow(QMainWindow):
             out = T.save_tiff(res.hm, path, res.z, {"reference": self.path.name if self.path else None})
         elif suffix in (".stl", ".obj"):
             out = T.save_mesh(res.hm, path, res.z)
+        elif suffix == ".glb":
+            texture = None
+            if self.tilt_texture.currentData() == "image" and self.image is not None:
+                texture = np.asarray(self.image)[: res.z.shape[0], : res.z.shape[1]]
+            out = T.save_glb(res.hm, path, res.z, texture, exaggeration=self.surface_view.exaggeration)
+        elif suffix == ".gif" or (suffix == ".png" and kind in ("view", "anaglyph", "pair")):
+            mode = self.tilt_show.currentData()
+            self._show_surface(res, mode if mode in ("surface", "stereo_height", "stereo_tilt") else "surface")
+            sv = self.surface_view
+            if suffix == ".png" and kind == "view":
+                Image.fromarray(sv.picture(size=1200)).save(path)
+            else:
+                pair = sv.stereo_pair(size=1000)
+                if pair is None:
+                    raise ValueError("no stereo pair")
+                left, right = pair
+                if suffix == ".gif":  # wiggle: the two views in turn
+                    frames = [Image.fromarray(x).convert("RGB") for x in (left, right)]
+                    frames[0].save(path, save_all=True, append_images=frames[1:], duration=140, loop=0)
+                elif kind == "anaglyph":
+                    Image.fromarray(T.anaglyph(left, right)).save(path)
+                else:
+                    gap = np.zeros((left.shape[0], 16, *left.shape[2:]), np.uint8)
+                    Image.fromarray(np.concatenate([left, gap, right], 1)).save(path)
+            if mode not in ("surface", "stereo_height", "stereo_tilt"):
+                self._sync_image_stack()
+            out = path
         elif suffix == ".png":
             Image.fromarray(T.colour(res.z, res.hm.valid)).save(path)
             out = path
@@ -7153,7 +7326,7 @@ class SemWindow(QMainWindow):
     def cycle_segmentation_style(self) -> str:
         style = self.view.cycle_auto_style()
         names = {"outline": tr("仅轮廓线"), "fill": tr("半透明填充"), "pseudocolor": tr("随机实例伪彩")}
-        self._prefs["overlay_style"] = style
+        self._set_auto_style(style)
         self.view.hud.flash(tr("分割显示样式：") + names.get(style, style))
         return style
 
@@ -7169,8 +7342,7 @@ class SemWindow(QMainWindow):
 
     def adjust_overlay_opacity(self, steps: int) -> float:
         new_alpha = round(max(0.1, min(1.0, self.view.overlay_opacity + steps * 0.08)), 2)
-        self.view.set_overlay_opacity(new_alpha)
-        self._prefs["overlay_opacity"] = new_alpha
+        self._set_overlay_opacity(new_alpha)
         self.view.hud.flash(tr(f"标注透明度：{int(round(new_alpha * 100))}%"))
         return new_alpha
 

@@ -8,7 +8,8 @@ install them.
 Every image becomes a :class:`FluoImage`: channels as float32 ``(C, Y, X)`` in the camera's
 own units (not rescaled, so intensities stay comparable between images), the channel names
 and a display colour per channel, the pixel size and the level at which the camera saturates.
-A z-stack is projected to 2D (maximum by default); a time series uses its first time point.
+A z-stack is projected to 2D for the analysis (maximum by default) and kept as ``stack`` for
+viewing (planes, orthogonal views, 3D projections; see ``volume``); a time series uses its first time point.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ _DYE_COLOURS: tuple[tuple[str, str], ...] = (
     (r"cy5|alexa\s*-?\s*6[45]\d|af647|647|640|far.?red|apc", "#d946ef"),
     (r"cy3|tritc|alexa\s*-?\s*5[4-9]\d|af5\d\d|5[4-9]\d|mcherry|rfp|tdtomato|texas|pe\b|mkate", "#ef4444"),
     (r"cy7|7\d\d|ir\b", "#a855f7"),
-    (r"bf|bright|dic|phase|trans", "#e5e7eb"),
+    (r"bf|bright|dic|phase|trans|\btd\b", "#e5e7eb"),
 )
 _PALETTE = ("#3b82f6", "#22c55e", "#ef4444", "#d946ef", "#f59e0b", "#06b6d4", "#e5e7eb")
 
@@ -47,7 +48,24 @@ class FluoImage:
     z_planes: int = 1  # planes projected into this image (1: a 2D image)
     projection: str = ""  # "max", "mean" or "" when 2D
     emission: list[float | None] = field(default_factory=list)  # emission wavelengths in nm, when known
+    excitation: list[float | None] = field(default_factory=list)  # excitation (laser) wavelengths in nm, when known
     meta: dict[str, Any] = field(default_factory=dict)
+    stack: np.ndarray | None = None  # (C, Z, Y, X) as read, kept for a z-stack (None: 2D, or too big to keep)
+    z_step: float | None = None  # micrometres between planes, when known
+
+    def planes(self, how: str | int) -> np.ndarray:
+        """``(C, Y, X)`` float32 of the stack: "max" or "mean" projection, or one plane (0-based)."""
+        if self.stack is None:
+            return self.channels
+        return np.ascontiguousarray(_project(np.asarray(self.stack), str(how))[0], dtype=np.float32)
+
+    def analysed_as(self, how: str | int) -> FluoImage:
+        """The same image with ``channels`` from ``how`` (see ``planes``): what the analysis measures."""
+        import dataclasses
+
+        if self.stack is None:
+            return self
+        return dataclasses.replace(self, channels=self.planes(how), projection=str(how), meta=dict(self.meta))
 
     @property
     def n_channels(self) -> int:
@@ -80,12 +98,38 @@ class FluoImage:
         return replace(self, channels=np.asarray(channels, np.float32), **changes)
 
 
-def colour_for(name: str, emission: float | None = None, index: int = 0) -> str:
-    """A display colour for a channel: by dye name, else by emission wavelength, else by order."""
+_GENERIC = re.compile(r"^\s*(c|ch|channel)\s*[:_ ]?\s*\d+\s*$", re.I)  # "C1", "Ch 2", "Channel:0"
+
+
+def wavelength_of(name: str, excitation: float | None = None, emission: float | None = None) -> tuple[float | None, float | None]:
+    """(excitation, emission) in nm: from the metadata, else a laser line written in the
+    channel's name ("405", "Ex488", "561 nm", "AF647"), taken as the excitation."""
+    if excitation is None:
+        m = re.search(r"(?<!\d)(3[5-9]\d|[4-7]\d\d)(?!\d)", name)
+        excitation = float(m.group(1)) if m else None
+    return excitation, emission
+
+
+def wavelength_text(name: str, excitation: float | None = None, emission: float | None = None) -> str:
+    """"激发 488 nm · 发射 520 nm", one of them, or "" (Chinese; the window translates)."""
+    ex, em = wavelength_of(name, excitation, emission)
+    parts = ([f"激发 {ex:.0f} nm"] if ex else []) + ([f"发射 {em:.0f} nm"] if em else [])
+    return " · ".join(parts)
+
+
+def colour_for(name: str, emission: float | None = None, index: int = 0, excitation: float | None = None) -> str:
+    """A display colour for a channel: by dye name, else by emission wavelength, else by the
+    excitation (laser) line, else by order. Laser lines follow the usual dyes: 405 blue (DAPI),
+    488 green (GFP), 561 red (Cy3, mCherry), 633-647 magenta (Cy5)."""
     n = name.lower()
     for pattern, colour in _DYE_COLOURS:
         if re.search(pattern, n):
             return colour
+    if excitation and not emission:
+        for upper, colour in ((440, "#3b82f6"), (520, "#22c55e"), (610, "#ef4444"), (700, "#d946ef")):
+            if excitation < upper:
+                return colour
+        return "#a855f7"
     if emission:
         for upper, colour in ((480, "#3b82f6"), (560, "#22c55e"), (630, "#ef4444"), (720, "#d946ef")):
             if emission < upper:
@@ -94,15 +138,17 @@ def colour_for(name: str, emission: float | None = None, index: int = 0) -> str:
     return _PALETTE[index % len(_PALETTE)]
 
 
-def assign_colours(names: list[str], emission: list[float | None] | None = None) -> list[str]:
+def assign_colours(names: list[str], emission: list[float | None] | None = None, excitation: list[float | None] | None = None) -> list[str]:
     """One distinct colour per channel: channels whose dye or wavelength is recognised get its
     colour first (the first of two with the same colour keeps it), the rest take unused
     palette colours in order."""
     emission = list(emission or []) + [None] * len(names)
+    excitation = list(excitation or []) + [None] * len(names)
     out: list[str | None] = [None] * len(names)
     used: set[str] = set()
     for i, n in enumerate(names):
-        known = colour_for(n, emission[i], -1) if (any(re.search(p, n.lower()) for p, _ in _DYE_COLOURS) or emission[i]) else None
+        known = (colour_for(n, emission[i], -1, excitation[i])
+                 if (any(re.search(p, n.lower()) for p, _ in _DYE_COLOURS) or emission[i] or excitation[i]) else None)  # fmt: skip
         if known and known not in used:
             out[i] = known
             used.add(known)
@@ -126,28 +172,35 @@ def saturation_level(dtype: np.dtype, maximum: float) -> float | None:
 
 
 def _ome_emission(path: Path) -> list[float | None]:
+    return _ome_wavelengths(path)[1]
+
+
+def _ome_wavelengths(path: Path) -> tuple[list[float | None], list[float | None]]:
+    """(excitation, emission) per channel from an OME-TIFF's metadata (empty lists without)."""
     import tifffile
 
     try:
         with tifffile.TiffFile(path) as tf:
             xml = tf.ome_metadata if tf.is_ome else None
     except Exception:  # noqa: BLE001
-        return []
+        return [], []
     if not xml:
-        return []
+        return [], []
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
-        return []
-    out: list[float | None] = []
+        return [], []
+    ex: list[float | None] = []
+    em: list[float | None] = []
     for el in root.iter():
         if el.tag.endswith("}Channel") or el.tag == "Channel":
-            v = el.attrib.get("EmissionWavelength")
-            try:
-                out.append(float(v) if v else None)
-            except ValueError:
-                out.append(None)
-    return out
+            for key, out in (("ExcitationWavelength", ex), ("EmissionWavelength", em)):
+                v = el.attrib.get(key)
+                try:
+                    out.append(float(v) if v else None)
+                except ValueError:
+                    out.append(None)
+    return ex, em
 
 
 def _project(czyx: np.ndarray, how: str) -> tuple[np.ndarray, int]:
@@ -161,6 +214,9 @@ def _project(czyx: np.ndarray, how: str) -> tuple[np.ndarray, int]:
     if how.isdigit():
         return czyx[:, min(int(how), z - 1)], 1
     raise ValueError(f"projection must be 'max', 'mean' or a plane number, not {how!r}")
+
+
+STACK_LIMIT = 3 * 1024**3  # bytes: a bigger z-stack is only kept as its projection
 
 
 def _read_bioio(path: Path, projection: str) -> FluoImage:
@@ -178,24 +234,38 @@ def _read_bioio(path: Path, projection: str) -> FluoImage:
     names = [str(n) for n in (img.channel_names or [])]
     px = img.physical_pixel_sizes
     pixel = float(px.X) if px is not None and px.X else None
-    return _finish(data, names, pixel, str(path), projection, [], {"reader": "bioio"})
+    z_step = float(px.Z) if px is not None and px.Z else None
+    return _finish(data, names, pixel, str(path), projection, [], {"reader": "bioio"}, z_step=z_step)
 
 
 def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str, projection: str,
-            emission: list[float | None], meta: dict[str, Any]) -> FluoImage:  # fmt: skip
+            emission: list[float | None], meta: dict[str, Any], excitation: list[float | None] | None = None,
+            z_step: float | None = None) -> FluoImage:  # fmt: skip
     dtype = czyx.dtype
     flat, z = _project(np.asarray(czyx), projection)
     chans = np.ascontiguousarray(flat, dtype=np.float32)
     c = chans.shape[0]
+    emission = (list(emission) + [None] * c)[:c]
+    excitation = (list(excitation or []) + [None] * c)[:c]
     names = [n for n in names][:c]
     names += [f"C{i + 1}" for i in range(len(names), c)]
+    for i, n in enumerate(names):  # a generic name ("C1", "Channel:0") with a known wavelength: name it by the wavelength
+        if _GENERIC.match(n) and (excitation[i] or emission[i]):
+            names[i] = f"{excitation[i]:.0f} nm" if excitation[i] else f"Em {emission[i]:.0f} nm"
     if len(set(names)) != len(names):  # duplicate names: make them unique
         names = [f"{n} ({i + 1})" if names.count(n) > 1 else n for i, n in enumerate(names)]
-    emission = (list(emission) + [None] * c)[:c]
-    colours = assign_colours(names, emission)
+    colours = assign_colours(names, emission, excitation)
     sat = saturation_level(dtype, float(chans.max()) if chans.size else 0.0)
+    stack = None
+    if z > 1 or (czyx.shape[1] > 1 and projection.isdigit()):
+        if czyx.nbytes <= STACK_LIMIT:
+            stack = np.asarray(czyx)
+            z = czyx.shape[1]
+        else:
+            meta = {**meta, "stack_dropped": f"{czyx.nbytes / 1024**3:.1f} GB"}
     return FluoImage(channels=chans, names=names, colours=colours, pixel_size=pixel, saturation=sat, source=source,
-                     z_planes=z, projection=projection if z > 1 else "", emission=emission, meta=meta)  # fmt: skip
+                     z_planes=z, projection=projection if z > 1 else "", emission=emission, excitation=excitation, meta=meta,
+                     stack=stack, z_step=z_step if stack is not None else None)  # fmt: skip
 
 
 def from_array(data: np.ndarray, names: list[str] | None = None, *, pixel_size: float | None = None,
@@ -247,11 +317,14 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
         pixel = vol.spacing.get("x")
         to_um = {"um": 1.0, "µm": 1.0, "micron": 1.0, "nm": 1e-3, "mm": 1e3}.get(unit)
         pixel = float(pixel) * to_um if pixel and to_um else None
+        z_step = vol.spacing.get("z") if czyx.shape[1] > 1 else None
+        z_step = float(z_step) * to_um if z_step and to_um and pixel else None
         names = list(vol.channel_names or [])
         if not names and czyx.shape[0] == 3 and suffix in {".png", ".jpg", ".jpeg", ".bmp"}:
             names = ["Red", "Green", "Blue"]
-        img = _finish(czyx, names, pixel, str(path), projection, _ome_emission(path) if suffix in {".tif", ".tiff"} else [],
-                      {"reader": vol.metadata.get("reader", ""), "axes": vol.metadata.get("tiff_axes", "")})  # fmt: skip
+        ex, em = _ome_wavelengths(path) if suffix in {".tif", ".tiff"} else ([], [])
+        img = _finish(czyx, names, pixel, str(path), projection, em,
+                      {"reader": vol.metadata.get("reader", ""), "axes": vol.metadata.get("tiff_axes", "")}, ex, z_step=z_step)  # fmt: skip
         if img.n_channels == 3 and names == ["Red", "Green", "Blue"]:
             img.colours = ["#ef4444", "#22c55e", "#3b82f6"]
     if pixel_size is not None:
@@ -273,4 +346,4 @@ def write_ome_tiff(path: str | Path, img: FluoImage) -> Path:
     return path
 
 
-__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "colour_for", "from_array", "read", "saturation_level", "write_ome_tiff"]
+__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "colour_for", "wavelength_of", "wavelength_text", "from_array", "read", "saturation_level", "write_ome_tiff"]

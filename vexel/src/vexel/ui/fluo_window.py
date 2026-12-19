@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 from qtpy.QtCore import QObject, Qt, QThread, Signal
-from qtpy.QtGui import QColor
+from qtpy.QtGui import QAction, QColor
 from qtpy.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                             QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                             QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
@@ -37,6 +37,7 @@ from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.task_bar import TaskBar
+from vexel.ui.theme import colors
 from vexel.ui.visual_tokens import DEFAULT_MASK_FILL_OPACITY
 from vexel.ui.widgets import heading, muted
 
@@ -70,14 +71,15 @@ class _Job(QObject):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, img: FluoImage, settings: an.Settings) -> None:
+    def __init__(self, img: FluoImage, settings: an.Settings, runner: Any = None) -> None:
         super().__init__()
         self.img = img
         self.settings = settings
+        self.runner = runner or an.run
 
     def run(self) -> None:
         try:
-            res = an.run(self.img, self.settings, adapt_to_image=False, progress=self.step.emit)
+            res = self.runner(self.img, self.settings, adapt_to_image=False, progress=self.step.emit)
         except Exception as e:  # noqa: BLE001  shown to the person, the window stays usable
             self.failed.emit(f"{type(e).__name__}: {e}")
             return
@@ -122,12 +124,15 @@ class CellSamDialog(QDialog):
 _COLUMN_LABELS = {
     "cell": "细胞", "x": "x（像素）", "y": "y（像素）", "area_px": "面积（像素）", "area_um2": "面积（µm²）",
     "circularity": "圆度", "eccentricity": "偏心率", "major_um": "长轴（µm）", "minor_um": "短轴（µm）",
-    "nucleus_area_px": "核面积（像素）", "nucleus_area_um2": "核面积（µm²）", "nucleus_fraction": "核占细胞面积",
-    "saturated": "含饱和像素",
+    "nucleus_area_px": "核面积（像素）", "nucleus_area_um2": "核面积（µm²）", "nucleus_fraction": "核占细胞比例",
+    "saturated": "含饱和像素", "z": "z（层）", "volume_vox": "体积（体素）", "volume_um3": "体积（µm³）", "z_planes": "跨层数",
+    "sphericity": "球度", "surface_um2": "表面积（µm²）", "surface_px2": "表面积（像素²）", "nucleus_volume_um3": "核体积（µm³）",
+    "nucleus_volume_vox": "核体积（体素）",
 }
 _CHANNEL_SUFFIXES = (  # longest first
     ("_cytoplasm_mean", "胞质平均"), ("_nucleus_mean", "核平均"), ("_saturated_px", "饱和像素"), ("_integrated", "积分强度"),
-    ("_nc_ratio", "核质比"), ("_positive", "阳性"), ("_pearson", "Pearson"), ("_median", "中位数"), ("_spots", "斑点数"),
+    ("_positive_fraction", "阳性像素比例"), ("_mean_corrected", "扣背景平均"), ("_nuc_ring_ratio", "核 / 核周环"),
+    ("_ring_mean", "核周环平均"), ("_nc_ratio", "核质比"), ("_positive", "阳性"), ("_pearson", "Pearson"), ("_median", "中位数"), ("_spots", "斑点数"),
     ("_mean", "平均强度"), ("_ctcf", "CTCF"), ("_m1", "Manders M1"), ("_m2", "Manders M2"),
 )
 
@@ -148,6 +153,12 @@ class FluoWindow(QMainWindow):
         self.setWindowTitle(tr("Vexel · 荧光细胞"))
         self.resize(1400, 900)
         self.img: FluoImage | None = None
+        self._volume: Any = None  # the z-stack prepared for turning in 3D (made when first shown)
+        self._result_serial = 0  # counts results, so cached outlines of an old one are not reused
+        self._labels_in_3d = 0  # the result whose objects the 3D view shows (0: none)
+        self._planes_cache: dict[str, Any] = {}
+        self._shown: np.ndarray | None = None  # the channels in the picture now (for the readout)
+        self._cross = (0, 0)  # orthogonal views: the row and column they cross at
         self.path: str | None = None
         self.workflow: str | None = None
         self._method_chosen = False
@@ -179,7 +190,7 @@ class FluoWindow(QMainWindow):
         self.export_act.setEnabled(False)
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
-        vm = mb.addMenu(tr("视图"))
+        vm = self.view_menu = mb.addMenu(tr("视图"))
         self.advanced_act = vm.addAction(tr("专家模式（显示全部参数）"))
         self.advanced_act.setCheckable(True)
         self.advanced_act.setChecked(bool(_config().get("fluo_advanced", False)))
@@ -190,14 +201,15 @@ class FluoWindow(QMainWindow):
         self.adapt_act.setChecked(bool(_config().get("fluo_auto_adapt", True)))
         self.adapt_act.toggled.connect(lambda on: (_set_config("fluo_auto_adapt", bool(on)), self._refresh_workflow()))
         vm.addSeparator()
-        self.outline_act = vm.addAction(tr("显示轮廓"))
+        self.outline_act = QAction(tr("显示轮廓"), self)  # driven by the eyes in the 图层 panel
         self.outline_act.setCheckable(True)
         self.outline_act.setChecked(True)
         self.outline_act.toggled.connect(lambda on: self.view.set_layers(outlines=on))
-        self.spots_act = vm.addAction(tr("显示斑点"))
+        self.spots_act = QAction(tr("显示斑点"), self)
         self.spots_act.setCheckable(True)
         self.spots_act.setChecked(True)
         self.spots_act.toggled.connect(lambda on: self.view.set_layers(spots=on))
+        self._layers_anchor = vm.addSeparator()
         fit = vm.addAction(tr("适合窗口"))
         fit.setShortcut("Ctrl+0")
         fit.triggered.connect(lambda: self.view.fit())
@@ -210,7 +222,17 @@ class FluoWindow(QMainWindow):
         ll.setSpacing(0)
         self.view = FluoView()
         self.view.hovered.connect(self._hover)
-        ll.addWidget(self.view, 1)
+        self.view.clicked.connect(self._picture_clicked)
+        from qtpy.QtWidgets import QStackedWidget
+
+        from vexel.ui.volume_view import VolumeView
+
+        self.image_stack = QStackedWidget()  # the 2D picture, or the z-stack turned in 3D
+        self.image_stack.addWidget(self.view)
+        self.volume_view = VolumeView()
+        self.image_stack.addWidget(self.volume_view)
+        ll.addWidget(self.image_stack, 1)
+        ll.addWidget(self._build_z_bar())
         self.task_bar = TaskBar()
         ll.addWidget(self.task_bar)
         split.addWidget(left)
@@ -218,41 +240,32 @@ class FluoWindow(QMainWindow):
         panel = QWidget()
         pl = QVBoxLayout(panel)
         pl.setSpacing(10)
-        # channels
-        box, self.channels_info = with_info(heading(tr("通道")), tr(
-            "每个通道一种颜色叠加显示；勾选决定是否显示。“用途”告诉分析哪个通道是细胞核染色（DAPI、Hoechst）、"
-            "哪个是胞质或细胞膜（用来找细胞边界），其余是要测量的标记。显示范围只影响显示，不影响测量。"))  # fmt: skip
+        # the image (its channels are layers in the 图层 panel on the left)
+        box, self.channels_info = with_info(heading(tr("图像")), tr(
+            "每个通道是左侧图层面板里的一层，用自己的颜色叠加显示；眼睛决定是否显示。选中一个通道，可以改颜色、"
+            "“用途”（哪个是细胞核染色 DAPI、Hoechst，哪个是胞质或细胞膜，用来找细胞边界，其余是要测量的标记）、"
+            "显示范围和伽马。显示范围和伽马只影响显示，不影响测量。"))  # fmt: skip
         pl.addWidget(box)
-        self.channels_grid = QGridLayout()
-        self.channels_grid.setHorizontalSpacing(6)
-        cw = QWidget()
-        cw.setLayout(self.channels_grid)
-        pl.addWidget(cw)
         self.image_label = muted("")
         self.image_label.setWordWrap(True)
         pl.addWidget(self.image_label)
+        self.analyse_row = QWidget()  # a z-stack: what the analysis measures
+        arow = QHBoxLayout(self.analyse_row)
+        arow.setContentsMargins(0, 0, 0, 0)
+        arow.addWidget(QLabel(tr("分析用")))
+        self.analyse_combo = QComboBox()
+        for key, label in (("max", tr("最大强度投影")), ("mean", tr("平均投影")), ("plane", tr("当前层（Z 滑块）")),
+                           ("3d", tr("三维（整个 z-stack）"))):  # fmt: skip
+            self.analyse_combo.addItem(label, key)
+        self.analyse_combo.setToolTip(tr("z-stack 测什么：所有层的最大值、平均值、运行时 Z 滑块所在的那一层（二维），"
+                                         "或整个 z-stack（三维：每个细胞的体积、跨层数、球度和各通道强度；经典方法在三维里分割，"
+                                         "分割模型逐层运行再跨层连接）。三维暂不支持斑点计数和共定位"))  # fmt: skip
+        self.analyse_combo.currentIndexChanged.connect(lambda _i: self._analysis_choice_changed())
+        arow.addWidget(self.analyse_combo, 1)
+        self.analyse_row.hide()
+        pl.addWidget(self.analyse_row)
 
-        # Mask fill opacity control (matches Web 0-95%, default 60%)
-        op_row = QHBoxLayout()
-        op_row.setContentsMargins(0, 0, 0, 0)
-        op_row.addWidget(muted(tr("掩膜填充透明度")))
-        self.fill_opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self.fill_opacity_slider.setRange(0, 95)
-        init_pct = int(round(float(_config().get("fluo_mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)) * 100))
-        self.fill_opacity_slider.setValue(max(0, min(95, init_pct)))
-        self.fill_opacity_value = QLabel(f"{self.fill_opacity_slider.value()}%")
-        self.fill_opacity_value.setMinimumWidth(36)
-        self.view.set_fill_opacity(self.fill_opacity_slider.value() / 100.0)
-
-        def _on_fill_opacity(val: int) -> None:
-            self.fill_opacity_value.setText(f"{val}%")
-            self.view.set_fill_opacity(val / 100.0)
-            _set_config("fluo_mask_fill_opacity", round(val / 100.0, 2))
-
-        self.fill_opacity_slider.valueChanged.connect(_on_fill_opacity)
-        op_row.addWidget(self.fill_opacity_slider, 1)
-        op_row.addWidget(self.fill_opacity_value)
-        pl.addLayout(op_row)
+        self._build_layer_dock()
 
         # workflows
         pl.addWidget(heading(tr("工作流程")))
@@ -329,6 +342,18 @@ class FluoWindow(QMainWindow):
         self.spot_spin.setSingleStep(0.25)
         self.spot_spin.setSuffix(tr(" 像素"))
         ef.addRow(tr("斑点尺度（σ）"), self.spot_spin)
+        self.ring_spin = QDoubleSpinBox()
+        self.ring_spin.setRange(0, 50)
+        self.ring_spin.setSingleStep(0.5)
+        self.ring_spin.setSpecialValueText(tr("不测"))
+        self.ring_spin.setSuffix(" µm")
+        self.ring_spin.setToolTip(tr("在每个细胞核外取一圈这么宽的环测强度，作为胞质的近似；没有胞质染色时也能用。图像没有标定时单位是像素"))
+        ef.addRow(tr("核周环宽度"), self.ring_spin)
+        self.mad_spin = QDoubleSpinBox()
+        self.mad_spin.setRange(0.5, 20)
+        self.mad_spin.setSingleStep(0.5)
+        self.mad_spin.setToolTip(tr("细胞之间的背景取中位数和 MAD（中位绝对偏差）；高于“中位数 + k × MAD”的像素算阳性，每个细胞给出阳性像素比例"))
+        ef.addRow(tr("阳性像素阈值 k（× MAD）"), self.mad_spin)
         self.mixing_table = QTableWidget(0, 0)
         self.mixing_table.setMaximumHeight(150)
         self.mixing_table.setToolTip(tr("串扰系数：第 i 行第 j 列是染料 j 的光进入通道 i 的比例（对角线为 1）。用单染对照测得，或 vexel fluo 命令行计算"))
@@ -357,7 +382,7 @@ class FluoWindow(QMainWindow):
         pl.addWidget(heading(tr("结果")))
         self.notes_label = QLabel("")
         self.notes_label.setWordWrap(True)
-        self.notes_label.setStyleSheet("color: #f59e0b;")
+        self.notes_label.setStyleSheet(f"color: {colors()['warn']};")
         pl.addWidget(self.notes_label)
         self.summary_table = QTableWidget(0, 2)
         self.summary_table.setHorizontalHeaderLabels([tr("项目"), tr("数值")])
@@ -387,6 +412,33 @@ class FluoWindow(QMainWindow):
         split.setCollapsible(0, False)
         split.setSizes([900, 560])
         self.setCentralWidget(split)
+
+    def _build_layer_dock(self) -> None:
+        """The 图层 panel: outlines and spots, then one layer per channel (added when an image opens)."""
+        from vexel.ui.layer_panel import LayerDock, controls_box, slider_row
+
+        dock = self.layer_dock = LayerDock(self, "fluo")
+        ctl, v = controls_box()
+        init_pct = max(0, min(95, int(round(float(_config().get("fluo_mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)) * 100))))
+
+        def fill(val: int) -> None:
+            self.view.set_fill_opacity(val / 100.0)
+            _set_config("fluo_mask_fill_opacity", round(val / 100.0, 2))
+
+        box, self.fill_opacity_slider = slider_row(tr("掩膜填充不透明度"), 0, 95, init_pct, fill)
+        self.view.set_fill_opacity(init_pct / 100.0)
+        v.addWidget(box)
+        v.addStretch(1)
+        dock.add("outlines", tr("细胞与核轮廓"), on_visible=lambda on: self.outline_act.setChecked(on), controls=ctl,
+                 note=tr("运行后显示"))  # fmt: skip
+        dock.add("spots", tr("斑点"), on_visible=lambda on: self.spots_act.setChecked(on), note=tr("斑点计数时显示"))
+        self.outline_act.toggled.connect(lambda on: dock.set_visible("outlines", on))
+        self.spots_act.toggled.connect(lambda on: dock.set_visible("spots", on))
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.view_menu.insertAction(self._layers_anchor, dock.toggle_action)
+        from vexel.ui.theme import add_appearance_menu
+
+        add_appearance_menu(self.view_menu, self)
 
     def _apply_advanced(self) -> None:
         self.expert_box.setVisible(self.advanced_act.isChecked())
@@ -419,6 +471,7 @@ class FluoWindow(QMainWindow):
     def set_image(self, img: FluoImage, path: str = "") -> None:
         self.img = img
         self.path = path
+        self._setup_z(img)
         self.spot_choice = None
         self.coloc_choice = None
         self._unchoose_workflow()
@@ -427,7 +480,10 @@ class FluoWindow(QMainWindow):
         self._build_channel_rows()
         self._fill_channel_combos()
         px = f"{img.pixel_size:.4g} µm" if img.pixel_size else tr("未标定")
-        z = tr(f"，{img.z_planes} 层 z 最大投影") if img.z_planes > 1 else ""
+        if img.stack is not None:
+            z = tr(f"，{img.z_planes} 层 z-stack") + (tr(f"（z 间距 {img.z_step:.3g} µm）") if img.z_step else tr("（z 间距未知）"))
+        else:
+            z = tr(f"，{img.z_planes} 层 z 最大投影") if img.z_planes > 1 else ""
         self.image_label.setText(tr(f"{img.shape[1]} × {img.shape[0]} 像素，{img.n_channels} 个通道，像素 {px}") + z)
         self.setWindowTitle(tr("Vexel · 荧光细胞") + (f" — {Path(path).name}" if path else ""))
         self._refresh_display()
@@ -435,53 +491,69 @@ class FluoWindow(QMainWindow):
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
 
     def _build_channel_rows(self) -> None:
-        while self.channels_grid.count():
-            it = self.channels_grid.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        """One layer per channel in the 图层 panel: the eye shows or hides it; picked, it shows its
+        colour, role (用途), display range and gamma."""
+        from vexel.packs.fluo.io import wavelength_text
+        from vexel.ui.layer_panel import controls_box, slider_row
+
+        self.layer_dock.clear(keep=("outlines", "spots"))
         self.channel_rows = []
         assert self.img is not None
         nuc, cyto, _ = an.guess_roles(self.img)
-        for col, title in enumerate((tr("显示"), tr("颜色"), tr("用途"), tr("显示范围"))):
-            self.channels_grid.addWidget(muted(title), 0, col + (1 if col else 0))
+        ex = list(self.img.excitation) + [None] * self.img.n_channels
+        em = list(self.img.emission) + [None] * self.img.n_channels
         for i, name in enumerate(self.img.names):
-            vis = QCheckBox(name)
-            vis.setChecked(True)
-            vis.toggled.connect(lambda _on: self._refresh_display())
+            ctl, v = controls_box()
+            top = QHBoxLayout()
             colour = QToolButton()
             colour.setFixedSize(22, 22)
             colour.setStyleSheet(f"background: {self.img.colours[i]}; border-radius: 4px;")
             colour.setToolTip(tr("点击更改显示颜色"))
             colour.clicked.connect(lambda _c=False, i=i: self._pick_colour(i))
+            top.addWidget(colour)
             role = QComboBox()
-            role.setMaximumWidth(150)
             for key, label in ROLES:
                 role.addItem(tr(label), key)
             role.setCurrentIndex([r[0] for r in ROLES].index("nuclear" if i == nuc else "cytoplasm" if i == cyto else "marker"))
             role.currentIndexChanged.connect(lambda _i: self._roles_changed())
+            role.setToolTip(tr("这个通道在分析里的用途"))
+            top.addWidget(role, 1)
+            v.addLayout(top)
+            v.addWidget(QLabel(tr("显示范围")))
             lo, hi = QDoubleSpinBox(), QDoubleSpinBox()
-            for sp, v in ((lo, self.ranges[i][0]), (hi, self.ranges[i][1])):
+            for sp, val in ((lo, self.ranges[i][0]), (hi, self.ranges[i][1])):
                 sp.setRange(-1e9, 1e9)
                 sp.setDecimals(0 if (self.img.saturation or 0) > 1 else 3)
-                sp.setValue(v)
-                sp.setMaximumWidth(80)
+                sp.setValue(val)
                 sp.valueChanged.connect(lambda _v, i=i: self._range_changed(i))
+            rr = QHBoxLayout()
+            rr.addWidget(lo, 1)
+            rr.addWidget(QLabel("–"))
+            rr.addWidget(hi, 1)
             auto = QToolButton()
             auto.setText(tr("自动"))
             auto.clicked.connect(lambda _c=False, i=i: self._auto_range(i))
-            r = i + 1
-            self.channels_grid.addWidget(vis, r, 0)
-            self.channels_grid.addWidget(colour, r, 2)
-            self.channels_grid.addWidget(role, r, 3)
-            rw = QWidget()
-            rl = QHBoxLayout(rw)
-            rl.setContentsMargins(0, 0, 0, 0)
-            rl.addWidget(lo)
-            rl.addWidget(QLabel("–"))
-            rl.addWidget(hi)
-            rl.addWidget(auto)
-            self.channels_grid.addWidget(rw, r, 4)
-            self.channel_rows.append({"visible": vis, "colour": colour, "role": role, "lo": lo, "hi": hi})
+            rr.addWidget(auto)
+            v.addLayout(rr)
+            box, gamma = slider_row(tr("伽马"), 20, 300, 100, lambda _x: self._refresh_display(), suffix="", scale=0.01)
+            gamma.setToolTip(tr("小于 1 时暗处的信号更亮；只影响显示"))
+            v.addWidget(box)
+            v.addStretch(1)
+            row = self.layer_dock.add(f"ch{i}", name, on_visible=lambda _on: self._refresh_display(), swatch=self.img.colours[i],
+                                      controls=ctl, note=self._channel_note(i, role, wavelength_text(name, ex[i], em[i])))  # fmt: skip
+            role.currentIndexChanged.connect(lambda _i, i=i: self._update_channel_note(i))
+            self.channel_rows.append({"visible": row.eye, "colour": colour, "role": role, "lo": lo, "hi": hi, "gamma": gamma,
+                                      "row": row, "wavelength": wavelength_text(name, ex[i], em[i])})  # fmt: skip
+        if self.channel_rows:
+            self.layer_dock.pick("ch0")
+
+    @staticmethod
+    def _channel_note(i: int, role: Any, wavelength: str) -> str:  # noqa: ARG004
+        return " · ".join(t for t in (role.currentText(), tr(wavelength) if wavelength else "") if t)
+
+    def _update_channel_note(self, i: int) -> None:
+        r = self.channel_rows[i]
+        r["row"].set_note(self._channel_note(i, r["role"], r["wavelength"]))
 
     def _fill_channel_combos(self) -> None:
         assert self.img is not None
@@ -511,6 +583,7 @@ class FluoWindow(QMainWindow):
         assert self.img is not None
         self.img.colours[i] = colour
         self.channel_rows[i]["colour"].setStyleSheet(f"background: {colour}; border-radius: 4px;")
+        self.channel_rows[i]["row"].set_swatch(colour)
         self._refresh_display()
 
     def _range_changed(self, i: int) -> None:
@@ -531,19 +604,217 @@ class FluoWindow(QMainWindow):
     def visible_channels(self) -> list[bool]:
         return [r["visible"].isChecked() for r in self.channel_rows]
 
+    def _compose(self, channels: np.ndarray) -> np.ndarray:
+        """Any (C, Y, X) of this image in the channels' colours, ranges, gammas and eyes."""
+        assert self.img is not None
+        gammas = [r["gamma"].value() / 100 for r in self.channel_rows] if self.channel_rows else None
+        return composite(np.nan_to_num(channels, nan=-1e30), self.img.colours, self.ranges, self.visible_channels(), gammas)
+
     def _refresh_display(self) -> None:
         if self.img is None:
             return
-        self.view.set_composite(composite(self.img.channels, self.img.colours, self.ranges, self.visible_channels()))
+        mode = self.z_mode.currentData() if self.img.stack is not None else "max"
+        self.view.allow_overlays(mode != "ortho")
+        if mode in ("project", "stereo"):
+            self.image_stack.setCurrentWidget(self.volume_view)
+            if self._volume is None:
+                from vexel.packs.fluo.volume import prepare
+
+                self._volume = prepare(self.img.stack, self.img.pixel_size, self.img.z_step, max_side=192)
+                self.volume_view.set_volume(self._volume)
+            self.volume_view.set_compose(self._compose)
+            self.volume_view.set_mode(mode)
+            self._show_result_labels()
+            return
+        self.image_stack.setCurrentWidget(self.view)
+        if mode == "ortho":
+            from vexel.packs.fluo.volume import mosaic, orthogonal, z_ratio
+
+            ratio, _known = z_ratio(self.img.pixel_size, self.img.z_step)
+            z, (y, x) = self.z_slider.value(), self._cross
+            xy, xz, yz = orthogonal(self.img.stack, z, y, x)
+            pic, t, _t = mosaic(xy, xz, yz, ratio=ratio)
+            rgb = self._compose(pic)
+            ny, nx = self.img.shape
+            zr = int(min(t - 1, (z + 0.5) * ratio))
+            mark = np.array([250, 204, 21], np.float32)  # where the three views cross
+            for sl in (np.s_[y, :nx], np.s_[: ny, x], np.s_[ny + 4 + zr, :nx], np.s_[ny + 4 :, x], np.s_[y, nx + 4 :], np.s_[:ny, nx + 4 + zr]):
+                rgb[sl] = (rgb[sl] * 0.45 + mark * 0.55).astype(np.uint8)
+            self._shown = xy  # the readout over the XY part
+            self.view.set_composite(rgb)
+            return
+        self._shown = self._display_channels(mode)
+        self.view.set_composite(self._compose(self._shown))
+        if self.result is not None and self.result.dims == 3:
+            self._show_result_labels()
+
+    def _display_channels(self, mode: str) -> np.ndarray:
+        assert self.img is not None
+        if self.img.stack is None or mode == "max":
+            return self.img.channels
+        key = (mode, self.z_slider.value() if mode == "plane" else None)
+        if self._planes_cache.get("key") != key:
+            self._planes_cache = {"key": key, "data": self.img.planes(self.z_slider.value() if mode == "plane" else mode)}
+        return self._planes_cache["data"]
+
+    # -- z-stacks ----------------------------------------------------------------------------------
+
+    def _build_z_bar(self) -> QWidget:
+        """Under the image, for a z-stack: how to look at it, and the plane."""
+        bar = self.z_bar = QWidget()
+        bar.setObjectName("zBar")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(8, 4, 8, 4)
+        self.z_mode = QComboBox()
+        for key, label in (("max", tr("最大强度投影")), ("mean", tr("平均投影")), ("plane", tr("单层")), ("ortho", tr("正交视图（XY / XZ / YZ）")),
+                           ("project", tr("三维投影（拖动转动）")), ("stereo", tr("红青立体"))):  # fmt: skip
+            self.z_mode.addItem(label, key)
+        self.z_mode.setToolTip(tr("z-stack 怎么看：投影、单层、正交视图（点图像设交叉点）、转动的三维投影，或红青立体（戴红青眼镜）。只影响显示"))
+        self.z_mode.currentIndexChanged.connect(lambda _i: self._z_mode_changed())
+        h.addWidget(self.z_mode)
+        h.addWidget(QLabel("Z"))
+        self.z_slider = QSlider(Qt.Orientation.Horizontal)
+        self.z_slider.setMinimum(0)
+        self.z_slider.valueChanged.connect(lambda _v: self._z_moved())
+        h.addWidget(self.z_slider, 1)
+        self.z_label = QLabel("")
+        self.z_label.setMinimumWidth(110)
+        h.addWidget(self.z_label)
+        self.z_swap = QCheckBox(tr("左右互换"))
+        self.z_swap.setToolTip(tr("红青立体看起来前后反了时，交换左右两眼的图"))
+        self.z_swap.toggled.connect(lambda on: self.volume_view.set_swap(on))
+        h.addWidget(self.z_swap)
+        bar.hide()
+        return bar
+
+    def _setup_z(self, img: FluoImage) -> None:
+        self._volume = None
+        self._planes_cache: dict[str, Any] = {}
+        self._shown = None
+        has = img.stack is not None
+        self.z_bar.setVisible(has)
+        self.analyse_row.setVisible(has)
+        if not has:
+            self.image_stack.setCurrentWidget(self.view)
+            self.view.allow_overlays(True)
+            return
+        nz = img.stack.shape[1]
+        self._cross = (img.shape[0] // 2, img.shape[1] // 2)
+        for w in (self.z_mode, self.z_slider, self.analyse_combo):
+            w.blockSignals(True)
+        self.z_mode.setCurrentIndex(0)
+        self.analyse_combo.setCurrentIndex(0)
+        self.z_slider.setMaximum(nz - 1)
+        self.z_slider.setValue(nz // 2)
+        for w in (self.z_mode, self.z_slider, self.analyse_combo):
+            w.blockSignals(False)
+        self._z_controls()
+
+    def _z_controls(self) -> None:
+        mode = self.z_mode.currentData()
+        self.z_slider.setEnabled(mode in ("plane", "ortho"))
+        self.z_swap.setVisible(mode == "stereo")
+        if self.img is not None and self.img.stack is not None:
+            z = self.z_slider.value()
+            depth = f" · {z * self.img.z_step:.2f} µm" if self.img.z_step else ""
+            self.z_label.setText(f"{z + 1} / {self.img.stack.shape[1]}{depth}")
+
+    def _z_mode_changed(self) -> None:
+        self._z_controls()
+        self._refresh_display()
+
+    def _z_moved(self) -> None:
+        self._z_controls()
+        if self.z_mode.currentData() in ("plane", "ortho"):
+            self._refresh_display()
+        if self.analyse_combo.currentData() == "plane" and self.result is not None:
+            self._stale = True
+            self.statusBar().showMessage(tr("分析用的是运行时的那一层；换了层，要重新运行才会测这一层"))
+
+    def _picture_clicked(self, y: int, x: int) -> None:
+        """Orthogonal views: a click in XY moves the crossing; in XZ or YZ, also the plane."""
+        if self.img is None or self.img.stack is None or self.z_mode.currentData() != "ortho":
+            return
+        from vexel.packs.fluo.volume import z_ratio
+
+        ny, nx = self.img.shape
+        ratio, _k = z_ratio(self.img.pixel_size, self.img.z_step)
+        cy, cx = self._cross
+        if y < ny and x < nx:
+            self._cross = (y, x)
+        elif y >= ny + 4 and x < nx:
+            self._cross = (cy, x)
+            self.z_slider.setValue(int((y - ny - 4) / ratio))
+        elif x >= nx + 4 and y < ny:
+            self._cross = (y, cx)
+            self.z_slider.setValue(int((x - nx - 4) / ratio))
+        self._refresh_display()
+
+    def _analysis_image(self) -> FluoImage:
+        """What 运行 measures: for a z-stack, the projection or plane chosen under 分析用."""
+        assert self.img is not None
+        if self.img.stack is None or self.analyse_combo.currentData() in ("max", "3d"):
+            return self.img
+        how = self.z_slider.value() if self.analyse_combo.currentData() == "plane" else "mean"
+        return self.img.analysed_as(how)
+
+    def _analyse_3d(self) -> bool:
+        return self.img is not None and self.img.stack is not None and self.analyse_combo.currentData() == "3d"
+
+    def _labels_2d(self) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """A 3D result's (cells, nuclei) for the 2D picture shown: the plane in 单层, else the
+        object nearest the top of the stack at each pixel."""
+        from vexel.packs.fluo.seg3d import project_labels
+
+        assert self.result is not None
+        seg = self.result.segmentation
+        cells = seg.cells if seg.cells is not None else seg.nuclei
+        nuclei = seg.nuclei if seg.cells is not None else None
+        if self.z_mode.currentData() == "plane":
+            z = self.z_slider.value()
+            return cells[z], None if nuclei is None else nuclei[z]
+        key = ("proj", self._result_serial)
+        if self._planes_cache.get("labels_key") != key:
+            self._planes_cache["labels_key"] = key
+            self._planes_cache["labels"] = (project_labels(cells), None if nuclei is None else project_labels(nuclei))
+        return self._planes_cache["labels"]
+
+    def _show_result_labels(self) -> None:
+        """Outlines of the result on the picture shown; a 3D result's objects also in the turned view."""
+        if self.result is None:
+            return
+        seg = self.result.segmentation
+        if self.result.dims != 3:
+            self.view.set_outlines(seg.cells, seg.nuclei if seg.cells is not None else None)
+            return
+        cells, nuclei = self._labels_2d()
+        self.view.set_outlines(cells, nuclei)
+        if self.image_stack.currentWidget() is self.volume_view and self._volume is not None:
+            lab = seg.cells if seg.cells is not None else seg.nuclei
+            if self._labels_in_3d != self._result_serial:
+                self._labels_in_3d = self._result_serial
+                self.volume_view.set_labels(lab)
+
+    def _analysis_choice_changed(self) -> None:
+        if self.result is not None:
+            self._clear_results()
+            self.statusBar().showMessage(tr("分析用的图换了，原来的结果已移除；重新运行"))
+        if self.analyse_combo.currentData() == "plane" and self.z_mode.currentData() not in ("plane", "ortho"):
+            self.z_mode.setCurrentIndex(self.z_mode.findData("plane"))  # show the plane that will be measured
 
     def _hover(self, y: int, x: int) -> None:
         if self.img is None:
             return
-        vals = "  ".join(f"{n} {self.img.channels[i, y, x]:.0f}" for i, n in enumerate(self.img.names))
+        shown = self._shown if getattr(self, "_shown", None) is not None else self.img.channels
+        if y >= shown.shape[1] or x >= shown.shape[2]:
+            return
+        vals = "  ".join(f"{n} {shown[i, y, x]:.0f}" for i, n in enumerate(self.img.names))
         cell = ""
         if self.result is not None:
             lab = self.result.segmentation.cells if self.result.segmentation.cells is not None else self.result.segmentation.nuclei
-            if lab is not None and lab[y, x]:
+            if lab is not None and lab.ndim == 3:
+                lab = self._labels_2d()[0]
+            if lab is not None and y < lab.shape[0] and x < lab.shape[1] and lab[y, x]:
                 cell = tr(f"  细胞 {int(lab[y, x])}")
         self.statusBar().showMessage(f"x {x}  y {y}   {vals}{cell}")
 
@@ -648,6 +919,8 @@ class FluoWindow(QMainWindow):
             self.coloc_a.setCurrentText(s.coloc[0][0])
             self.coloc_b.setCurrentText(s.coloc[0][1])
         self.random_spin.setValue(s.coloc_random)
+        self.ring_spin.setValue(s.ring_um or 0)
+        self.mad_spin.setValue(s.mad_k)
         if s.spots:
             name, sigma = next(iter(s.spots.items()))
             self.spot_combo.setCurrentText(name)
@@ -689,6 +962,8 @@ class FluoWindow(QMainWindow):
         if self.workflow == "coloc":
             s.coloc = [(self.coloc_a.currentText(), self.coloc_b.currentText())]
         s.coloc_random = self.random_spin.value()
+        s.ring_um = self.ring_spin.value() or None
+        s.mad_k = self.mad_spin.value()
         if self.workflow == "spots":
             s.spots = {self.spot_combo.currentText(): self.spot_spin.value()}
         m = self._mixing()
@@ -740,19 +1015,24 @@ class FluoWindow(QMainWindow):
         if s.coloc and s.coloc[0][0] == s.coloc[0][1]:
             self._tell(tr("共定位需要两个不同的通道"))
             return False
+        in_3d = self._analyse_3d()
+        if in_3d and (s.spots or s.coloc):
+            self._tell(tr(an.NOT_IN_3D))
+            return False
+        runner = an.run_3d if in_3d else an.run
         name = tr(an.WORKFLOWS[self.workflow].name)
         step = lambda t: self.task_bar.progress("analyze", 0, text=tr(t) if tr(t).startswith(name) else f"{name} · {tr(t)}")  # noqa: E731
         self.task_bar.begin("analyze", f"{name} · {tr('开始')}", repaint=wait)
         self.run_button.setEnabled(False)
         if wait:
             try:
-                res = an.run(self.img, s, adapt_to_image=False, progress=step)
+                res = runner(self._analysis_image(), s, adapt_to_image=False, progress=step)
             except Exception as e:  # noqa: BLE001
                 self._failed(f"{type(e).__name__}: {e}")
                 return False
             self._done(res)
             return True
-        self._job = _Job(self.img, s)
+        self._job = _Job(self._analysis_image(), s, runner)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)
@@ -793,9 +1073,10 @@ class FluoWindow(QMainWindow):
         self.task_bar.end("analyze")
         self.run_button.setEnabled(self._method_chosen)
         self.result = res
+        self._result_serial += 1
         self._stale = False
         seg = res.segmentation
-        self.view.set_outlines(seg.cells, seg.nuclei if seg.cells is not None else None)
+        self._show_result_labels()
         spots = np.concatenate(list(res.spots.values())) if res.spots else None
         self.view.set_spots(spots)
         self._show_summary(res)
@@ -813,7 +1094,14 @@ class FluoWindow(QMainWindow):
 
     def _show_summary(self, res: an.Result) -> None:
         rows: list[tuple[str, str]] = [(tr("细胞数"), str(res.summary["cells"])), (tr("分割方法"), self._method_name(res.segmentation.used))]
-        if "median_area_um2" in res.summary:
+        if res.dims == 3:
+            route = tr("三维分割") if res.summary.get("route") == "3d" else tr("逐层分割，跨层连接")
+            rows[1] = (tr("分割方法"), f"{self._method_name(res.segmentation.used)}（{route}）")
+            if "median_volume_um3" in res.summary:
+                rows.append((tr("细胞体积中位数"), f"{res.summary['median_volume_um3']:.0f} µm³"))
+            else:
+                rows.append((tr("细胞体积中位数"), tr(f"{res.summary.get('median_volume_vox', 0):.0f} 体素")))
+        elif "median_area_um2" in res.summary:
             rows.append((tr("细胞面积中位数"), f"{res.summary['median_area_um2']:.1f} µm²"))
         else:
             rows.append((tr("细胞面积中位数"), tr(f"{res.summary.get('median_area_px', 0):.0f} 像素")))
@@ -835,6 +1123,8 @@ class FluoWindow(QMainWindow):
                 rows.append((tr("Costes 随机化 p"), f"{co.p_value:.3g}"))
             if not co.costes:
                 notes.append(tr(an.COSTES_NOTE))
+        if res.summary.get("z_note"):
+            notes.append(tr(res.summary["z_note"]))
         if res.summary.get("saturated_cells"):
             notes.append(tr(f"{res.summary['saturated_cells']} 个细胞含饱和像素：它们的强度偏低"))
         if res.segmentation.note and res.segmentation.used == "classical":
@@ -867,6 +1157,8 @@ class FluoWindow(QMainWindow):
         self.result = None
         self._stale = False
         self.view.clear_results()
+        self.volume_view.set_labels(None)
+        self._labels_in_3d = 0
         self.summary_table.setRowCount(0)
         self.cell_table.setRowCount(0)
         self.cell_table.setColumnCount(0)
@@ -889,6 +1181,13 @@ class FluoWindow(QMainWindow):
         assert self.result is not None
         p = Path(path)
         self.result.cells.to_csv(p, index=False)
+        if self.result.dims == 3:  # the 3D objects, for Fiji, napari or another program
+            import tifffile
+
+            seg = self.result.segmentation
+            lab = seg.cells if seg.cells is not None else seg.nuclei
+            dt = np.uint16 if lab.max() < 65536 else np.uint32
+            tifffile.imwrite(p.with_suffix(".labels.tif"), lab.astype(dt), imagej=dt == np.uint16, metadata={"axes": "ZYX"})
         meta = {"image": self.path, "workflow": self.workflow, "summary": self.result.summary, "settings": self.result.settings.to_dict(),
                 "adjusted": [c.text() for c in self.changes], "corrections": self.result.prep_log}  # fmt: skip
         p.with_suffix(".summary.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, default=float), encoding="utf-8")

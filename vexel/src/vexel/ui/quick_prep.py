@@ -47,7 +47,7 @@ class QuickPrepStrip(QFrame):
         self.compare_btn.setToolTip(tr("开启或关闭原图与处理结果的左右分屏对比，可在图上直接拖动中线"))
         self.compare_btn.toggled.connect(self.compare_toggled.emit)
         head.addWidget(title, 1)
-        head.addWidget(self.compare_btn)
+        self.compare_btn.hide()  # the 卷帘 switch on the toolbar does this (2026-12-19)
         lay.addLayout(head)
 
         grid = QGridLayout()

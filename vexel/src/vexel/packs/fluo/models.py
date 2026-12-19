@@ -232,10 +232,14 @@ def status() -> list[dict[str, Any]]:
 
 def run(model_id: str, channels: np.ndarray, *, nuclear: int | None, cytoplasm: int | None,
         pixel_size: float | None = None, diameter: float | None = None, timeout: float = 900.0) -> dict[str, np.ndarray | None]:  # fmt: skip
-    """Run a model in a child process. Returns ``{"nuclei": labels or None, "cells": labels or None}``."""
+    """Run a model in a child process. Returns ``{"nuclei": labels or None, "cells": labels or None}``.
+    ``channels`` ``(C, Y, X)``, or ``(C, Z, Y, X)`` for a z-stack: every plane on its own, in one
+    process (the model loads once), labels ``(Z, Y, X)`` numbered per plane."""
     ok, why = available(model_id)
     if not ok:
         raise ModelUnavailable(f"{MODELS[model_id].name}: {why}")
+    if np.ndim(channels) == 4:  # a stack: allow up to two minutes a plane (CellSAM on a CPU)
+        timeout = max(timeout, 120.0 * np.shape(channels)[1])
     env = dict(os.environ)
     if MODELS[model_id].needs_token:
         env[TOKEN_ENV] = get_token() or ""
@@ -257,8 +261,26 @@ def _norm(a: np.ndarray) -> np.ndarray:
     return np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1).astype(np.float32)
 
 
+_LOADED: dict[str, object] = {}  # in the child process: models loaded once for all planes of a stack
+
+
+def _loaded(key: str, make):  # noqa: ANN001, ANN202
+    if key not in _LOADED:
+        _LOADED[key] = make()
+    return _LOADED[key]
+
+
+def _child_stack(model_id: str, c: np.ndarray, nuclear: int, cytoplasm: int, pixel_size: float, diameter: float) -> dict[str, np.ndarray]:
+    """``_child`` on every plane of ``(C, Z, Y, X)``; outputs stacked ``(Z, Y, X)``."""
+    outs = [_child(model_id, c[:, z], nuclear, cytoplasm, pixel_size, diameter) for z in range(c.shape[1])]
+    keys = set().union(*(o.keys() for o in outs)) if outs else set()
+    return {k: np.stack([np.asarray(o[k], np.int32) if k in o else np.zeros(c.shape[2:], np.int32) for o in outs]) for k in keys}
+
+
 def _child(model_id: str, c: np.ndarray, nuclear: int, cytoplasm: int, pixel_size: float, diameter: float) -> dict[str, np.ndarray]:
     """In the child process: the model's own code."""
+    if c.ndim == 4:
+        return _child_stack(model_id, c, nuclear, cytoplasm, pixel_size, diameter)
     h, w = c.shape[1:]
     if model_id == "cellsam":
         from cellSAM import cellsam_pipeline  # type: ignore[import-not-found]
@@ -275,14 +297,14 @@ def _child(model_id: str, c: np.ndarray, nuclear: int, cytoplasm: int, pixel_siz
 
         if nuclear < 0:
             raise ValueError("StarDist needs a nuclear channel")
-        model = StarDist2D.from_pretrained("2D_versatile_fluo")
+        model = _loaded("stardist", lambda: StarDist2D.from_pretrained("2D_versatile_fluo"))
         lab, _ = model.predict_instances(_norm(c[nuclear]))
         return {"nuclei": np.asarray(lab, np.int32)}
     if model_id == "instanseg":
         from instanseg import InstanSeg  # type: ignore[import-not-found]
 
         chans = [i for i in (nuclear, cytoplasm) if i >= 0]
-        model = InstanSeg("fluorescence_nuclei_and_cells", verbosity=0)
+        model = _loaded("instanseg", lambda: InstanSeg("fluorescence_nuclei_and_cells", verbosity=0))
         lab, _ = model.eval_small_image(np.stack([_norm(c[i]) for i in chans]), pixel_size=pixel_size or None)
         lab = np.asarray(lab.cpu().numpy() if hasattr(lab, "cpu") else lab).squeeze()
         if lab.ndim == 3:  # (nuclei, cells)
