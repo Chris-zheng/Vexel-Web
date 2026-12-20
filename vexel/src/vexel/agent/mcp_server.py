@@ -173,6 +173,147 @@ def build_server() -> Any:
                         "warnings": an.warnings, "objects": len(an.objects)})  # fmt: skip
         return {"calibration": cal.describe(), "unit": "m" if cal.ok else "px", "analyses": out}
 
+    # -- Fluorescence, Industrial QC, Audit & Models (P2 M2.3) ----------------------------------
+
+    @server.tool(annotations=read_only)
+    def fluo_probe(path: str, series: int = 0, timepoint: int = 0) -> dict:
+        """Inspect a fluorescence image (OME-TIFF, TIFF, CZI, ND2, LIF) without modifying it:
+        shape, channels, pixel size, z-stack/timepoint metadata, scenes, and saturation QC."""
+        from vexel.packs.fluo.io import read as fluo_read
+        from vexel.packs.fluo.prep import channel_qc
+
+        img = fluo_read(path, series=series, timepoint=timepoint)
+        qc = channel_qc(img.channels, img.saturation)
+        return {
+            "path": str(path),
+            "shape": list(img.shape),
+            "n_channels": img.n_channels,
+            "channels": img.names,
+            "pixel_size_um": img.pixel_size,
+            "z_planes": img.z_planes,
+            "z_step_um": img.z_step,
+            "n_timepoints": img.n_timepoints,
+            "scenes": img.scenes,
+            "saturation_level": img.saturation,
+            "channel_qc": [
+                {"channel": img.names[q.channel], "saturated": q.saturated, "saturated_fraction": q.saturated_fraction}
+                for q in qc
+            ],
+        }
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+    def fluo_analyze(
+        path: str,
+        nuclear: int | None = None,
+        cytoplasm: int | None = None,
+        method: str = "classical",
+        exclude_border: bool = True,
+        out_dir: str | None = None,
+    ) -> dict:
+        """Run deterministic 2D/3D fluorescence cell segmentation & intensity metrology.
+        Optionally writes ``cells.csv`` and ``summary.json`` into ``out_dir``."""
+        from vexel.packs.fluo import analysis as fan
+        from vexel.packs.fluo.io import read as fluo_read
+
+        img = fluo_read(path)
+        n_idx, c_idx, _ = fan.guess_roles(img)
+        settings = fan.Settings(
+            nuclear=n_idx if nuclear is None else int(nuclear),
+            cytoplasm=c_idx if cytoplasm is None else int(cytoplasm),
+            method=method,
+            exclude_border=bool(exclude_border),
+        )
+        res = fan.run(img, settings)
+        written: dict[str, str] = {}
+        if out_dir is not None:
+            out = Path(out_dir).resolve()
+            if ".." in Path(out_dir).parts:
+                raise ValueError("out_dir must not contain path traversal segments ('..')")
+            out.mkdir(parents=True, exist_ok=True)
+            csv_path = out / "cells.csv"
+            res.cells.to_csv(csv_path, index=False)
+            summary_path = out / "summary.json"
+            summary_path.write_text(json.dumps(res.summary, ensure_ascii=False, indent=2, default=float), encoding="utf-8")
+            written = {"cells_csv": str(csv_path), "summary_json": str(summary_path)}
+        return {
+            "summary": res.summary,
+            "n_cells": int(len(res.cells)),
+            "method_used": res.segmentation.used,
+            "qc": [{"channel": q.channel, "saturated": q.saturated, "saturated_fraction": q.saturated_fraction} for q in res.qc],
+            "written": written,
+        }
+
+    @server.tool(annotations=read_only)
+    def run_spc_check(
+        values: list[float],
+        metric: str = "metric",
+        lsl: float | None = None,
+        usl: float | None = None,
+        target: float | None = None,
+        subgroup_size: int = 1,
+    ) -> dict:
+        """Evaluate industrial SPC (I-MR or Xbar-R), Cp/Cpk/Pp/Ppk capability and all 8 Nelson rules."""
+        from vexel.batch.spc import SpcSpec, analyse_spc
+
+        rep = analyse_spc(values, SpcSpec(metric=metric, lsl=lsl, usl=usl, target=target, subgroup_size=subgroup_size))
+        out = rep.to_dict()
+        out["in_control"] = rep.in_control
+        return out
+
+    @server.tool(annotations=read_only)
+    def run_msa_study(
+        values: list[float],
+        reference: float | None = None,
+        tolerance: float | None = None,
+    ) -> dict:
+        """Run AIAG Type 1 MSA repeatability & bias study (Cg, Cgk, 3sigma, acceptability status)."""
+        from vexel.engine.uncertainty import type1_msa
+
+        return type1_msa(values, reference=reference, tolerance=tolerance).to_dict()
+
+    @server.tool(annotations=read_only)
+    def verify_audit_trail(path: str) -> dict:
+        """Verify integrity of a hash-chained JSONL audit log (detects tampering or missing entries)."""
+        from vexel.engine.audit import verify_audit_log
+
+        return verify_audit_log(path).to_dict()
+
+    @server.tool(annotations=read_only)
+    def list_installed_models() -> dict:
+        """List locally installed models with version, task, SHA-256 and commercial licence status."""
+        from vexel.runtime.model_store import installed, prompt_models
+
+        rows = []
+        for card, folder in installed() + prompt_models():
+            rows.append(
+                {
+                    "ref": card.ref,
+                    "task": card.task,
+                    "framework": card.framework,
+                    "license": card.license,
+                    "commercial_use": card.commercial_use,
+                    "folder": str(folder),
+                }
+            )
+        return {"models": rows}
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+    def export_model_pack(dest_zip: str, refs: list[str] | None = None, checkpoints: bool = False) -> dict:
+        """Package redistributable installed models into an offline verified .zip model pack."""
+        from vexel.runtime.model_pack import export_pack
+
+        p = Path(dest_zip)
+        if ".." in p.parts:
+            raise ValueError("dest_zip must not contain path traversal segments ('..')")
+        if p.suffix.lower() != ".zip":
+            raise ValueError("dest_zip must end with .zip")
+        sha, entries = export_pack(p, refs=refs, checkpoints=checkpoints)
+        return {
+            "dest": str(p),
+            "sha256": sha,
+            "entries": [{"ref": e.ref, "included": e.included, "reason": e.reason} for e in entries],
+        }
+
     return server
 
 

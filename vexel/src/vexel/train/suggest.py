@@ -78,4 +78,75 @@ def as_dicts(boxes: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
     return [{"box": list(b[:4]), "score": b[4], "reason": b[5]} for b in boxes]
 
 
-__all__ = ["MIN_OBJECTS", "MIN_SCORE", "as_dicts", "box_size", "suggest"]
+def predictive_entropy(prob: np.ndarray) -> np.ndarray:
+    """Pixel-wise binary Shannon entropy in ``[0, 1]`` (bits) for foreground probabilities."""
+    p = np.clip(np.asarray(prob, dtype=np.float64), 1e-7, 1.0 - 1e-7)
+    return -(p * np.log2(p) + (1.0 - p) * np.log2(1.0 - p))
+
+
+def boundary_uncertainty_score(prob: np.ndarray) -> float:
+    """Mean uncertainty focused on high-gradient object boundaries + mid-confidence foreground."""
+    from scipy import ndimage as ndi
+
+    p = np.asarray(prob, dtype=np.float64)
+    if p.size == 0:
+        return 0.0
+    ent = predictive_entropy(p)
+    gx = ndi.sobel(p, axis=-1)
+    gy = ndi.sobel(p, axis=-2)
+    grad = np.hypot(gx, gy)
+    weights = 0.25 + grad
+    return float(np.sum(ent * weights) / max(float(np.sum(weights)), 1e-12))
+
+
+def rank_active_learning_samples(
+    samples: list[dict[str, Any]],
+    *,
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    """Rank candidate images/ROIs by active-learning information gain (P2 M2.3).
+
+    Each item in ``samples`` has ``{"id": str, "prob": np.ndarray}`` and optional
+    ``"base_labels"`` / ``"model_labels"`` for model-vs-classical disagreement fusion.
+    Returns up to ``top_k`` prioritized items sorted descending by ``score``.
+    """
+    from vexel.packs.sem.annotate import evaluate
+
+    ranked: list[dict[str, Any]] = []
+    for item in samples:
+        prob = np.asarray(item["prob"], dtype=np.float64)
+        ent_mean = float(np.mean(predictive_entropy(prob)))
+        bnd_score = boundary_uncertainty_score(prob)
+        disagree = 0.0
+        if "base_labels" in item and "model_labels" in item:
+            f1 = float(evaluate(np.asarray(item["model_labels"], np.int32), np.asarray(item["base_labels"], np.int32))["f1"])
+            disagree = max(0.0, 1.0 - f1)
+            score = 0.45 * bnd_score + 0.20 * ent_mean + 0.35 * disagree
+            reason = f"边界不确定度 {bnd_score:.2f}，熵 {ent_mean:.2f}，模型分歧 {disagree:.2f}"
+        else:
+            score = 0.65 * bnd_score + 0.35 * ent_mean
+            reason = f"边界不确定度 {bnd_score:.2f}，预测熵 {ent_mean:.2f}"
+        ranked.append(
+            {
+                "id": str(item["id"]),
+                "score": round(float(score), 4),
+                "entropy": round(ent_mean, 4),
+                "boundary_uncertainty": round(bnd_score, 4),
+                "disagreement": round(disagree, 4),
+                "reason": reason,
+            }
+        )
+    ranked.sort(key=lambda r: -r["score"])
+    return ranked[: max(1, int(top_k))]
+
+
+__all__ = [
+    "MIN_OBJECTS",
+    "MIN_SCORE",
+    "as_dicts",
+    "boundary_uncertainty_score",
+    "box_size",
+    "predictive_entropy",
+    "rank_active_learning_samples",
+    "suggest",
+]
