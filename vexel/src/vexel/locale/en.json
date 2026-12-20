@@ -1908,5 +1908,13 @@
   "逐层分割，跨层连接": "plane by plane, linked across planes",
   "细胞体积中位数": "Median cell volume",
   "{} 体素": "{} voxels",
-  "z 间距或像素大小未知：按一层 = 一个像素算，体积和形状只能相对比较": "z step or pixel size unknown: one plane is counted as one pixel, so volumes and shapes can only be compared with each other"
+  "z 间距或像素大小未知：按一层 = 一个像素算，体积和形状只能相对比较": "z step or pixel size unknown: one plane is counted as one pixel, so volumes and shapes can only be compared with each other",
+  "直方图与窗宽窗位（仅影响显示）": "Histogram & window/level (display only)",
+  "无法批量测量": "Cannot run batch measurement",
+  "请先选择一个已保存方案。": "Select a saved method first.",
+  "准备批量处理 {} 张图像…": "Preparing to process {} images…",
+  "取消任务": "Cancel",
+  "正在处理 ({}/{})：{}": "Processing ({}/{}): {}",
+  "已取消：": "Cancelled: ",
+  "共完成 {}/{} 张：需要看 {} 张（出错 {}），正常 {} 张。双击一行打开那张图。": "Completed {}/{}: {} to review ({} failed), {} OK. Double-click a row to open the image."
 }

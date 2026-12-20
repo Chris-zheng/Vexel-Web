@@ -172,6 +172,9 @@ class FluoWindow(QMainWindow):
         self.ranges: list[tuple[float, float]] = []
         self.spot_choice: str | None = None  # channels the person chose for this workflow (None: guessed)
         self.coloc_choice: tuple[str, str] | None = None
+        from vexel.ui.shared.command_stack import CommandStack
+
+        self._cmd_stack: CommandStack[dict[str, Any]] = CommandStack(max_depth=50)
         self._build_menus()
         self._build()
         self._apply_advanced()
@@ -213,6 +216,77 @@ class FluoWindow(QMainWindow):
         fit = vm.addAction(tr("适合窗口"))
         fit.setShortcut("Ctrl+0")
         fit.triggered.connect(lambda: self.view.fit())
+
+    def _snapshot_state(self) -> dict[str, Any]:
+        return {
+            "settings": self.settings.to_dict() if self.settings is not None else None,
+            "ranges": [list(r) for r in self.ranges],
+            "workflow": self.workflow,
+        }
+
+    def push_undo(self, label: str = "") -> None:
+        self._cmd_stack.push(self._snapshot_state(), label=label)
+
+    def undo(self) -> bool:
+        prev = self._cmd_stack.undo(self._snapshot_state())
+        if prev is None:
+            return False
+        self._restore_state(prev)
+        return True
+
+    def redo(self) -> bool:
+        nxt = self._cmd_stack.redo(self._snapshot_state())
+        if nxt is None:
+            return False
+        self._restore_state(nxt)
+        return True
+
+    def _restore_state(self, state: dict[str, Any]) -> None:
+        if state.get("settings") is not None:
+            self.settings = an.Settings.from_dict(state["settings"])
+        if state.get("ranges"):
+            self.ranges = [(float(r[0]), float(r[1])) for r in state["ranges"]]
+            for i, (lo_v, hi_v) in enumerate(self.ranges):
+                if i < len(self.channel_rows):
+                    row = self.channel_rows[i]
+                    for sp, val in ((row["lo"], lo_v), (row["hi"], hi_v)):
+                        sp.blockSignals(True)
+                        sp.setValue(val)
+                        sp.blockSignals(False)
+                    if row.get("hist") is not None:
+                        row["hist"].set_window(lo_v, hi_v, row["gamma"].value() / 100.0, emit=False)
+            if self.img is not None:
+                self._refresh_display()
+
+    def audit_trail(self) -> Any:
+        import hashlib
+        import os
+
+        from vexel.engine.audit import AuditTrail
+
+        if self.img is None:
+            return None
+        key = hashlib.sha256((self.path or str(self.img.shape)).encode("utf-8")).hexdigest()[:16]
+        root = Path(os.environ.get("VEXEL_HOME", Path.home() / ".vexel")) / "fluo" / "audit"
+        return AuditTrail(root / f"{key}.audit.jsonl")
+
+    def _audit(self, action: str, *, reason: str = "", before: Any = None, after: Any = None, extra: dict[str, Any] | None = None) -> Any:
+        trail = self.audit_trail()
+        if trail is None:
+            return None
+        target = Path(self.path).name if self.path else "fluo_image"
+        try:
+            return trail.append(action, target, reason=reason, before=before, after=after, extra=extra)
+        except OSError:
+            return None
+
+    def verify_audit(self) -> Any:
+        from vexel.engine.audit import verify_audit_log
+
+        trail = self.audit_trail()
+        if trail is None:
+            return None
+        return verify_audit_log(trail.path)
 
     def _build(self) -> None:
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -487,6 +561,10 @@ class FluoWindow(QMainWindow):
         self.image_label.setText(tr(f"{img.shape[1]} × {img.shape[0]} 像素，{img.n_channels} 个通道，像素 {px}") + z)
         self.setWindowTitle(tr("Vexel · 荧光细胞") + (f" — {Path(path).name}" if path else ""))
         self._refresh_display()
+        self._audit(
+            "open_image",
+            after={"shape": list(img.shape), "channels": img.names, "z_planes": img.z_planes, "pixel_size": img.pixel_size},
+        )
         sat = [img.names[q.channel] for q in channel_qc(img.channels, img.saturation) if q.saturated]
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
 
@@ -535,15 +613,22 @@ class FluoWindow(QMainWindow):
             auto.clicked.connect(lambda _c=False, i=i: self._auto_range(i))
             rr.addWidget(auto)
             v.addLayout(rr)
-            box, gamma = slider_row(tr("伽马"), 20, 300, 100, lambda _x: self._refresh_display(), suffix="", scale=0.01)
+            box, gamma = slider_row(tr("伽马"), 20, 300, 100, lambda _x, i=i: self._gamma_changed(i), suffix="", scale=0.01)
             gamma.setToolTip(tr("小于 1 时暗处的信号更亮；只影响显示"))
             v.addWidget(box)
+            from vexel.ui.shared.histogram_lut import HistogramLutWidget
+
+            hist = HistogramLutWidget(ctl)
+            hist.set_image(self.img.channels[i], saturation=self.img.saturation, auto=False)
+            hist.set_window(self.ranges[i][0], self.ranges[i][1], 1.0, emit=False)
+            hist.lut_changed.connect(lambda lo_v, hi_v, g_v, i=i: self._hist_lut_changed(i, lo_v, hi_v, g_v))
+            v.addWidget(hist)
             v.addStretch(1)
             row = self.layer_dock.add(f"ch{i}", name, on_visible=lambda _on: self._refresh_display(), swatch=self.img.colours[i],
                                       controls=ctl, note=self._channel_note(i, role, wavelength_text(name, ex[i], em[i])))  # fmt: skip
             role.currentIndexChanged.connect(lambda _i, i=i: self._update_channel_note(i))
             self.channel_rows.append({"visible": row.eye, "colour": colour, "role": role, "lo": lo, "hi": hi, "gamma": gamma,
-                                      "row": row, "wavelength": wavelength_text(name, ex[i], em[i])})  # fmt: skip
+                                      "hist": hist, "row": row, "wavelength": wavelength_text(name, ex[i], em[i])})  # fmt: skip
         if self.channel_rows:
             self.layer_dock.pick("ch0")
 
@@ -588,7 +673,33 @@ class FluoWindow(QMainWindow):
 
     def _range_changed(self, i: int) -> None:
         row = self.channel_rows[i]
-        self.ranges[i] = (row["lo"].value(), max(row["hi"].value(), row["lo"].value() + 1e-3))
+        lo_v = row["lo"].value()
+        hi_v = max(row["hi"].value(), lo_v + 1e-3)
+        self.ranges[i] = (lo_v, hi_v)
+        hist = row.get("hist")
+        if hist is not None:
+            hist.set_window(lo_v, hi_v, row["gamma"].value() / 100.0, emit=False)
+        self._refresh_display()
+
+    def _gamma_changed(self, i: int) -> None:
+        row = self.channel_rows[i]
+        hist = row.get("hist")
+        if hist is not None:
+            hist.set_window(self.ranges[i][0], self.ranges[i][1], row["gamma"].value() / 100.0, emit=False)
+        self._refresh_display()
+
+    def _hist_lut_changed(self, i: int, lo_v: float, hi_v: float, gamma_v: float) -> None:
+        row = self.channel_rows[i]
+        hi_v = max(hi_v, lo_v + 1e-3)
+        self.ranges[i] = (lo_v, hi_v)
+        for sp, val in ((row["lo"], lo_v), (row["hi"], hi_v)):
+            sp.blockSignals(True)
+            sp.setValue(val)
+            sp.blockSignals(False)
+        g_int = int(round(max(20, min(300, gamma_v * 100.0))))
+        row["gamma"].blockSignals(True)
+        row["gamma"].setValue(g_int)
+        row["gamma"].blockSignals(False)
         self._refresh_display()
 
     def _auto_range(self, i: int) -> None:
@@ -1083,6 +1194,11 @@ class FluoWindow(QMainWindow):
         self._show_cells(res)
         self.export_act.setEnabled(True)
         self.export_button.setEnabled(True)
+        self._audit(
+            "run_analysis",
+            reason=str(self.workflow or "custom"),
+            after={"cells": res.summary.get("cells"), "dims": res.dims, "segmentation": seg.used},
+        )
         self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞（{self._method_name(seg.used)}）"))
 
     def _method_name(self, used: str) -> str:
