@@ -6,6 +6,20 @@ import pytest
 
 from vexel.synthetic.droplets import DropletSynthConfig, write_dataset
 
+_QT_APP: list = []  # the first QApplication any test makes, kept until the run ends
+
+
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    """Keep the QApplication alive for the whole run. The GUI test files hold it in module
+    fixtures; freed when a module ends while windows from earlier tests still exist, Qt aborts the
+    process (seen on macOS and Linux CI). Qt is not imported here for tests that never used it."""
+    import sys
+
+    if not _QT_APP and "qtpy.QtWidgets" in sys.modules:
+        app = sys.modules["qtpy.QtWidgets"].QApplication.instance()
+        if app is not None:
+            _QT_APP.append(app)
+
 
 @pytest.fixture(scope="session")
 def droplet_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:

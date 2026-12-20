@@ -1829,8 +1829,9 @@ def test_sem_live_preview_overlay_toggle_and_panel_width(app, tmp_path, monkeypa
         app.processEvents()
         app.processEvents()
         assert side.width() > before
-        if grown is None:
-            assert page.widget().minimumSizeHint().width() <= page.viewport().width() and side.width() < page._most
+        if grown is None:  # it grows until the page fits, unless the limit comes first (wider fonts use part of it already)
+            fits = page.widget().minimumSizeHint().width() <= page.viewport().width()
+            assert (fits and side.width() <= page._most) or side.width() == page._most, (side.width(), page._most)
         else:
             assert side.width() == grown
     wide.setParent(None)
