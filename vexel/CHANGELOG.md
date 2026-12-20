@@ -1,6 +1,6 @@
 # 更新记录
 
-## 0.8.0b3 — third 0.8 tester build (in preparation, 2026-12-15)
+## 0.8.0b3 — third 0.8 tester build (2026-12-20)
 
 Everything since 0.8.0b2 (2026-12-04). The sections after this one, down to the 0.8.0b2 line, give the details of the larger changes.
 
