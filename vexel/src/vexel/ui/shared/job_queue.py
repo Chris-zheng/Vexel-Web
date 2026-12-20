@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from qtpy.QtCore import QObject, QThread, Signal
+from qtpy.QtCore import QObject, Qt, QThread, Signal
 
 
 class CancellationToken:
@@ -49,6 +49,7 @@ class _BatchWorker(QObject):
         token: CancellationToken,
     ) -> None:
         super().__init__()
+        self._home = QThread.currentThread()  # the thread it goes back to when done (the GUI thread)
         self._items = list(items)
         self._fn = fn
         self._label_fn = label_fn
@@ -74,6 +75,7 @@ class _BatchWorker(QObject):
             except Exception as e:  # noqa: BLE001
                 res.errors.append((idx, label, f"{type(e).__name__}: {e}"))
         self.progress.emit(res.completed, total, "")
+        self.moveToThread(self._home)  # so the GUI thread can delete it once the thread has ended
         self.finished.emit(res)
 
 
@@ -114,9 +116,9 @@ class AsyncJobQueue(QObject):
         worker.progress.connect(self.progress)
         worker.item_done.connect(self.item_done)
         worker.finished.connect(self._on_finished)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        # direct: quit() is thread-safe, and wait() must not depend on the GUI event loop running
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._release)
         self._thread = thread
         self._worker = worker
         self.started.emit(len(items))
@@ -134,3 +136,19 @@ class AsyncJobQueue(QObject):
 
     def _on_finished(self, result: BatchJobResult) -> None:
         self.finished.emit(result)
+
+    def _release(self) -> None:
+        """After the thread ended: wait until it has really stopped (``finished`` comes while it
+        is still winding down, and deleting a running QThread aborts the process), then hand the
+        thread and the worker to Qt, which ends Python's ownership, and let the event loop
+        delete them. They were deleted straight from ``finished`` before, which crashed the tests
+        at random on Linux (abort) and Windows (access violation)."""
+        thread, worker = self._thread, self._worker
+        self._thread = None
+        self._worker = None
+        if thread is not None:
+            thread.wait()
+        for obj in (worker, thread):
+            if obj is not None and obj.thread() is self.thread():
+                obj.setParent(self)
+                obj.deleteLater()

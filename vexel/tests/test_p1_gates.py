@@ -130,6 +130,15 @@ def test_g11_async_job_queue_nonblocking_and_cancellable() -> None:
     assert max_gap_ms < 100.0
     assert finished and finished[0].cancelled is True
     assert finished[0].completed < 30
+    # the thread and worker are released only after the thread has really ended
+    for _ in range(50):
+        app.processEvents()
+        if queue._thread is None:
+            break
+        time.sleep(0.01)
+    assert queue._thread is None and not queue.running
+    queue.submit_batch([1, 2], work)  # and the queue takes the next batch
+    assert queue.wait(5000)
 
 
 # ================================================================================================
