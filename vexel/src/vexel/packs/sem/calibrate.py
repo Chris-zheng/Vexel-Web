@@ -136,25 +136,63 @@ class ImageTooSmall(ValueError):
     pass
 
 
-def load_image(path: str | Path) -> np.ndarray:
-    """The first image of the file as a 2-D array (colour averaged to grey), unscaled.
-    Refuses images over ``MAX_PIXELS`` (``ImageTooLarge``) before reading their pixels, and
-    images under ``MIN_SIDE`` pixels on a side (``ImageTooSmall``)."""
+def load_image(
+    path: str | Path,
+    *,
+    page: int = 0,
+    roi: tuple[int, int, int, int] | None = None,
+) -> np.ndarray:
+    """Load a 2-D SEM image (colour averaged to grey), unscaled.
+
+    ``page`` selects the TIFF page (e.g. SE vs BSE multi-detector TIFF).
+    ``roi`` (``(x0, y0, x1, y1)`` in image pixels) crops lazily via zarr/memmap so images
+    over ``MAX_PIXELS`` (>100 MP mosaics) can be measured regionally without exceeding RAM.
+    Refuses whole-image reads over ``MAX_PIXELS`` (``ImageTooLarge``) and images under
+    ``MIN_SIDE`` pixels on a side (``ImageTooSmall``)."""
     path = Path(path)
-    if path.suffix.lower() in (".tif", ".tiff"):
+    if path.suffix.lower() in (".dm3", ".dm4"):
+        from vexel.readers.dm import read_dm
+
+        arr, _meta = read_dm(path)
+        img = arr[0] if arr.ndim == 3 else arr
+        if roi is not None:
+            x0, y0, x1, y1 = roi
+            img = img[max(0, y0) : y1, max(0, x0) : x1]
+        else:
+            _too_large(tuple(img.shape[:2]), path)
+    elif path.suffix.lower() in (".tif", ".tiff"):
         import tifffile
 
         with tifffile.TiffFile(path) as tf:
-            page = tf.pages[0]
-            shape = page.shape[:-1] if page.shape and page.shape[-1] in (3, 4) and len(page.shape) == 3 else page.shape
-            _too_large(tuple(shape), path)
-        img = tifffile.imread(path, key=0)
+            p_idx = min(max(0, int(page)), len(tf.pages) - 1)
+            pg = tf.pages[p_idx]
+            shape = pg.shape[:-1] if pg.shape and pg.shape[-1] in (3, 4) and len(pg.shape) == 3 else pg.shape
+            if roi is not None:
+                x0, y0, x1, y1 = roi
+                h, w = int(shape[-2]), int(shape[-1])
+                y0, y1 = max(0, min(y0, h)), max(0, min(y1, h))
+                x0, x1 = max(0, min(x0, w)), max(0, min(x1, w))
+                _too_large((max(0, y1 - y0), max(0, x1 - x0)), path)
+                import zarr
+
+                store = tifffile.imread(path, aszarr=True, key=p_idx)
+                z = zarr.open(store, mode="r")
+                if isinstance(z, zarr.Group):
+                    z = z[sorted(z.array_keys())[0]]
+                img = np.asarray(z[y0:y1, x0:x1])
+            else:
+                _too_large(tuple(shape), path)
+                img = tifffile.imread(path, key=p_idx)
     else:
         import imageio.v3 as iio
 
         props = iio.improps(path)
-        _too_large(tuple(props.shape[:2]), path)
+        if roi is None:
+            _too_large(tuple(props.shape[:2]), path)
         img = iio.imread(path)
+        if roi is not None:
+            x0, y0, x1, y1 = roi
+            img = img[max(0, y0) : y1, max(0, x0) : x1]
     img = np.asarray(img)
     colour = img.ndim >= 3 and img.shape[-1] in (2, 3, 4) and img.shape[-2] > 4  # samples last: grey+alpha, RGB, RGBA
     while img.ndim > (3 if colour else 2):  # frames, pages or slices first: the first one

@@ -1,9 +1,10 @@
-"""TIFF / OME-TIFF / ImageJ TIFF reader (lazy, one chunk per page)."""
+"""TIFF / OME-TIFF / Pyramidal OME-TIFF / ImageJ TIFF reader (lazy, multi-series aware)."""
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import dask.array as da
 import tifffile
@@ -16,22 +17,50 @@ from vexel.readers.base import Reader, normalize_unit, register_reader
 # I/Q (unspecified sequence) as time.
 _AXIS_MAP = {"T": "T", "C": "C", "Z": "Z", "Y": "Y", "X": "X", "S": "C", "I": "T", "Q": "T"}
 
+_UNIT_TO_METRES: dict[str, float] = {
+    "pm": 1e-12,
+    "nm": 1e-9,
+    "µm": 1e-6,
+    "um": 1e-6,
+    "mm": 1e-3,
+    "cm": 1e-2,
+    "m": 1.0,
+}
 
-def _ome_calibration(xml: str) -> dict:
-    out: dict = {}
+
+def _convert_unit(value: float, src_unit: str | None, dst_unit: str) -> float:
+    """Convert ``value`` from ``src_unit`` into ``dst_unit`` when both are metric length units."""
+    s = normalize_unit(src_unit)
+    d = normalize_unit(dst_unit)
+    if not s or not d or s == d:
+        return value
+    fs = _UNIT_TO_METRES.get(s)
+    fd = _UNIT_TO_METRES.get(d)
+    if fs and fd:
+        return value * (fs / fd)
+    return value
+
+
+def _ome_calibration(xml: str, series: int = 0) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
         return out
-    pixels = next((el for el in root.iter() if el.tag.endswith("}Pixels") or el.tag == "Pixels"), None)
-    if pixels is None:
+    pixels_list = [el for el in root.iter() if el.tag.endswith("}Pixels") or el.tag == "Pixels"]
+    if not pixels_list:
         return out
+    pixels = pixels_list[min(series, len(pixels_list) - 1)]
     a = pixels.attrib
+    base_unit = normalize_unit(a.get("PhysicalSizeXUnit") or a.get("PhysicalSizeYUnit") or a.get("PhysicalSizeZUnit") or "µm")
     for ax in "XYZ":
-        if f"PhysicalSize{ax}" in a:
-            out[ax.lower()] = float(a[f"PhysicalSize{ax}"])
-    if "x" in out or "y" in out:
-        out["space_unit"] = normalize_unit(a.get("PhysicalSizeXUnit", "µm"))
+        key = f"PhysicalSize{ax}"
+        if key in a:
+            raw_v = float(a[key])
+            ax_unit = a.get(f"{key}Unit", base_unit)
+            out[ax.lower()] = _convert_unit(raw_v, ax_unit, base_unit)
+    if any(k in out for k in ("x", "y", "z")):
+        out["space_unit"] = base_unit
     if "TimeIncrement" in a:
         out["t"] = float(a["TimeIncrement"])
         out["time_unit"] = normalize_unit(a.get("TimeIncrementUnit", "s"))
@@ -41,8 +70,8 @@ def _ome_calibration(xml: str) -> dict:
     return out
 
 
-def _imagej_calibration(tif: tifffile.TiffFile) -> dict:
-    out: dict = {}
+def _imagej_calibration(tif: tifffile.TiffFile) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     meta = tif.imagej_metadata or {}
     unit = normalize_unit(meta.get("unit"))
     page = tif.pages[0]
@@ -62,18 +91,42 @@ def _imagej_calibration(tif: tifffile.TiffFile) -> dict:
     return out
 
 
+def list_series(path: str | Path) -> list[dict[str, Any]]:
+    """Enumerate all image series (FOVs / positions) and pyramid levels in a TIFF / OME-TIFF."""
+    p = Path(path)
+    out: list[dict[str, Any]] = []
+    with tifffile.TiffFile(p) as tif:
+        for idx, ser in enumerate(tif.series):
+            out.append(
+                {
+                    "index": idx,
+                    "name": getattr(ser, "name", "") or f"Series {idx}",
+                    "shape": tuple(int(s) for s in ser.shape),
+                    "axes": str(ser.axes),
+                    "dtype": str(ser.dtype),
+                    "levels": len(getattr(ser, "levels", [ser])),
+                }
+            )
+    return out
+
+
 class TiffReader(Reader):
     name = "tiff"
 
     def can_read(self, path: Path) -> bool:
         return path.is_file() and path.suffix.lower() in {".tif", ".tiff"}
 
-    def open(self, path: Path) -> SpatialVolume:
+    def open(self, path: Path, *, series: int = 0, level: int = 0) -> SpatialVolume:
         with tifffile.TiffFile(path) as tif:
-            series = tif.series[0]
-            raw_axes = series.axes
+            n_series = len(tif.series)
+            if not 0 <= series < n_series:
+                raise IndexError(f"{path}: series {series} out of range (file has {n_series} series)")
+            ser = tif.series[series]
+            n_levels = len(getattr(ser, "levels", [ser]))
+            lvl = min(max(0, int(level)), n_levels - 1)
+            raw_axes = ser.levels[lvl].axes if n_levels > 1 else ser.axes
             if tif.is_ome and tif.ome_metadata:
-                calib = _ome_calibration(tif.ome_metadata)
+                calib = _ome_calibration(tif.ome_metadata, series=series)
             elif tif.is_imagej:
                 calib = _imagej_calibration(tif)
             else:
@@ -81,8 +134,13 @@ class TiffReader(Reader):
         axes = "".join(_AXIS_MAP.get(a, "?") for a in raw_axes)
         if "?" in axes or len(set(axes)) != len(axes):
             raise ValueError(f"{path}: cannot map TIFF axes {raw_axes!r} onto TCZYX")
-        store = tifffile.imread(path, aszarr=True, series=0, chunkmode="page")
-        data = da.from_zarr(zarr.open(store, mode="r"))
+        store = tifffile.imread(path, aszarr=True, series=series, level=lvl if n_levels > 1 else None, chunkmode="page")
+        opened = zarr.open(store, mode="r")
+        if isinstance(opened, zarr.Group):
+            key = str(lvl) if str(lvl) in opened else sorted(opened.array_keys())[0]
+            data = da.from_zarr(opened[key])
+        else:
+            data = da.from_zarr(opened)
         return SpatialVolume.from_array(
             data,
             axes,
@@ -91,7 +149,14 @@ class TiffReader(Reader):
             time_unit=calib.get("time_unit") or "frame",
             channel_names=calib.get("channel_names"),
             source=str(path),
-            metadata={"reader": self.name, "tiff_axes": raw_axes},
+            metadata={
+                "reader": self.name,
+                "tiff_axes": raw_axes,
+                "series": series,
+                "n_series": n_series,
+                "level": lvl,
+                "pyramid_levels": n_levels,
+            },
         )
 
 

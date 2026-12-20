@@ -327,9 +327,7 @@ def run_recipe(
     say = progress or (lambda _msg: None)
     resolved = recipe.resolve()
     specs = {s.id: get_op(s.op) for s in resolved.steps}
-    not_yet = [s.id for s in resolved.steps if specs[s.id].scope is Scope.VOLUME]
-    if not_yet:
-        raise NotImplementedError(f"volume-scope operators are not executed by the Phase 1 batch executor (steps: {not_yet})")
+    has_volume_steps = any(specs[s.id].scope is Scope.VOLUME for s in resolved.steps)
 
     n_channels, n_z = volume.sizes["C"], volume.sizes["Z"]
     for ref, index in resolved.input.sources().items():
@@ -348,14 +346,18 @@ def run_recipe(
     started = datetime.now(timezone.utc)
     t0 = time.perf_counter()
 
-    sources = {ref: volume.frames(index, resolved.input.z) for ref, index in resolved.input.sources().items()}
-    if max_frames is not None:
-        sources = {ref: frames[:max_frames] for ref, frames in sources.items()}
+    if has_volume_steps:
+        # Expose full (Z, Y, X) stack per channel at t=0 for Scope.VOLUME steps
+        sources = {ref: volume.data[0, index] for ref, index in resolved.input.sources().items()}
+    else:
+        sources = {ref: volume.frames(index, resolved.input.z) for ref, index in resolved.input.sources().items()}
+        if max_frames is not None:
+            sources = {ref: frames[:max_frames] for ref, frames in sources.items()}
     source = sources[SOURCE]
     if source.shape[0] == 0:
         raise ValueError("input has no frames")
     ctx = Context(
-        frame_shape=(int(source.shape[1]), int(source.shape[2])),
+        frame_shape=(int(source.shape[-2]), int(source.shape[-1])),
         n_frames=int(source.shape[0]),
         spacing_yx=(volume.spacing["y"], volume.spacing["x"]),
         space_unit=volume.space_unit,
@@ -397,6 +399,10 @@ def run_recipe(
             step_tick(0, 1)
             if spec.scope is Scope.FRAME:
                 outputs, metrics = _run_frame_step(spec, params, inputs, ctx, scratch, step.id, pool, step_tick, label_edits, edit_log, use_memory=use_memory)
+            elif spec.scope is Scope.VOLUME:
+                res_vol = spec.fn(params, ctx, **inputs)
+                outputs = dict(res_vol.outputs)
+                metrics = dict(res_vol.qc)
             else:
                 outputs, metrics = _run_window_step(spec, params, inputs, ctx, scratch, step.id, step_tick, use_memory=use_memory)
             step_tick(1, 1)
