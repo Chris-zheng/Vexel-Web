@@ -171,4 +171,129 @@ def describe(src: str | Path) -> dict[str, Any]:
         return json.loads(zf.read(MANIFEST).decode("utf-8"))
 
 
-__all__ = ["FORMAT", "Installed", "PackEntry", "PackError", "describe", "export_pack", "install_pack", "redistributable"]
+SIGNATURE_FILE = "pack.sig"
+
+
+def _compute_hmac(payload: bytes, key: bytes) -> str:
+    import hashlib
+    import hmac
+
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def sign_pack(pack_zip: str | Path, secret_key: bytes | str, *, algorithm: str = "hmac-sha256") -> Path:
+    """Attach a detached cryptographic signature (``pack.sig``) over ``pack.json`` inside ``pack_zip`` (P2 M2.4)."""
+    import base64
+
+    p = Path(pack_zip)
+    key_bytes = secret_key.encode("utf-8") if isinstance(secret_key, str) else bytes(secret_key)
+    with zipfile.ZipFile(p, "r") as zf:
+        manifest_bytes = zf.read(MANIFEST)
+        existing = {n: zf.read(n) for n in zf.namelist() if n != SIGNATURE_FILE}
+
+    if algorithm == "ed25519":
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        priv = Ed25519PrivateKey.from_private_bytes(key_bytes)
+        sig_str = base64.b64encode(priv.sign(manifest_bytes)).decode("ascii")
+    elif algorithm == "hmac-sha256":
+        sig_str = _compute_hmac(manifest_bytes, key_bytes)
+    else:
+        raise PackError(f"unsupported signature algorithm: {algorithm!r}")
+
+    sig_doc = json.dumps({"algorithm": algorithm, "signature": sig_str}, indent=1).encode("utf-8")
+    tmp = p.with_suffix(p.suffix + ".signed")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in existing.items():
+            zf.writestr(name, data)
+        zf.writestr(SIGNATURE_FILE, sig_doc)
+    tmp.replace(p)
+    return p
+
+
+def verify_pack_signature(
+    pack_zip: str | Path,
+    verify_key: bytes | str | None = None,
+    *,
+    require_signature: bool = True,
+    reject_non_commercial: bool = True,
+) -> dict[str, Any]:
+    """Verify every member file SHA-256, licence policy, and cryptographic signature of a model pack."""
+    import base64
+    import hashlib
+    import hmac
+
+    p = Path(pack_zip)
+    with zipfile.ZipFile(p, "r") as zf:
+        names = set(zf.namelist())
+        if MANIFEST not in names:
+            raise PackError(f"missing {MANIFEST}")
+        manifest_bytes = zf.read(MANIFEST)
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        if manifest.get("format") != FORMAT:
+            raise PackError(f"unsupported pack format: {manifest.get('format')!r}")
+
+        # 1. Signature verification
+        signed = SIGNATURE_FILE in names
+        algo = None
+        if require_signature and not signed:
+            raise PackError("model pack is unsigned (missing pack.sig)")
+        if signed and verify_key is not None:
+            sig_doc = json.loads(zf.read(SIGNATURE_FILE).decode("utf-8"))
+            algo = str(sig_doc.get("algorithm", ""))
+            sig_val = str(sig_doc.get("signature", ""))
+            key_bytes = verify_key.encode("utf-8") if isinstance(verify_key, str) else bytes(verify_key)
+            if algo == "hmac-sha256":
+                expected = _compute_hmac(manifest_bytes, key_bytes)
+                if not hmac.compare_digest(sig_val, expected):
+                    raise PackError("model pack signature mismatch (tampered manifest)")
+            elif algo == "ed25519":
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+                pub = Ed25519PublicKey.from_public_bytes(key_bytes)
+                try:
+                    pub.verify(base64.b64decode(sig_val.encode("ascii")), manifest_bytes)
+                except Exception as e:
+                    raise PackError(f"Ed25519 signature verification failed: {e}") from e
+            else:
+                raise PackError(f"unsupported signature algorithm: {algo!r}")
+
+        # 2. Per-file SHA-256 + NC licence enforcement
+        checked_files = 0
+        for m in manifest.get("models", []):
+            ref = str(m.get("ref", ""))
+            mid, _, ver = ref.partition("@")
+            reason = str(m.get("reason", ""))
+            if reject_non_commercial and CLOSED.search(reason):
+                raise PackError(f"non-commercial model rejected: {ref}")
+            for fname, want_sha in (m.get("files") or {}).items():
+                member = f"models/{mid}/{ver}/{fname}"
+                if member not in names:
+                    raise PackError(f"missing member {member}")
+                raw = zf.read(member)
+                got_sha = hashlib.sha256(raw).hexdigest()
+                if got_sha != want_sha:
+                    raise PackError(f"SHA-256 mismatch for {member} (tampered payload)")
+                if reject_non_commercial and fname == "model.json":
+                    card_doc = json.loads(raw.decode("utf-8"))
+                    lic = str(card_doc.get("license", ""))
+                    if CLOSED.search(lic):
+                        raise PackError(f"non-commercial weight licence rejected: {ref} ({lic})")
+                checked_files += 1
+
+    return {"ok": True, "signed": signed, "algorithm": algo, "checked_files": checked_files, "n_models": len(manifest.get("models", []))}
+
+
+__all__ = [
+    "FORMAT",
+    "SIGNATURE_FILE",
+    "Installed",
+    "PackEntry",
+    "PackError",
+    "describe",
+    "export_pack",
+    "install_pack",
+    "redistributable",
+    "sign_pack",
+    "verify_pack_signature",
+]

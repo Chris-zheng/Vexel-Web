@@ -160,9 +160,21 @@ jobs:
           "$uvbin" python install 3.12 --no-bin
           "$uvbin" tool install "$(ls $b/vexel-*.whl)" --python 3.12 --offline --no-index --find-links "$b/wheels" -c "$(ls $b/vexel-*-constraints.txt)"
           cd "$RUNNER_TEMP"
+          "$t/bin/vexel" doctor --offline --json
           "$t/bin/vexel" synth demo --frames 80 --cells 1.0
           "$t/bin/vexel" run demo/droplets.ome.tif -r droplet_encapsulation -o run --no-input-hash
           test -f run/report.html
+      - name: Conditional bundle signing status
+        shell: bash
+        env:
+          WINDOWS_SIGN_PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+        run: |
+          if [ -n "$WINDOWS_SIGN_PFX_B64" ] || [ -n "$APPLE_DEVELOPER_ID" ]; then
+            echo "Signing credentials detected: ready for release signing step"
+          else
+            echo "Signing credentials not configured: marking artifact as unsigned-dev"
+          fi
 
   directml:
     # Weekly and on demand (docs/plan_dl_platform.md D4): does a Vexel model run with ONNX Runtime's

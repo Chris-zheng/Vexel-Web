@@ -54,9 +54,11 @@ from typing import Any, Callable, Protocol
 ENTRY_POINT_GROUP = "vexel.plugins"
 TASKS = {
     "segment.instances": ({"image"}, {"labels"}),
+    "segment.instances_3d": ({"image"}, {"labels"}),
     "segment.classes": ({"image"}, {"labels"}),
     "count.inclusions": ({"image", "labels"}, {"table", "labels"}),
     "classify.objects": ({"image", "labels"}, {"table"}),
+    "measure.custom": ({"image", "labels"}, {"table"}),
     "segment.prompt": ({"image"}, {"labels"}),  # Segment Anything: an outline from clicks (vexel.runtime.prompt)
 }
 NON_COMMERCIAL = ("nc", "non-commercial", "noncommercial", "research only", "academic")
@@ -250,3 +252,108 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def scaffold_plugin(dest_dir: str | Path, name: str, *, task: str = "segment.instances") -> Path:
+    """Generate a ready-to-install Vexel plugin project scaffold (P2 M2.4)."""
+    import re
+
+    if task not in TASKS:
+        raise ValueError(f"unknown task {task!r}; expected one of {sorted(TASKS)}")
+    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", name.strip()).strip("_").lower()
+    if not slug or not slug[0].isalpha():
+        raise ValueError(f"invalid plugin name {name!r}")
+    pkg = f"vexel_plugin_{slug}"
+    root = Path(dest_dir) / pkg
+    src_dir = root / "src" / pkg
+    tests_dir = root / "tests"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    tests_dir.mkdir(parents=True, exist_ok=True)
+
+    need_in, need_out = TASKS[task]
+    (root / "pyproject.toml").write_text(
+        f'''[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "{pkg.replace("_", "-")}"
+version = "0.1.0"
+description = "Vexel plugin: {slug}"
+requires-python = ">=3.12"
+dependencies = ["vexel"]
+
+[project.entry-points."vexel.plugins"]
+{slug} = "{pkg}:register"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{pkg}"]
+''',
+        encoding="utf-8",
+    )
+    kind_map = {"image": "Kind.IMAGE", "labels": "Kind.LABELS", "table": "Kind.TABLE"}
+    in_dict = "{" + ", ".join(f'"{k}": {kind_map.get(k, "Kind.IMAGE")}' for k in sorted(need_in)) + "}"
+    out_dict = "{" + ", ".join(f'"{k}": {kind_map.get(k, "Kind.LABELS")}' for k in sorted(need_out)) + "}"
+    (src_dir / "__init__.py").write_text(
+        f'''"""Vexel plugin scaffold: {slug} ({task})."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from vexel.ops.registry import Kind, OpResult, Params, Scope, register_op
+from vexel.plugins import Dataset, ModelCard, register_model
+
+
+class PluginParams(Params):
+    threshold: float = 0.5
+    model: str = "{slug}_model@0.1.0"
+
+
+def _run_op(params: PluginParams, ctx: Any, **inputs: Any) -> OpResult:
+    image = np.asarray(inputs["image"])
+    out: dict[str, Any] = {{}}
+    if "labels" in {sorted(need_out)!r}:
+        out["labels"] = (image > float(params.threshold)).astype(np.int32)
+    if "table" in {sorted(need_out)!r}:
+        import pandas as pd
+
+        out["table"] = pd.DataFrame([{{"metric": "mean", "value": float(np.nanmean(image))}}])
+    return OpResult(outputs=out)
+
+
+def register() -> None:
+    register_model(
+        ModelCard(
+            id="{slug}_model",
+            version="0.1.0",
+            task="{task}",
+            framework="numpy",
+            license="MIT",
+            training_data=(Dataset("synthetic", "CC0"),),
+            description="Scaffold example model card",
+        ),
+        lambda _path: _run_op,
+    )
+    register_op(
+        name="{slug}.run",
+        scope=Scope.VOLUME if "{task}" == "segment.instances_3d" else Scope.FRAME,
+        inputs={in_dict},
+        outputs={out_dict},
+        params=PluginParams,
+    )(_run_op)
+''',
+        encoding="utf-8",
+    )
+    (tests_dir / "test_plugin.py").write_text(
+        f'''from {pkg} import register
+
+
+def test_register_succeeds():
+    register()
+''',
+        encoding="utf-8",
+    )
+    return root

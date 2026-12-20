@@ -46,3 +46,60 @@ def select_device(prefer: str | None = None) -> str:
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+PREFERRED_ORT_PROVIDERS = (
+    "CUDAExecutionProvider",
+    "CoreMLExecutionProvider",
+    "DmlExecutionProvider",
+    "CPUExecutionProvider",
+)
+
+
+def ort_available_providers() -> list[str]:
+    """Return available ONNX Runtime execution providers ranked fastest-first (always ending in CPU)."""
+    try:
+        import onnxruntime as ort
+
+        avail = list(ort.get_available_providers())
+    except Exception:  # noqa: BLE001
+        return ["CPUExecutionProvider"]
+    ranked = [p for p in PREFERRED_ORT_PROVIDERS if p in avail]
+    if "CPUExecutionProvider" not in ranked:
+        ranked.append("CPUExecutionProvider")
+    return ranked
+
+
+def run_with_ort_fallback(
+    exec_fn: Any,
+    *,
+    preferred_providers: list[str] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Run ``exec_fn(provider)`` on ranked hardware EPs, falling back cleanly to CPU on error or NaN.
+
+    Returns ``(result, provenance_meta)`` with ``provider_used`` and ``fallback_reason``.
+    """
+    import numpy as np
+
+    providers = list(preferred_providers) if preferred_providers is not None else ort_available_providers()
+    if "CPUExecutionProvider" not in providers:
+        providers.append("CPUExecutionProvider")
+
+    last_err: str | None = None
+    for idx, prov in enumerate(providers):
+        try:
+            out = exec_fn(prov)
+            arr = np.asarray(out)
+            if np.issubdtype(arr.dtype, np.floating) and not np.all(np.isfinite(arr)):
+                raise FloatingPointError(f"{prov} produced non-finite (NaN/Inf) output")
+            return out, {
+                "provider_used": prov,
+                "attempted": providers[: idx + 1],
+                "fallback": idx > 0,
+                "fallback_reason": last_err,
+            }
+        except Exception as e:  # noqa: BLE001
+            last_err = f"{prov}: {type(e).__name__}: {e}"
+            if prov == "CPUExecutionProvider":
+                raise
+    raise RuntimeError(f"All ONNX Runtime providers failed: {last_err}")
