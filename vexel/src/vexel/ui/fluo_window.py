@@ -350,6 +350,23 @@ class FluoWindow(QMainWindow):
         arow.addWidget(self.analyse_combo, 1)
         self.analyse_row.hide()
         pl.addWidget(self.analyse_row)
+        self.bit_row = QWidget()  # integer images: the camera's bit depth, for saturation
+        brow = QHBoxLayout(self.bit_row)
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.addWidget(QLabel(tr("相机位深")))
+        self.bit_combo = QComboBox()
+        self.bit_combo.setToolTip(tr("用来判断饱和：相机在 2^位深 − 1 处饱和。12 位或 14 位相机常存成 16 位文件，"
+                                     "文件没有记录时请在这里选，否则饱和的像素不会被标出"))  # fmt: skip
+        self.bit_combo.currentIndexChanged.connect(lambda _i: self._bit_depth_changed())
+        brow.addWidget(self.bit_combo, 1)
+        self.bit_row.hide()
+        pl.addWidget(self.bit_row)
+        self.bit_hint = QLabel()
+        self.bit_hint.setWordWrap(True)
+        self.bit_hint.setStyleSheet(f"color: {colors()['warn']};")
+        self.bit_hint.hide()
+        pl.addWidget(self.bit_hint)
+        self._file_saturation: float | None = None
 
         self._build_layer_dock()
 
@@ -578,8 +595,56 @@ class FluoWindow(QMainWindow):
             "open_image",
             after={"shape": list(img.shape), "channels": img.names, "z_planes": img.z_planes, "pixel_size": img.pixel_size},
         )
+        self._setup_bit_depth(img)
         sat = [img.names[q.channel] for q in channel_qc(img.channels, img.saturation) if q.saturated]
+        if self.bit_hint.isVisible():
+            self.statusBar().showMessage(tr("文件没有记录相机位深：请在左侧“相机位深”里选，饱和的像素才能标出"))
+            return
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
+
+    def _setup_bit_depth(self, img: FluoImage) -> None:
+        """Integer images deeper than 8 bit: offer the camera bit depth. When the file does not
+        record it, saturation is judged at the container's maximum (16 bit), which a 12- or 14-bit
+        camera never reaches, so a warning asks the user to pick it (with the likely depth)."""
+        from vexel.packs.fluo.io import bit_depth_unknown, likely_bit_depth
+
+        self._file_saturation = img.saturation
+        self.bit_combo.blockSignals(True)
+        self.bit_combo.clear()
+        show = img.saturation is not None and img.saturation > 255
+        if show:
+            container = int(round(np.log2(float(img.saturation) + 1)))
+            source = tr("文件记录") if "significant_bits" in img.meta else tr("按文件类型")
+            self.bit_combo.addItem(tr(f"{container} 位（{source}）"), None)
+            for bits in (8, 10, 12, 14, 16):
+                if bits <= container and bits != container:
+                    self.bit_combo.addItem(tr(f"{bits} 位"), bits)
+        self.bit_combo.setCurrentIndex(0)
+        self.bit_combo.blockSignals(False)
+        self.bit_row.setVisible(show)
+        unknown = bit_depth_unknown(img)
+        if unknown:
+            guess = likely_bit_depth(img)
+            text = tr("文件没有记录相机位深，现在按文件类型判断饱和。12 位或 14 位相机存成 16 位时，饱和像素不会被标出：请选相机的位深。")
+            if guess:
+                text += tr(f"图像最亮值在 {guess} 位范围内，可能是 {guess} 位相机。")
+            self.bit_hint.setText(text)
+        self.bit_hint.setVisible(unknown)
+
+    def _bit_depth_changed(self) -> None:
+        if self.img is None:
+            return
+        bits = self.bit_combo.currentData()
+        self.img.saturation = float(2**bits - 1) if bits else self._file_saturation
+        self.bit_hint.setVisible(False if bits else self.bit_hint.isVisible())
+        for i, row in enumerate(self.channel_rows):  # the histograms mark the saturation level
+            row["hist"].set_image(self.img.channels[i], saturation=self.img.saturation, auto=False)
+            row["hist"].set_window(self.ranges[i][0], self.ranges[i][1], 1.0, emit=False)
+        sat = [self.img.names[q.channel] for q in channel_qc(self.img.channels, self.img.saturation) if q.saturated]
+        self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}") if sat else tr("没有饱和像素"))
+        if self.result is not None:
+            self._stale = True
+            self.notes_label.setText(tr("相机位深已改变：点“运行”更新结果"))
 
     def _build_channel_rows(self) -> None:
         """One layer per channel in the 图层 panel: the eye shows or hides it; picked, it shows its
@@ -1045,6 +1110,8 @@ class FluoWindow(QMainWindow):
         self.random_spin.setValue(s.coloc_random)
         self.ring_spin.setValue(s.ring_um or 0)
         self.mad_spin.setValue(s.mad_k)
+        if s.bit_depth_override and self.bit_combo.findData(s.bit_depth_override) >= 0:  # a recipe that names the camera
+            self.bit_combo.setCurrentIndex(self.bit_combo.findData(s.bit_depth_override))
         if s.spots:
             name, sigma = next(iter(s.spots.items()))
             self.spot_combo.setCurrentText(name)
@@ -1088,6 +1155,7 @@ class FluoWindow(QMainWindow):
         s.coloc_random = self.random_spin.value()
         s.ring_um = self.ring_spin.value() or None
         s.mad_k = self.mad_spin.value()
+        s.bit_depth_override = self.bit_combo.currentData() if self.bit_row.isVisible() else None
         if self.workflow == "spots":
             s.spots = {self.spot_combo.currentText(): self.spot_spin.value()}
         m = self._mixing()

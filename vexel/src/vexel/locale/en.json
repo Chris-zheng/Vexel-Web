@@ -1947,5 +1947,17 @@
   "计算 Type 1 MSA": "Run Type 1 MSA",
   "子组大小": "Subgroup size",
   "时序测量值": "Sequential values",
-  "计算 SPC 控制限与 Nelson 规则": "Compute SPC & Nelson rules"
+  "计算 SPC 控制限与 Nelson 规则": "Compute SPC & Nelson rules",
+  "相机位深": "Camera bit depth",
+  "用来判断饱和：相机在 2^位深 − 1 处饱和。12 位或 14 位相机常存成 16 位文件，文件没有记录时请在这里选，否则饱和的像素不会被标出": "Used to find saturation: the camera saturates at 2^bits − 1. 12- or 14-bit cameras are often saved as 16-bit files; when the file does not record the depth, pick it here, or saturated pixels are not flagged",
+  "文件没有记录相机位深：请在左侧“相机位深”里选，饱和的像素才能标出": "The file does not record the camera's bit depth: pick it under “Camera bit depth” on the left so saturated pixels are flagged",
+  "文件记录": "from the file",
+  "按文件类型": "from the file type",
+  "{} 位（{}）": "{} bit ({})",
+  "{} 位": "{} bit",
+  "文件没有记录相机位深，现在按文件类型判断饱和。12 位或 14 位相机存成 16 位时，饱和像素不会被标出：请选相机的位深。": "The file does not record the camera's bit depth, so saturation is judged from the file type. A 12- or 14-bit camera saved as 16 bit then shows no saturated pixels: please pick the camera's bit depth.",
+  "图像最亮值在 {} 位范围内，可能是 {} 位相机。": " The brightest value fits in {} bits: probably a {}-bit camera.",
+  "有饱和像素的通道：{}": "Channels with saturated pixels: {}",
+  "没有饱和像素": "No saturated pixels",
+  "相机位深已改变：点“运行”更新结果": "Camera bit depth changed: click Run to update the results"
 }

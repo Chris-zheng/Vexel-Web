@@ -184,6 +184,25 @@ def saturation_level(dtype: np.dtype, maximum: float | None = None, *, significa
     return float(np.iinfo(dtype).max)
 
 
+def bit_depth_unknown(img: "FluoImage") -> bool:
+    """True when saturation is judged from the container type alone (a 16- or 32-bit integer
+    image whose file does not record the camera's bit depth): a 12- or 14-bit camera saved as
+    16 bit then never shows as saturated, so the user should say what the camera is."""
+    return img.saturation is not None and img.saturation > 255 and "significant_bits" not in img.meta
+
+
+def likely_bit_depth(img: "FluoImage") -> int | None:
+    """The smallest common camera bit depth (10, 12, 14) that holds the image's brightest value,
+    when that is below the container's: only a hint for the user, never applied on its own."""
+    if img.saturation is None:
+        return None
+    top = float(img.stack.max()) if img.stack is not None and img.stack.size else float(img.channels.max()) if img.channels.size else 0.0
+    for bits in (10, 12, 14):
+        if top <= 2**bits - 1 < img.saturation:
+            return bits
+    return None
+
+
 def _ome_emission(path: Path) -> list[float | None]:
     return _ome_wavelengths(path)[1]
 
@@ -431,4 +450,4 @@ def write_ome_tiff(path: str | Path, img: FluoImage) -> Path:
     return path
 
 
-__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "colour_for", "wavelength_of", "wavelength_text", "from_array", "read", "saturation_level", "write_ome_tiff"]
+__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "bit_depth_unknown", "likely_bit_depth", "colour_for", "wavelength_of", "wavelength_text", "from_array", "read", "saturation_level", "write_ome_tiff"]

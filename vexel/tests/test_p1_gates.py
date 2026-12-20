@@ -25,6 +25,7 @@ import pytest
 import tifffile
 
 pytestmark = pytest.mark.metrology_regression
+_APP: dict = {}  # one QApplication for the whole run: one freed between tests aborts Qt on Linux
 
 
 # ================================================================================================
@@ -65,7 +66,7 @@ def test_g11_histogram_lut_and_sync_canvas() -> None:
     from vexel.ui.shared.histogram_lut import HistogramLutWidget, apply_window_lut, compute_histogram
     from vexel.ui.shared.sync_canvas import CanvasSyncGroup
 
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     img = np.linspace(0, 4095, 64 * 64, dtype=np.float32).reshape(64, 64)
     img[:4, :4] = 4095.0
@@ -100,7 +101,7 @@ def test_g11_async_job_queue_nonblocking_and_cancellable() -> None:
 
     from vexel.ui.shared.job_queue import AsyncJobQueue, BatchJobResult
 
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
     queue = AsyncJobQueue()
     finished: list[BatchJobResult] = []
     queue.finished.connect(finished.append)
@@ -443,7 +444,7 @@ def test_g11_sem_window_histogram_lut_and_audit_trail_integration(tmp_path: Path
     from vexel.ui.sem_window import SemWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     img_path = tmp_path / "particles.tif"
     S.write_sem(img_path, "thermo", pixel_size=4e-9, rows=200, cols=240, bar_height=32, seed=5)
@@ -490,7 +491,7 @@ def test_g11_fluo_window_histogram_lut_undo_and_audit_integration(tmp_path: Path
     from vexel.ui.fluo_window import FluoWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     img, _ = cells_image(128, 6, seed=2)
     fimg = fio.from_array(img, NAMES, pixel_size=0.325, bit_depth=12)

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 pytestmark = pytest.mark.metrology_regression
+_APP: dict = {}  # one QApplication for the whole run: one freed between tests aborts Qt on Linux
 
 
 def test_g21_sem_window_slimming_under_1500_lines() -> None:
@@ -26,7 +27,7 @@ def test_g21_256mp_pyramid_viewport_lru_and_roi_crop(tmp_path: Path, monkeypatch
     from vexel.ui.shared.pyramid_canvas import PyramidImageSource, run_tiled_pyramid_segmentation
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     # 16384 x 16384 = 268.4 MP lazy Dask array (zero eager full allocation)
     t0 = time.perf_counter()
@@ -88,7 +89,7 @@ def test_g21_fluo_t_scene_mask_editing_undo_audit_and_sync_canvas(tmp_path: Path
     from vexel.synthetic import sem as S
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     # Synthetic 2-channel 2D image with multi-T and multi-scene metadata
     rng = np.random.default_rng(7)
@@ -176,7 +177,7 @@ def test_g21_live_theme_hot_switch_without_restart(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("VEXEL_THEME", raising=False)
-    app = QApplication.instance() or QApplication([])
+    app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     c_light = theme.apply_live("light", app)
     assert c_light["bg"] == theme.LIGHT["bg"]

@@ -329,11 +329,12 @@ def _surface(mask: np.ndarray, ratio: float) -> float:
 
 def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuclei: np.ndarray | None = None,
                ratio: float = 1.0, pixel_size: float | None = None, z_step: float | None = None,
-               saturation: float | None = None):  # fmt: skip
+               saturation: float | None = None, raw: np.ndarray | None = None):  # fmt: skip
     """One row per cell (see the module docstring). ``channels`` ``(C, Z, Y, X)`` in camera units
     after the corrections; ``ratio`` pixels per z step. Volumes in µm³ when the pixel size and z
     step are known. Flags cells truncated at the XY or Z stack borders (``at_xy_border``,
-    ``at_z_border``, ``at_border``) and, when ``saturation`` is given, saturated cells."""
+    ``at_z_border``, ``at_border``) and, when ``saturation`` is given, saturated cells, counted on ``raw`` (the stack as
+    read, same shape as ``channels``) since the corrected channels no longer reach it."""
     import pandas as pd
 
     c = np.asarray(channels, np.float32)
@@ -419,7 +420,8 @@ def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuc
         df[f"{name}_mean_corrected"] = ndi.mean(corrected, lab, ids)
         df[f"{name}_integrated"] = ndi.sum_labels(corrected, lab, ids)
         if saturation:
-            df[f"{name}_saturated_vox"] = ndi.sum_labels((c[i] >= saturation).astype(np.float32), lab, ids)
+            src = np.asarray(raw[i]) if raw is not None and np.shape(raw) == c.shape else c[i]
+            df[f"{name}_saturated_vox"] = ndi.sum_labels((src >= saturation).astype(np.float32), lab, ids)
         if nuc is not None:
             with np.errstate(invalid="ignore", divide="ignore"):
                 nm = np.asarray(ndi.mean(corrected, core, ids), np.float64)

@@ -241,7 +241,7 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     ring_px = (s.ring_um / img.pixel_size if img.pixel_size else s.ring_um) if s.ring_um else None
     df = ms.measure_cells(meas_c, cells, img.names, nuclei=seg.nuclei if seg.cells is not None else None,
                           pixel_size=img.pixel_size, saturation=eff_sat, mad_k=s.mad_k, ring_width=ring_px,
-                          ring_nuclei=seg.nuclei)  # fmt: skip
+                          ring_nuclei=seg.nuclei, raw=img.channels)  # fmt: skip
     bg = np.array([df.attrs.get("background", {}).get(n, 0.0) for n in img.names]) if len(df) else np.zeros(img.n_channels)
     gates: dict[str, float] = {}
     for name, method in s.gates.items():
@@ -349,7 +349,7 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     cells = seg.cells if seg.cells is not None else seg.nuclei
     say("测量")
     df = seg3d.measure_3d(meas_c, cells, img.names, nuclei=seg.nuclei if seg.cells is not None else None, ratio=ratio,
-                          pixel_size=img.pixel_size, z_step=img.z_step, saturation=eff_sat)  # fmt: skip
+                          pixel_size=img.pixel_size, z_step=img.z_step, saturation=eff_sat, raw=img.stack)  # fmt: skip
     gates: dict[str, float] = {}
     for name, method in s.gates.items():
         if len(df):

@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 pytestmark = pytest.mark.metrology_regression
+_APP: dict = {}  # one QApplication for the whole run: one freed between tests aborts Qt on Linux
 
 
 def test_g22_sem_html_and_xlsx_include_uncertainty_and_audit_tamper_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,7 +97,7 @@ def test_g22_qc_audit_dialog_offscreen_audit_msa_and_spc(tmp_path: Path, monkeyp
     from vexel.ui.sem_window import SemWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
-    _app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or _APP.setdefault("app", QApplication([]))
 
     img_path = tmp_path / "sample.tif"
     S.write_sem(img_path, "thermo", pixel_size=4e-9, rows=160, cols=180, bar_height=24, seed=3)

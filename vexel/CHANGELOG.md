@@ -5,6 +5,20 @@
 Everything since 0.8.0b2 (2026-12-04). The sections after this one, down to the 0.8.0b2 line, give the details of the larger changes.
 
 **For testers**
+- 2026-12-20, measurement and quality control:
+  - SEM: when x and y pixels differ, or the sample is tilted, outlines are made square before circularity, roundness, Feret diameters and hole sizes are computed (they were scaled by the geometric mean).
+  - 荧光细胞: cells cut by the image edge (and, in 3D, by the first or last plane) are marked and left out of the summary statistics by default.
+  - 荧光细胞: a new 相机位深 row. Saturation is judged at 2^bits − 1, from the file's OME `SignificantBits` when it has one. A 16-bit file that does not say gives a warning with the likely depth ("probably a 12-bit camera"), because a 12- or 14-bit camera saved as 16 bit otherwise never reaches the saturation level.
+  - 荧光细胞: saturated pixels are counted on the image as read. They were counted after the camera offset was taken off, when no pixel reaches the saturation level, so saturated cells were almost never flagged.
+  - Measurement uncertainty (GUM, ±U at k = 2) in SEM reports; Type 1 MSA and Gage R&R; SPC charts with Cp/Cpk and the Nelson rules in batch reports; a tamper-evident audit log per image. A 质控与审计 dialog in the SEM and 荧光细胞 windows; CLI `vexel msa`, `vexel spc`, `vexel audit verify`.
+  - A watched folder (`vexel hotfolder`): new images are analysed as they arrive, each once, with SPC alerts. Everything stays on this computer.
+- 2026-12-20, files and windows:
+  - Multi-series TIFF, Gatan DM3/DM4 and OME-Zarr images; large images open as a pyramid that loads only what is on screen.
+  - 荧光细胞: a T slider and scene picker for time series and multi-scene files; masks can be painted, erased, merged and split by hand (undoable).
+  - ImageJ/Fiji ROI sets and QuPath GeoJSON are read and written, and OME-Zarr labels are written.
+  - The light/dark appearance changes without a restart.
+- 2026-12-20, models: a model pack can be signed (Ed25519). On install the signature is checked against the publisher keys in `$VEXEL_HOME/trusted_keys/`, and a pack changed after signing is refused. `vexel models install-pack --require-signed` installs only verified packs. Packs you export yourself stay unsigned and install as before, marked "签名未验证". If an ONNX model fails or gives NaN on the GPU, it runs again on the CPU. `vexel doctor --offline` checks the installation.
+- 2026-12-20, fixes: Windows overwrote crash logs written in the same clock tick; the SEM side bar on Windows grew too little for wider fonts and cut off its contents.
 - Look (2026-12-19): dark is the default appearance, in softer blue-greys so the image is the brightest thing on screen; 视图 → 外观 chooses dark, light or the system's setting (from the next start). One accent colour; section headings in teal-blue; three text sizes; Windows uses Microsoft YaHei UI and Segoe UI.
 - A 图层 panel on the left of the SEM and 荧光细胞 windows (视图 → 图层面板 folds it away): each kind of annotation, or each fluorescence channel, is a layer with an eye; the picked layer's settings are under the list (SEM results: drawing style and opacities; channels: colour, role, display range and a new gamma). The fluorescence channel table moved there.
 - SEM 三维 (preview): the height map in 3D in the image area (drag to turn, wheel to stretch heights, the micrograph draped on it or height colours) and red-cyan stereo, from the height map or straight from the tilt pair (no reconstruction needed; 左右互换 when it looks inside out). New exports: the 3D view, red-cyan and side-by-side stereo PNG, a wiggle-stereo GIF and a textured GLB model (PowerPoint, browsers). The separate 三维预览 window is gone.

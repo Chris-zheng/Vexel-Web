@@ -1124,7 +1124,7 @@ def cmd_models(args: argparse.Namespace) -> int:
                     print(f"{'in ' if e.included else 'out'} {e.ref:48s} {e.reason}")
                 print(f"wrote {args.out}\nsha256 {sha}  (check it on the other computer: vexel models install-pack {Path(args.out).name} --sha256 {sha})")
                 return 0
-            res = P.install_pack(args.path, sha256=args.sha256, replace=args.replace)
+            res = P.install_pack(args.path, sha256=args.sha256, replace=args.replace, require_signed=getattr(args, "require_signed", False))
         except P.PackError as e:
             print(f"model pack: {e}")
             return 2
@@ -1719,6 +1719,8 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("path")
     m.add_argument("--sha256", help="the pack's checksum printed by 'vexel models pack'")
     m.add_argument("--replace", action="store_true", help="replace models already installed")
+    m.add_argument("--require-signed", action="store_true",
+                   help="only install a pack signed (Ed25519) by a publisher key in $VEXEL_HOME/trusted_keys/")
     p.set_defaults(func=cmd_models)
 
     p = sub.add_parser("eval", help="the classical method and particle models on the training set's fixed test images (or a bundle): one table")

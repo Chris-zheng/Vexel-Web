@@ -80,12 +80,14 @@ def perinuclear_ring(nuclei: np.ndarray, cells: np.ndarray | None, width: float)
 def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuclei: np.ndarray | None = None,
                   pixel_size: float | None = None, saturation: float | None = None,
                   background: np.ndarray | None = None, mad_k: float = 3.0, ring_width: float | None = None,
-                  ring_nuclei: np.ndarray | None = None) -> "pd.DataFrame":  # noqa: F821  # fmt: skip
+                  ring_nuclei: np.ndarray | None = None, raw: np.ndarray | None = None) -> "pd.DataFrame":  # noqa: F821  # fmt: skip
     """One row per cell (see the module docstring). Areas in µm² when ``pixel_size`` is known.
     ``mad_k``: the positive-pixel threshold is the background median + ``mad_k`` x MAD;
     ``ring_width``: perinuclear ring width in pixels (None: no ring columns); the ring is around
     ``ring_nuclei`` (default ``nuclei``). When the cells are the nuclei themselves, pass the nuclei
-    only as ``ring_nuclei``: the ring then grows outside them."""
+    only as ``ring_nuclei``: the ring then grows outside them. ``raw``: the channels as read (same
+    shape as ``channels``); saturated pixels are counted on them, because after the offset and
+    background are taken off no pixel reaches ``saturation`` any more."""
     import pandas as pd
     from skimage.measure import regionprops_table
 
@@ -148,7 +150,8 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
             with np.errstate(divide="ignore", invalid="ignore"):
                 df[f"{name}_nuc_ring_ratio"] = (nm_all - bg[i]) / (rm - bg[i])
         if saturation:
-            df[f"{name}_saturated_px"] = np.asarray(ndi.sum((ch >= saturation).astype(np.float32), lab, index))
+            src = raw[i] if raw is not None and raw.shape == channels.shape else ch
+            df[f"{name}_saturated_px"] = np.asarray(ndi.sum((src >= saturation).astype(np.float32), lab, index))
         if nuc_mask is not None:
             nuc_in, cyto = nuc_mask
             nm = np.asarray(ndi.mean(ch, nuc_in, index)) if nuc_in.any() else np.full(len(index), np.nan)

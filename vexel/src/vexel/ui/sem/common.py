@@ -392,8 +392,20 @@ class _PanelScroll(QScrollArea):
             self.fit()
         return done
 
+    def showEvent(self, e: Any) -> None:  # noqa: N802 - Qt's name
+        super().showEvent(e)
+        self.fit()
+
+    def resizeEvent(self, e: Any) -> None:  # noqa: N802 - Qt's name; after growing, check again (it only ever grows)
+        super().resizeEvent(e)
+        self.fit()
+
     def fit(self) -> None:
-        need = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width() + 2 * self.frameWidth()
-        if need > self._side.width() and self._side.width() < self._most:
-            self._side.setFixedWidth(min(need, self._most))
+        """Grow the side bar by what the page is short of, measured against the page's own
+        viewport: the side bar's margins and the scroll bar (wider on Windows) are then counted."""
+        if not self.isVisible():
+            return
+        short = self.widget().minimumSizeHint().width() - self.viewport().width()
+        if short > 0 and self._side.width() < self._most:
+            self._side.setFixedWidth(min(self._side.width() + short, self._most))
 

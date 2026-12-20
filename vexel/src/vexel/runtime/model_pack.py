@@ -116,11 +116,70 @@ class Installed:
     ref: str
     status: str  # "installed" | "already installed" | "failed"
     detail: str = ""
+    verified: bool = False  # the pack's Ed25519 signature matched a trusted publisher key
 
 
-def install_pack(src: str | Path, *, sha256: str | None = None, replace: bool = False) -> list[Installed]:
+def trusted_keys() -> list[bytes]:
+    """Ed25519 public keys (raw 32 bytes) of publishers this computer trusts: each file in
+    ``$VEXEL_HOME/trusted_keys/`` holds one, as base64 or hex text. Empty: no publisher trusted."""
+    import base64
+    import binascii
+    import os
+
+    folder = Path(os.environ.get("VEXEL_HOME", Path.home() / ".vexel")) / "trusted_keys"
+    keys: list[bytes] = []
+    for f in sorted(folder.glob("*")) if folder.is_dir() else []:
+        text = f.read_text(encoding="utf-8", errors="ignore").strip()
+        for decode in (bytes.fromhex, base64.b64decode):
+            try:
+                raw = decode(text)
+            except (ValueError, binascii.Error):
+                continue
+            if len(raw) == 32:
+                keys.append(raw)
+                break
+    return keys
+
+
+def _check_signature(zf: zipfile.ZipFile, keys: list[bytes]) -> bool:
+    """True when ``pack.sig`` is an Ed25519 signature of ``pack.json`` by one of ``keys``.
+    False when the pack is unsigned, signed with HMAC (a shared secret: it cannot be checked on
+    another computer) or there are no trusted keys. A signature that matches none of the trusted
+    keys raises: the manifest was changed after signing, or the signer is not trusted."""
+    import base64
+
+    if SIGNATURE_FILE not in zf.namelist() or not keys:
+        return False
+    try:
+        doc = json.loads(zf.read(SIGNATURE_FILE).decode("utf-8"))
+    except ValueError:
+        raise PackError(f"{SIGNATURE_FILE} 无法读取") from None
+    if doc.get("algorithm") != "ed25519":
+        return False
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        raise PackError("检查签名需要 cryptography 包（pip install cryptography）") from None
+
+    manifest = zf.read(MANIFEST)
+    sig = base64.b64decode(str(doc.get("signature", "")).encode("ascii"))
+    for k in keys:
+        try:
+            Ed25519PublicKey.from_public_bytes(k).verify(sig, manifest)
+            return True
+        except InvalidSignature:
+            continue
+    raise PackError("模型包的签名与任何可信公钥都不符：清单在签名后被改动过，或签名者不在可信列表里")
+
+
+def install_pack(src: str | Path, *, sha256: str | None = None, replace: bool = False, require_signed: bool = False,
+                 keys: list[bytes] | None = None) -> list[Installed]:  # fmt: skip
     """Check the pack and import each of its models. ``sha256``: the pack's checksum as
-    ``export_pack`` gave it (recommended after carrying it on a USB stick)."""
+    ``export_pack`` gave it (recommended after carrying it on a USB stick). A pack signed with
+    Ed25519 is checked against ``keys`` (default: ``trusted_keys()``); a signature that does not
+    match is refused. ``require_signed``: refuse packs whose signature is not verified (packs a
+    user exported themselves are unsigned, so this is off by default)."""
     from vexel.runtime.model_store import ImportError_, import_model
 
     src = Path(src)
@@ -133,6 +192,11 @@ def install_pack(src: str | Path, *, sha256: str | None = None, replace: bool = 
                 for name in zf.namelist():
                     if Path(name).is_absolute() or ".." in Path(name).parts:
                         raise PackError(f"模型包里有不安全的路径：{name}")
+                if MANIFEST not in zf.namelist():
+                    raise PackError(f"缺少 {MANIFEST}：这不是 Vexel 的模型包")
+                verified = _check_signature(zf, trusted_keys() if keys is None else keys)
+                if require_signed and not verified:
+                    raise PackError("模型包没有经过验证的签名（要求签名时只装可信发布方签名的包）")
                 zf.extractall(tmp)
         except zipfile.BadZipFile:
             raise PackError("这不是一个模型包（无法作为 zip 打开）") from None
@@ -157,7 +221,7 @@ def install_pack(src: str | Path, *, sha256: str | None = None, replace: bool = 
                 continue
             try:
                 import_model(folder, replace=replace)
-                out.append(Installed(ref, "installed"))
+                out.append(Installed(ref, "installed", "" if verified else "签名未验证", verified=verified))
             except ImportError_ as e:
                 out.append(Installed(ref, "failed", str(e)))
         return out
@@ -238,6 +302,8 @@ def verify_pack_signature(
         algo = None
         if require_signature and not signed:
             raise PackError("model pack is unsigned (missing pack.sig)")
+        if signed and verify_key is None and require_signature:
+            raise PackError("cannot verify the signature: no verification key given")
         if signed and verify_key is not None:
             sig_doc = json.loads(zf.read(SIGNATURE_FILE).decode("utf-8"))
             algo = str(sig_doc.get("algorithm", ""))
@@ -281,7 +347,8 @@ def verify_pack_signature(
                         raise PackError(f"non-commercial weight licence rejected: {ref} ({lic})")
                 checked_files += 1
 
-    return {"ok": True, "signed": signed, "algorithm": algo, "checked_files": checked_files, "n_models": len(manifest.get("models", []))}
+    return {"ok": True, "signed": signed, "verified": signed and verify_key is not None, "algorithm": algo,
+            "checked_files": checked_files, "n_models": len(manifest.get("models", []))}  # fmt: skip
 
 
 __all__ = [
@@ -295,5 +362,6 @@ __all__ = [
     "install_pack",
     "redistributable",
     "sign_pack",
+    "trusted_keys",
     "verify_pack_signature",
 ]

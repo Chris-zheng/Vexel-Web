@@ -375,3 +375,27 @@ def test_z_stack_analysed_in_3d(app, tmp_path):
     w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("max"))
     assert w.result is None and w.volume_view._labels is None
     w.close()
+
+
+def test_unknown_bit_depth_asks_the_user_and_the_choice_is_used(app):
+    """A 16-bit file without the camera's bit depth: a warning names the likely depth (12 bit);
+    choosing it sets the saturation level and goes into the settings that are run."""
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(128, 6, seed=2)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    app.processEvents()
+    assert w.bit_row.isVisible() and w.bit_hint.isVisible() and "12" in w.bit_hint.text()
+    assert w.img.saturation == 65535.0
+    w.bit_combo.setCurrentIndex(w.bit_combo.findData(12))
+    assert w.img.saturation == 4095.0 and not w.bit_hint.isVisible()
+    w.choose_workflow("cells") if hasattr(w, "choose_workflow") else w.workflow_buttons["cells"].click()
+    assert w.current_settings().bit_depth_override == 12
+    # a file that records it: no warning, the row shows where the depth came from
+    w.set_image(from_array(img, list(NAMES), bit_depth=12))
+    app.processEvents()
+    assert w.bit_row.isVisible() and not w.bit_hint.isVisible() and w.bit_combo.currentData() is None
+    w.close()

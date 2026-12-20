@@ -179,6 +179,7 @@ def build_server() -> Any:
     def fluo_probe(path: str, series: int = 0, timepoint: int = 0) -> dict:
         """Inspect a fluorescence image (OME-TIFF, TIFF, CZI, ND2, LIF) without modifying it:
         shape, channels, pixel size, z-stack/timepoint metadata, scenes, and saturation QC."""
+        from vexel.packs.fluo.io import bit_depth_unknown, likely_bit_depth
         from vexel.packs.fluo.io import read as fluo_read
         from vexel.packs.fluo.prep import channel_qc
 
@@ -195,6 +196,8 @@ def build_server() -> Any:
             "n_timepoints": img.n_timepoints,
             "scenes": img.scenes,
             "saturation_level": img.saturation,
+            "bit_depth_unknown": bit_depth_unknown(img),  # True: ask the user for the camera's bit depth
+            "likely_bit_depth": likely_bit_depth(img) if bit_depth_unknown(img) else None,
             "channel_qc": [
                 {"channel": img.names[q.channel], "saturated": q.saturated, "saturated_fraction": q.saturated_fraction}
                 for q in qc
@@ -209,13 +212,16 @@ def build_server() -> Any:
         method: str = "classical",
         exclude_border: bool = True,
         out_dir: str | None = None,
+        bit_depth: int | None = None,
     ) -> dict:
-        """Run deterministic 2D/3D fluorescence cell segmentation & intensity metrology.
-        Optionally writes ``cells.csv`` and ``summary.json`` into ``out_dir``."""
+        """Run deterministic 2D fluorescence cell segmentation & intensity metrology. A z-stack is
+        analysed as its maximum-intensity projection (3D analysis is only in the desktop window).
+        ``bit_depth``: the camera's bit depth (e.g. 12) when the file does not record it, so
+        saturated cells are flagged. Optionally writes ``cells.csv`` and ``summary.json`` into ``out_dir``."""
         from vexel.packs.fluo import analysis as fan
         from vexel.packs.fluo.io import read as fluo_read
 
-        img = fluo_read(path)
+        img = fluo_read(path, bit_depth=bit_depth)
         n_idx, c_idx, _ = fan.guess_roles(img)
         settings = fan.Settings(
             nuclear=n_idx if nuclear is None else int(nuclear),

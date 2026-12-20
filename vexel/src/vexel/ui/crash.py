@@ -52,7 +52,9 @@ def write_log(exc_type: type[BaseException], exc: BaseException, tb: TracebackTy
         d = logs_dir()
         d.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        path = d / f"error-{stamp}.log"
+        k = 0  # Windows' clock can give two errors the same microsecond stamp: never overwrite a log
+        while (path := d / f"error-{stamp}-{k:02d}.log").exists():
+            k += 1
         body = "".join(traceback.format_exception(exc_type, exc, tb))
         head = [f"vexel {__version__}", f"python {platform.python_version()}", f"{platform.system()} {platform.release()} {platform.machine()}",
                 f"time {datetime.now().isoformat(timespec='seconds')}", f"where {where or 'main thread'}", ""]  # fmt: skip
