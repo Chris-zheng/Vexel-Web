@@ -299,11 +299,29 @@ def qt_translations(app: Any) -> bool:
     return True
 
 
-__all__ = ["DARK", "LIGHT", "apply", "colors", "is_dark", "qt_translations", "stylesheet"]
+__all__ = ["DARK", "LIGHT", "apply", "apply_live", "colors", "is_dark", "qt_translations", "stylesheet"]
+
+
+def apply_live(value: str, app: Any = None) -> dict[str, str]:
+    """Persist ``value`` ('dark', 'light', 'system') and immediately re-theme all live windows."""
+    from qtpy.QtWidgets import QApplication
+
+    set_choice(value)
+    qapp = app or QApplication.instance()
+    if qapp is None:
+        return dict(DARK if value == "dark" else LIGHT)
+    c = apply(qapp)
+    for w in qapp.topLevelWidgets():
+        st = w.style()
+        if st is not None:
+            st.unpolish(w)
+            st.polish(w)
+        w.update()
+    return c
 
 
 def add_appearance_menu(menu: Any, window: Any) -> Any:
-    """视图 → 外观: 深色 (default), 浅色, 跟随系统; remembered, used from the next start."""
+    """视图 → 外观: 深色 (default), 浅色, 跟随系统; applies immediately without restarting."""
     from qtpy.QtGui import QActionGroup
 
     from vexel.i18n import tr
@@ -319,11 +337,11 @@ def add_appearance_menu(menu: Any, window: Any) -> Any:
         group.addAction(act)
 
         def chosen(_on: bool = False, key: str = key) -> None:
-            set_choice(key)
+            apply_live(key)
             if hasattr(window, "statusBar"):
-                window.statusBar().showMessage(tr("重新打开 Vexel 后生效"), 6000)
+                window.statusBar().showMessage(tr("已切换主题"), 4000)
 
         act.triggered.connect(chosen)
     sub.setToolTipsVisible(True)
-    sub.menuAction().setToolTip(tr("重新打开 Vexel 后生效"))
+    sub.menuAction().setToolTip(tr("即时切换深色或浅色外观"))
     return sub

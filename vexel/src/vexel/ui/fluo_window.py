@@ -218,11 +218,16 @@ class FluoWindow(QMainWindow):
         fit.triggered.connect(lambda: self.view.fit())
 
     def _snapshot_state(self) -> dict[str, Any]:
-        return {
+        snap: dict[str, Any] = {
             "settings": self.settings.to_dict() if self.settings is not None else None,
             "ranges": [list(r) for r in self.ranges],
             "workflow": self.workflow,
         }
+        if self.result is not None:
+            seg = self.result.segmentation
+            snap["cell_labels"] = None if seg.cells is None else seg.cells.copy()
+            snap["nuclear_labels"] = None if seg.nuclei is None else seg.nuclei.copy()
+        return snap
 
     def push_undo(self, label: str = "") -> None:
         self._cmd_stack.push(self._snapshot_state(), label=label)
@@ -255,8 +260,14 @@ class FluoWindow(QMainWindow):
                         sp.blockSignals(False)
                     if row.get("hist") is not None:
                         row["hist"].set_window(lo_v, hi_v, row["gamma"].value() / 100.0, emit=False)
-            if self.img is not None:
-                self._refresh_display()
+        if self.result is not None and ("cell_labels" in state or "nuclear_labels" in state):
+            if "cell_labels" in state and state["cell_labels"] is not None:
+                self.result.segmentation.cells = state["cell_labels"].copy()
+            if "nuclear_labels" in state and state["nuclear_labels"] is not None:
+                self.result.segmentation.nuclei = state["nuclear_labels"].copy()
+            self._after_mask_edit_refresh()
+        if self.img is not None:
+            self._refresh_display()
 
     def audit_trail(self) -> Any:
         import hashlib
@@ -307,6 +318,7 @@ class FluoWindow(QMainWindow):
         self.image_stack.addWidget(self.volume_view)
         ll.addWidget(self.image_stack, 1)
         ll.addWidget(self._build_z_bar())
+        ll.addWidget(self._build_ts_bar())
         self.task_bar = TaskBar()
         ll.addWidget(self.task_bar)
         split.addWidget(left)
@@ -546,6 +558,7 @@ class FluoWindow(QMainWindow):
         self.img = img
         self.path = path
         self._setup_z(img)
+        self._setup_ts(img)
         self.spot_choice = None
         self.coloc_choice = None
         self._unchoose_workflow()
@@ -1315,6 +1328,196 @@ class FluoWindow(QMainWindow):
             self._thread.quit()
             self._thread.wait(5000)
         super().closeEvent(event)
+
+    # -- timepoint / scene bar, manual mask editing & synced channel comparison (P2 M2.1) ------------
+
+    def _build_ts_bar(self) -> QWidget:
+        bar = self.ts_bar = QWidget()
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(8, 3, 8, 3)
+        lay.setSpacing(8)
+        self.t_prefix = QLabel(tr("时间帧 T"))
+        self.t_slider = QSlider(Qt.Orientation.Horizontal)
+        self.t_slider.setMinimum(0)
+        self.t_slider.valueChanged.connect(self._timepoint_changed)
+        self.t_label = QLabel("1 / 1")
+        self.scene_prefix = QLabel(tr("视野"))
+        self.scene_combo = QComboBox()
+        self.scene_combo.currentIndexChanged.connect(self._scene_changed)
+        for w in (self.t_prefix, self.t_slider, self.t_label, self.scene_prefix, self.scene_combo):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        bar.hide()
+        return bar
+
+    def _setup_ts(self, img: FluoImage) -> None:
+        has_t = int(getattr(img, "n_timepoints", 1)) > 1
+        scenes = list(getattr(img, "scenes", []) or [])
+        has_s = len(scenes) > 1
+        self.t_prefix.setVisible(has_t)
+        self.t_slider.setVisible(has_t)
+        self.t_label.setVisible(has_t)
+        if has_t:
+            self.t_slider.blockSignals(True)
+            self.t_slider.setRange(0, img.n_timepoints - 1)
+            self.t_slider.setValue(int(img.timepoint))
+            self.t_slider.blockSignals(False)
+            self.t_label.setText(f"{img.timepoint + 1} / {img.n_timepoints}")
+        self.scene_prefix.setVisible(has_s)
+        self.scene_combo.setVisible(has_s)
+        if has_s:
+            self.scene_combo.blockSignals(True)
+            self.scene_combo.clear()
+            for sc in scenes:
+                self.scene_combo.addItem(sc, sc)
+            self.scene_combo.blockSignals(False)
+        self.ts_bar.setVisible(has_t or has_s)
+
+    def _timepoint_changed(self, t_idx: int) -> None:
+        if self.img is None:
+            return
+        self.t_label.setText(f"{t_idx + 1} / {self.img.n_timepoints}")
+        if self.path and Path(self.path).is_file():
+            scene = self.scene_combo.currentData() if self.scene_combo.count() > 1 else None
+            nxt = read(self.path, timepoint=int(t_idx), scene=scene)
+            self.set_image(nxt, self.path)
+            self._audit("switch_timepoint", after={"timepoint": int(t_idx)})
+
+    def _scene_changed(self, _idx: int) -> None:
+        if self.img is None or not self.path or not Path(self.path).is_file():
+            return
+        scene = self.scene_combo.currentData()
+        if scene is None:
+            return
+        t_idx = self.t_slider.value() if self.t_slider.isVisible() else 0
+        nxt = read(self.path, scene=scene, timepoint=int(t_idx))
+        self.set_image(nxt, self.path)
+        self._audit("switch_scene", after={"scene": str(scene)})
+
+    def _active_label_plane(self, target: str = "cells") -> tuple[np.ndarray, int | None]:
+        if self.result is None:
+            raise RuntimeError("No analysis result loaded for mask editing")
+        seg = self.result.segmentation
+        arr = seg.cells if (target == "cells" and seg.cells is not None) else seg.nuclei
+        if arr is None:
+            raise RuntimeError(f"Segmentation target {target!r} is empty")
+        if arr.ndim == 3:
+            z = int(self.z_slider.value()) if hasattr(self, "z_slider") else 0
+            z = min(max(0, z), arr.shape[0] - 1)
+            return arr[z], z
+        return arr, None
+
+    def _after_mask_edit_refresh(self) -> None:
+        if self.result is None:
+            return
+        seg = self.result.segmentation
+        lab = seg.cells if seg.cells is not None else seg.nuclei
+        if lab is not None:
+            n_ids = int(len(np.unique(lab)) - (1 if 0 in lab else 0))
+            self.result.summary["cells"] = n_ids
+        self._result_serial += 1
+        self._refresh_display()
+
+    def edit_mask_paint(self, rr: Any, cc: Any, label_id: int | None = None, *, target: str = "cells") -> int:
+        """Paint pixels (rr, cc) onto the active 2D or Z-slice segmentation mask (undoable + audited)."""
+        self.push_undo("mask_paint")
+        plane, z = self._active_label_plane(target)
+        seg = self.result.segmentation  # type: ignore[union-attr]
+        full = seg.cells if (target == "cells" and seg.cells is not None) else seg.nuclei
+        lid = int(label_id) if label_id is not None else int(full.max()) + 1
+        plane[rr, cc] = lid
+        self._after_mask_edit_refresh()
+        self._audit("manual_edit_cell", after={"op": "paint", "target": target, "label_id": lid, "z": z, "n_pixels": int(np.asarray(rr).size)})
+        return lid
+
+    def edit_mask_erase(self, rr: Any, cc: Any, *, target: str = "cells") -> None:
+        """Erase pixels (rr, cc) to background (0) on the active 2D or Z-slice mask."""
+        self.push_undo("mask_erase")
+        plane, z = self._active_label_plane(target)
+        plane[rr, cc] = 0
+        self._after_mask_edit_refresh()
+        self._audit("manual_edit_cell", after={"op": "erase", "target": target, "z": z, "n_pixels": int(np.asarray(rr).size)})
+
+    def edit_mask_delete(self, label_id: int, *, target: str = "cells") -> None:
+        """Delete an entire cell/nucleus instance across the active 2D/3D mask."""
+        self.push_undo("mask_delete")
+        seg = self.result.segmentation  # type: ignore[union-attr]
+        full = seg.cells if (target == "cells" and seg.cells is not None) else seg.nuclei
+        assert full is not None
+        full[full == int(label_id)] = 0
+        self._after_mask_edit_refresh()
+        self._audit("manual_edit_cell", after={"op": "delete", "target": target, "label_id": int(label_id)})
+
+    def edit_mask_merge(self, label_ids: list[int], *, target: str = "cells") -> int:
+        """Merge multiple instance IDs into the smallest positive ID."""
+        ids = sorted({int(i) for i in label_ids if int(i) > 0})
+        if len(ids) < 2:
+            raise ValueError("edit_mask_merge requires at least 2 positive label IDs")
+        self.push_undo("mask_merge")
+        seg = self.result.segmentation  # type: ignore[union-attr]
+        full = seg.cells if (target == "cells" and seg.cells is not None) else seg.nuclei
+        assert full is not None
+        keep = ids[0]
+        for other in ids[1:]:
+            full[full == other] = keep
+        self._after_mask_edit_refresh()
+        self._audit("manual_edit_cell", after={"op": "merge", "target": target, "merged": ids, "kept": keep})
+        return keep
+
+    def edit_mask_split(self, label_id: int, split_mask: np.ndarray, *, target: str = "cells") -> int:
+        """Split ``label_id`` on the active plane where boolean ``split_mask`` is True into a new ID."""
+        self.push_undo("mask_split")
+        plane, z = self._active_label_plane(target)
+        seg = self.result.segmentation  # type: ignore[union-attr]
+        full = seg.cells if (target == "cells" and seg.cells is not None) else seg.nuclei
+        assert full is not None
+        new_id = int(full.max()) + 1
+        plane[(plane == int(label_id)) & np.asarray(split_mask, dtype=bool)] = new_id
+        self._after_mask_edit_refresh()
+        self._audit("manual_edit_cell", after={"op": "split", "target": target, "from_id": int(label_id), "new_id": new_id, "z": z})
+        return new_id
+
+    def open_sync_channels_view(self) -> Any:
+        """Open a multi-channel side-by-side comparison dialog synchronized by CanvasSyncGroup."""
+        from qtpy.QtWidgets import QGraphicsScene, QGraphicsView
+
+        from vexel.ui.shared.pyramid_canvas import _array_to_pixmap
+        from vexel.ui.shared.sync_canvas import CanvasSyncGroup
+
+        if self.img is None:
+            return None
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("多通道同步对比"))
+        dlg.resize(960, 460)
+        lay = QHBoxLayout(dlg)
+        group = CanvasSyncGroup()
+        views: list[QGraphicsView] = []
+        planes = self._shown if self._shown is not None else self.img.channels
+        for i, name in enumerate(self.img.names):
+            box = QVBoxLayout()
+            box.addWidget(QLabel(name))
+            v = QGraphicsView(dlg)
+            sc = QGraphicsScene(v)
+            lo, hi = self.ranges[i] if i < len(self.ranges) else (float(planes[i].min()), float(planes[i].max()))
+            sc.addPixmap(_array_to_pixmap(planes[i], (lo, hi, 1.0)))
+            v.setScene(sc)
+            group.add(v)
+            views.append(v)
+            box.addWidget(v, 1)
+            lay.addLayout(box, 1)
+        dlg._sync_group = group  # type: ignore[attr-defined]
+        dlg._views = views  # type: ignore[attr-defined]
+        self._sync_channels_dialog = dlg
+        return dlg
+
+    def open_qc_audit(self) -> Any:
+        """Open the interactive Audit Trail / MSA / SPC compliance dialog for the current fluorescence image."""
+        from vexel.ui.shared.qc_audit_dialog import QcAuditDialog
+
+        trail = self.audit_trail()
+        dlg = QcAuditDialog(self, audit_path=trail.path if trail is not None else None)
+        self._qc_audit_dialog = dlg
+        return dlg
 
 
 __all__ = ["CellSamDialog", "FluoWindow"]
