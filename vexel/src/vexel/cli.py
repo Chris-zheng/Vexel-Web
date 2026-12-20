@@ -2045,7 +2045,88 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("licenses", help="license inventory of installed dependencies")
     p.add_argument("--markdown", action="store_true")
     p.set_defaults(func=cmd_licenses)
+
+    # -- M1.3 industrial metrology, SPC & audit CLI commands ------------------------------------
+    p = sub.add_parser("audit", help="verify tamper-evident hash-chained audit logs")
+    asub = p.add_subparsers(dest="audit_cmd", required=True)
+    av = asub.add_parser("verify", help="verify audit_log.jsonl integrity in a file or directory")
+    av.add_argument("path", type=Path)
+    av.add_argument("--json", action="store_true")
+    av.set_defaults(func=cmd_audit_verify)
+
+    p = sub.add_parser("msa", help="Type 1 repeatability / bias MSA study from a CSV measurement column")
+    p.add_argument("csv", type=Path, help="CSV file with repeated measurements")
+    p.add_argument("--column", required=True, help="numeric column name to analyse")
+    p.add_argument("--reference", type=float, default=None, help="certified reference standard value")
+    p.add_argument("--tolerance", type=float, default=None, help="total specification tolerance (USL - LSL)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_msa)
+
+    p = sub.add_parser("spc", help="industrial SPC control chart (I-MR / Xbar-R), Cp/Cpk and Nelson rules")
+    p.add_argument("csv", type=Path, help="CSV file with sequential measurements")
+    p.add_argument("--column", required=True, help="numeric column name to monitor")
+    p.add_argument("--usl", type=float, default=None)
+    p.add_argument("--lsl", type=float, default=None)
+    p.add_argument("--subgroup", type=int, default=1, help="subgroup size (1 for I-MR, 2..10 for Xbar-R)")
+    p.add_argument("--svg", type=Path, default=None, help="optional path to write SVG control chart")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_spc)
     return parser
+
+
+def cmd_audit_verify(args: argparse.Namespace) -> int:
+    from vexel.engine.audit import verify_audit_log
+
+    res = verify_audit_log(args.path)
+    if args.json:
+        print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
+    elif res.ok:
+        print(f"OK: {res.n_entries} audit entries verified (head={res.head_hash[:16]}...)")
+    else:
+        where = f" line {res.failed_line}" if res.failed_line else ""
+        print(f"FAILED ({res.path}{where}): {res.error}", file=sys.stderr)
+    return 0 if res.ok else 1
+
+
+def cmd_msa(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    from vexel.engine.uncertainty import type1_msa
+
+    df = pd.read_csv(args.csv)
+    if args.column not in df.columns:
+        raise KeyError(f"column {args.column!r} not in {list(df.columns)}")
+    res = type1_msa(df[args.column].to_numpy(dtype=float), reference=args.reference, tolerance=args.tolerance)
+    if args.json:
+        print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(f"MSA Type 1 ({args.column}, n={res.n}): mean={res.mean:.5g}, sd={res.sd:.5g}, 3sigma={res.three_sigma:.5g}, status={res.status}")
+        if res.bias is not None:
+            print(f"  bias={res.bias:+.5g} (ref={res.reference:.5g})")
+        if res.cg is not None:
+            print(f"  Cg={res.cg:.3f}" + (f", Cgk={res.cgk:.3f}" if res.cgk is not None else ""))
+    return 0
+
+
+def cmd_spc(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    from vexel.batch.spc import SpcSpec, analyse_spc, render_spc_svg
+
+    df = pd.read_csv(args.csv)
+    if args.column not in df.columns:
+        raise KeyError(f"column {args.column!r} not in {list(df.columns)}")
+    rep = analyse_spc(df[args.column].to_numpy(dtype=float), SpcSpec(args.column, usl=args.usl, lsl=args.lsl, subgroup_size=args.subgroup))
+    if args.svg is not None:
+        args.svg.write_text(render_spc_svg(rep), encoding="utf-8")
+    if args.json:
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(f"SPC {rep.chart_type} ({args.column}, n={rep.n_points}): CL={rep.cl:.5g}, UCL={rep.ucl:.5g}, LCL={rep.lcl:.5g}")
+        if rep.cpk is not None:
+            print(f"  Cp={rep.cp:.3f}, Cpk={rep.cpk:.3f}, Pp={rep.pp:.3f}, Ppk={rep.ppk:.3f}, yield={rep.yield_rate:.2%}")
+        print(f"  in_control={rep.in_control} (Nelson violations={len(rep.violations)}, OOS={rep.oos_count})")
+    return 0
 
 
 def _safe_console() -> None:

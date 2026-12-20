@@ -372,6 +372,10 @@ def record_path(sha256: str) -> Path:
     return records_dir() / f"{sha256}.json"
 
 
+def audit_path(sha256: str) -> Path:
+    return records_dir() / f"{sha256}.audit.jsonl"
+
+
 def autosave(ms: MeasurementSet) -> Path | None:
     sha = ms.image.get("sha256")
     if not sha:
