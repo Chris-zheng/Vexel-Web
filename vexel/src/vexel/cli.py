@@ -2071,6 +2071,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--svg", type=Path, default=None, help="optional path to write SVG control chart")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_spc)
+
+    p = sub.add_parser("hotfolder", help="watch a hot-folder for SEM/Fluo images with rolling SPC alerting")
+    p.add_argument("folder", type=Path, help="folder to watch for newly arrived images")
+    p.add_argument("--out", type=Path, required=True, help="output directory for SQLite ledger and OOC alerts")
+    p.add_argument("--mode", choices=["sem", "fluo"], default="sem")
+    p.add_argument("--metric", default="mean_intensity")
+    p.add_argument("--lsl", type=float, default=None)
+    p.add_argument("--usl", type=float, default=None)
+    p.add_argument("--once", action="store_true", help="process currently stable files once and exit")
+    p.add_argument("--poll", type=float, default=0.5, help="poll interval in seconds")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_hotfolder)
+
+    p = sub.add_parser("plugin", help="plugin developer SDK commands")
+    psub = p.add_subparsers(dest="plugin_cmd", required=True)
+    pi = psub.add_parser("init", help="scaffold a new Vexel plugin project")
+    pi.add_argument("name", help="plugin short name (e.g. my_segmenter)")
+    pi.add_argument("--out", type=Path, default=Path("."), help="destination parent directory")
+    pi.add_argument("--task", default="segment.instances", help="plugin task contract")
+    pi.set_defaults(func=cmd_plugin_init)
+
+    p = sub.add_parser("doctor", help="check local runtime, Qt, ORT providers, VEXEL_HOME and disk health")
+    p.add_argument("--offline", action="store_true", help="skip any network checks (for air-gapped hosts)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_doctor)
     return parser
 
 
@@ -2127,6 +2152,94 @@ def cmd_spc(args: argparse.Namespace) -> int:
             print(f"  Cp={rep.cp:.3f}, Cpk={rep.cpk:.3f}, Pp={rep.pp:.3f}, Ppk={rep.ppk:.3f}, yield={rep.yield_rate:.2%}")
         print(f"  in_control={rep.in_control} (Nelson violations={len(rep.violations)}, OOS={rep.oos_count})")
     return 0
+
+
+def cmd_hotfolder(args: argparse.Namespace) -> int:
+    import threading
+
+    from vexel.batch.spc import SpcSpec
+    from vexel.engine.watch_service import HotFolderWatcher, WatchConfig
+
+    spc_spec = SpcSpec(args.metric, lsl=args.lsl, usl=args.usl) if (args.lsl is not None or args.usl is not None) else None
+    cfg = WatchConfig(
+        folder=args.folder,
+        out_dir=args.out,
+        mode=args.mode,
+        metric=args.metric,
+        spc_spec=spc_spec,
+        poll_s=float(args.poll),
+        stability_polls=1 if args.once else 2,
+    )
+    watcher = HotFolderWatcher(cfg)
+    if args.once:
+        events = watcher.poll_once()
+    else:
+        stop = threading.Event()
+        try:
+            events = watcher.run_loop(stop)
+        except KeyboardInterrupt:
+            stop.set()
+            events = []
+    if args.json:
+        print(json.dumps([{"file": e.file, "sha256": e.sha256, "metrics": e.metrics, "alert": e.alert} for e in events], indent=2))
+    else:
+        print(f"watch ({args.mode}): processed {len(events)} files -> {watcher.ledger_path}")
+    return 0
+
+
+def cmd_plugin_init(args: argparse.Namespace) -> int:
+    from vexel.plugins import scaffold_plugin
+
+    root = scaffold_plugin(args.out, args.name, task=args.task)
+    print(f"Created Vexel plugin scaffold at {root}")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    import importlib
+    import os
+    import platform
+    import shutil
+
+    from vexel.core.device import ort_available_providers
+
+    checks: dict[str, Any] = {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "offline": bool(args.offline),
+    }
+    pkgs: dict[str, str] = {}
+    for mod in ("numpy", "scipy", "skimage", "tifffile", "zarr", "pandas", "PySide6", "onnxruntime"):
+        try:
+            m = importlib.import_module(mod)
+            pkgs[mod] = str(getattr(m, "__version__", "ok"))
+        except Exception as e:  # noqa: BLE001
+            pkgs[mod] = f"missing ({type(e).__name__})"
+    checks["packages"] = pkgs
+    checks["ort_providers"] = ort_available_providers()
+    home = Path(os.environ.get("VEXEL_HOME", Path.home() / ".vexel"))
+    writable = True
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        probe = home / ".doctor_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError:
+        writable = False
+    checks["vexel_home"] = {"path": str(home), "writable": writable}
+    usage = shutil.disk_usage(home if home.exists() else Path.cwd())
+    checks["disk_free_gb"] = round(usage.free / (1024**3), 2)
+    core_ok = all(not pkgs[k].startswith("missing") for k in ("numpy", "scipy", "skimage", "tifffile", "zarr", "pandas"))
+    checks["ok"] = bool(core_ok and writable)
+
+    if args.json:
+        print(json.dumps(checks, indent=2, ensure_ascii=False))
+    else:
+        print(f"Vexel doctor ({'offline' if args.offline else 'standard'}): {'OK' if checks['ok'] else 'ISSUES'}")
+        print(f"  Python {checks['python']} on {checks['platform']}")
+        print(f"  ORT providers: {', '.join(checks['ort_providers'])}")
+        print(f"  VEXEL_HOME: {home} (writable={writable}, free={checks['disk_free_gb']} GB)")
+    return 0 if checks["ok"] else 1
 
 
 def _safe_console() -> None:

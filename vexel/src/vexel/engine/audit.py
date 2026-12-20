@@ -170,3 +170,20 @@ def verify_audit_log(path: str | Path) -> AuditVerification:
         count += 1
 
     return AuditVerification(str(log_path), True, count, head_hash)
+
+
+def read_audit_log(path: str | Path) -> list[AuditEntry]:
+    """Read all valid JSON entries from an audit log (for read-only inspection & export)."""
+    log_path = _resolve_log_path(path)
+    if not log_path.is_file():
+        return []
+    out: list[AuditEntry] = []
+    for raw in log_path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+            out.append(AuditEntry(**rec))
+        except Exception:  # noqa: BLE001
+            continue
+    return out

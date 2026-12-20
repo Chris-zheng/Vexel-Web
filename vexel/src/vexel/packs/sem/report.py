@@ -198,8 +198,20 @@ def build_report(ms: Any, image: np.ndarray, *, tilt: Any = None, result: Any = 
             if an.error:
                 parts.append(f'<div class="warn">{_e(tr(f"无法测量：{an.error}"))}</div>')
                 continue
-            parts.append("<table>" + "".join(f"<tr><th>{_e(tr(lab))}</th><td class='num'>{_e(_fmt(v, kind, unit, f))}</td></tr>"
-                                             for _, lab, v, kind in an.summary if v is not None) + "</table>")  # fmt: skip
+            from vexel.engine.uncertainty import combine_uncertainty
+
+            rel_cal = 0.005 if sc.confirmed else 0.015
+            px_m = float(sc.pixel_size) if sc.pixel_size else 1.0
+            sum_rows = []
+            for _, lab, v, kind in an.summary:
+                if v is None:
+                    continue
+                val_txt = _fmt(v, kind, unit, f)
+                if kind == "length" and isinstance(v, (int, float, np.number)) and math.isfinite(float(v)) and float(v) > 0:
+                    ub = combine_uncertainty(float(v), pixel_size=px_m, rel_cal_uncertainty=rel_cal, edge_sigma_px=0.5)
+                    val_txt = f"{val_txt} ± {ub.expanded / f:.3g} {unit} (k=2)"
+                sum_rows.append(f"<tr><th>{_e(tr(lab))}</th><td class='num'>{_e(val_txt)}</td></tr>")
+            parts.append("<table>" + "".join(sum_rows) + "</table>")
             for w in an.warnings:
                 parts.append(f'<div class="warn">{_e(tr(w))}</div>')
             parts.append(_charts(an, unit, f))
@@ -236,6 +248,25 @@ def build_report(ms: Any, image: np.ndarray, *, tilt: Any = None, result: Any = 
             parts.append(f"<p>{_e(tr(f'台阶 {i}：'))}{_e(txt)}</p>")
         for w in tilt.warnings:
             parts.append(f'<div class="warn">{_e(tr(w))}</div>')
+    # audit trail verification badge (P2 M2.2)
+    sha = ms.image.get("sha256")
+    if sha:
+        from vexel.engine.audit import verify_audit_log
+
+        ap = measure_io.audit_path(str(sha))
+        if ap.is_file():
+            av = verify_audit_log(ap)
+            parts.append(f"<h2>{_e(tr('审计追踪校验'))}</h2>")
+            if av.ok:
+                parts.append(
+                    f"<p>{_e(tr('审计链完整'))} · {av.n_entries} {_e(tr('条记录'))} · "
+                    f"<code>{_e((av.head_hash or '')[:16])}</code></p>"
+                )
+            else:
+                parts.append(
+                    f'<div class="warn">{_e(tr("审计链校验失败（可能已被篡改）"))}：'
+                    f"{_e(av.error or '')} (line {av.failed_line})</div>"
+                )
     parts.append(f'<p class="muted" style="margin-top:32px">{_e(tr("由 Vexel 生成。数值来自记录中的标定、图像处理和测量设置，重新打开同一图像可以复现。"))}</p>')
     parts.append("</body></html>")
     return "".join(parts)

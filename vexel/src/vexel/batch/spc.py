@@ -286,3 +286,8 @@ def render_spc_svg(report: SpcReport, *, width: int = 680, height: int = 240) ->
 
     parts.append("</svg>")
     return "".join(parts)
+
+
+analyze_spc = analyse_spc
+
+__all__ = ["NelsonViolation", "SpcReport", "SpcSpec", "analyse_spc", "analyze_spc", "detect_nelson_rules", "render_spc_svg"]

@@ -196,7 +196,16 @@ def reproduce_script(design: Design, record: dict[str, Any]) -> str:
 # -- report -------------------------------------------------------------------------------------
 
 
-def build_report(out: Path, design: Design, a: Analysis, record: dict[str, Any], zh: list[str], en: list[str]) -> str:
+def build_report(
+    out: Path,
+    design: Design,
+    a: Analysis,
+    record: dict[str, Any],
+    zh: list[str],
+    en: list[str],
+    *,
+    spc_specs: dict[str, dict[str, Any]] | None = None,
+) -> str:
     files = record.get("files", [])
     ok = [f for f in files if f["status"] in ("completed", "resumed")]
     bad = [f for f in files if f["status"] not in ("completed", "resumed")]
@@ -261,6 +270,50 @@ def build_report(out: Path, design: Design, a: Analysis, record: dict[str, Any],
                     f"<td>{len(f.get('qc_warnings') or [])}</td><td>{link}</td></tr>")  # fmt: skip
     body.append("<h2>文件</h2><table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "".join(rows) + "</table>")
 
+    # industrial SPC control charts & Nelson rule alerts when spec limits are configured (P2 M2.2)
+    specs_map = spc_specs
+    if specs_map is None and (out / "spc_spec.json").is_file():
+        try:
+            specs_map = json.loads((out / "spc_spec.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            specs_map = None
+    if specs_map and not res.empty:
+        from vexel.batch.spc import SpcSpec, analyze_spc, render_spc_svg
+
+        spc_blocks: list[str] = []
+        for metric_col, cfg in specs_map.items():
+            if metric_col not in res.columns:
+                continue
+            vals = pd.to_numeric(res[metric_col], errors="coerce").dropna().to_numpy(dtype=float)
+            if vals.size < 2:
+                continue
+            spec = SpcSpec(
+                metric=metric_col,
+                unit=str(cfg.get("unit", "")),
+                usl=cfg.get("usl"),
+                lsl=cfg.get("lsl"),
+                target=cfg.get("target"),
+                subgroup_size=int(cfg.get("subgroup_size", 1)),
+            )
+            rep = analyze_spc(vals, spec)
+            svg = render_spc_svg(rep)
+            cap = (
+                f"<table><tr><th>图表</th><th>CL</th><th>UCL / LCL</th><th>Cp / Cpk</th><th>Pp / Ppk</th><th>良率</th><th>状态</th></tr>"
+                f"<tr><td>{_e(rep.chart_type)}</td><td>{_fmt(rep.cl)}</td><td>{_fmt(rep.ucl)} / {_fmt(rep.lcl)}</td>"
+                f"<td>{_fmt(rep.cp)} / {_fmt(rep.cpk)}</td><td>{_fmt(rep.pp)} / {_fmt(rep.ppk)}</td>"
+                f"<td>{rep.yield_rate * 100:.2f}%</td><td>{'受控' if rep.in_control else '失控'}</td></tr></table>"
+            )
+            v_html = ""
+            if rep.violations:
+                v_rows = "".join(
+                    f"<tr><td>Rule {v.rule}</td><td>#{v.index + 1}</td><td>{_e(v.description)}</td></tr>"
+                    for v in rep.violations
+                )
+                v_html = f'<div class="notes"><strong>Nelson 失控告警（{len(rep.violations)}）</strong><table><tr><th>规则</th><th>点位</th><th>说明</th></tr>{v_rows}</table></div>'
+            spc_blocks.append(f"<section class='metric'><h3>SPC · {_e(metric_col)}</h3>{svg}{cap}{v_html}</section>")
+        if spc_blocks:
+            body.append("<h2>统计过程控制（SPC）</h2>" + "".join(spc_blocks))
+
     body.append('<h2>方法</h2><div class="methods">' + "".join(f"<p>{_e(t)}</p>" for t in zh) + "</div>")
     body.append('<details class="methods"><summary>Methods (English)</summary>' + "".join(f"<p>{_e(t)}</p>" for t in en) + "</details>")
     env = record.get("environment", {})
@@ -274,10 +327,10 @@ def build_report(out: Path, design: Design, a: Analysis, record: dict[str, Any],
             f"<title>Vexel 批量分析</title><style>{CSS}{extra}</style></head><body><main>{''.join(body)}</main></body></html>")  # fmt: skip
 
 
-def write_all(out: Path, design: Design, a: Analysis) -> None:
+def write_all(out: Path, design: Design, a: Analysis, *, spc_specs: dict[str, dict[str, Any]] | None = None) -> None:
     record = json.loads((out / "batch.json").read_text(encoding="utf-8"))
     zh, en = batch_methods(out, design, a, record)
     (out / "methods_zh.txt").write_text("\n\n".join(zh) + "\n", encoding="utf-8")
     (out / "methods_en.txt").write_text("\n\n".join(en) + "\n", encoding="utf-8")
     (out / "reproduce.py").write_text(reproduce_script(design, record), encoding="utf-8")
-    (out / "report.html").write_text(build_report(out, design, a, record, zh, en), encoding="utf-8")
+    (out / "report.html").write_text(build_report(out, design, a, record, zh, en, spc_specs=spc_specs), encoding="utf-8")

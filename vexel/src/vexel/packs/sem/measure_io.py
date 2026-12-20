@@ -157,6 +157,28 @@ def export_xlsx(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, 
                 continue
             df = t[name]
             (df if len(df) else pd.DataFrame({"": []})).to_excel(xw, sheet_name=sheet, index=False)
+        sha = ms.image.get("sha256")
+        if sha:
+            ap = audit_path(str(sha))
+            if ap.is_file():
+                from vexel.engine.audit import read_audit_log, verify_audit_log
+
+                av = verify_audit_log(ap)
+                entries = read_audit_log(ap)
+                audit_rows = [
+                    {
+                        "verified": av.ok,
+                        "seq": e.seq,
+                        "utc_ts": e.utc_ts,
+                        "actor": e.actor,
+                        "action": e.action,
+                        "target": e.target,
+                        "reason": e.reason,
+                        "entry_hash": e.entry_hash,
+                    }
+                    for e in entries
+                ] or [{"verified": av.ok, "error": av.error or ""}]
+                pd.DataFrame(audit_rows).to_excel(xw, sheet_name="审计", index=False)
     return path
 
 
