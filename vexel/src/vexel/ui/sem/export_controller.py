@@ -41,6 +41,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.theme import set_tone
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.quick_prep import PreprocessSummaryBar, QuickPrepStrip
 from vexel.ui.sem.common import (
@@ -57,6 +58,7 @@ from vexel.ui.sem.common import (
     SLOW,
     SOURCES,
     STATE_COLOURS,
+    STATE_TONES,
     STEPS,
     SYNTHETIC_ONLY,
     TOOLS,
@@ -117,7 +119,8 @@ class SemExportMixin:
         key = "confirmed" if cal.crop_confirmed else "pending"
         text += " · " + (tr("已确认") if cal.crop_confirmed else tr("待确认"))
         self.bar_state.setText(text)
-        self.bar_state.setStyleSheet(f"color: {STATE_COLOURS[key]}; font-weight: 600;")
+        self.bar_state.setStyleSheet("font-weight: 600;")
+        set_tone(self.bar_state, STATE_TONES[key])
         self.bar_confirm_btn.setVisible(not cal.crop_confirmed)
         self.bar_confirm_btn.setText(tr("确认分界线") if cal.crop_rows else tr("确认没有信息栏"))
         adjusting = self.bar_adjust_btn.isChecked()

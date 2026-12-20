@@ -46,6 +46,7 @@ VENDORS = {
 }
 SOURCES = {"metadata": tr("仪器元数据"), "databar": tr("信息栏比例尺识别"), "manual": tr("手动"), "none": tr("无")}
 STATE_COLOURS = {"confirmed": "#16a34a", "pending": "#d97706", "none": "#dc2626"}
+STATE_TONES = {"confirmed": "good", "pending": "warn", "none": "bad"}  # theme.set_tone: follows the theme
 TOOLS = [
     ("pan", tr("选择"), "V"),
     ("outline", tr("点选轮廓"), "S"),

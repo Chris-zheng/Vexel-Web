@@ -127,6 +127,11 @@ QLabel#emptyTitle {{ font-size: 20px; font-weight: 650; }}
 QLabel#cardValue {{ font-size: 22px; font-weight: 650; }}
 QFrame#card, QLabel#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; }}
 QLabel#card {{ padding: 8px 10px; }}
+QLabel[tone="good"] {{ color: {c['good']}; }}
+QLabel[tone="warn"] {{ color: {c['warn']}; }}
+QLabel[tone="bad"] {{ color: {c['bad']}; }}
+QLabel[tone="accent"] {{ color: {c['accent']}; }}
+QLabel[tone="muted"] {{ color: {c['muted']}; }}
 QLabel#notes {{ background: {c['warn_soft']}; border-radius: 8px; padding: 8px 10px; }}
 QFrame#guide {{ background: {c['accent_soft']}; border: 1px solid {c['accent_soft2']}; border-radius: 12px; }}
 QLabel#guideTitle {{ font-weight: 650; font-size: 15px; }}
@@ -159,11 +164,15 @@ QToolBar QToolButton:checked, QToolBar QToolButton[active="true"] {{ background:
 QToolBar QToolButton:disabled {{ color: {c['faint']}; background: transparent; }}
 QToolBar QToolButton::menu-indicator {{ subcontrol-position: right center; right: 4px; }}
 
-QPushButton#step {{ border: 1px solid {c['border2']}; border-radius: 13px; padding: 3px 7px; background: {c['surface']}; font-size: 12px; min-height: 16px; }}
-QPushButton#step:hover {{ border-color: {c['accent']}; background: {c['hover']}; }}
-QPushButton#step:checked {{ background: {c['accent']}; color: {c['on_accent']}; border-color: {c['accent']}; font-weight: 600; }}
+QFrame#stepRow {{ border-top: 1px solid {c['border']}; background: transparent; }}
+QFrame#stepRow[open="true"] {{ background: {c['surface2']}; }}
+QPushButton#step {{ border: none; background: transparent; text-align: left; padding: 6px 2px; font-size: 13px; font-weight: 600; color: {c['muted']}; }}
+QPushButton#step:hover {{ color: {c['accent']}; }}
+QPushButton#step:checked {{ color: {c['accent']}; }}
 QPushButton#step[done="true"]:!checked {{ color: {c['good']}; }}
-QPushButton#step[skipped="true"]:!checked {{ color: {c['faint']}; border-style: dashed; }}
+QPushButton#step[skipped="true"]:!checked {{ color: {c['faint']}; }}
+QLabel#stepSummary {{ color: {c['muted']}; font-size: 12px; }}
+QLabel#importStep {{ padding: 6px 2px; }}
 QPushButton#substep {{ border: 1px solid {c['border']}; border-radius: 8px; padding: 3px 8px; background: {c['surface2']}; color: {c['muted']}; font-size: 12px; }}
 QPushButton#substep:checked {{ background: {c['accent_soft2']}; color: {c['accent']}; border-color: {c['accent']}; }}
 
@@ -299,7 +308,42 @@ def qt_translations(app: Any) -> bool:
     return True
 
 
-__all__ = ["DARK", "LIGHT", "apply", "apply_live", "colors", "is_dark", "qt_translations", "stylesheet"]
+__all__ = ["DARK", "LIGHT", "apply", "apply_live", "colors", "is_dark", "on_change", "qt_translations", "set_tone", "stylesheet"]
+
+_listeners: list[tuple[Any, Any]] = []  # (weak reference to the owner, callback) run after a live change of theme
+
+
+def on_change(owner: Any, fn: Any) -> None:
+    """Run ``fn()`` after 视图 → 外观 changes the theme, while ``owner`` (a widget) is alive. For what
+    the stylesheet cannot reach: colours written into rich text or painted from saved values."""
+    import weakref
+
+    _listeners.append((weakref.ref(owner), fn))
+
+
+def _notify() -> None:
+    alive = []
+    for ref, fn in _listeners:
+        if ref() is None:
+            continue
+        try:
+            fn()
+        except RuntimeError:  # the Qt object is gone
+            continue
+        alive.append((ref, fn))
+    _listeners[:] = alive
+
+
+def set_tone(widget: Any, tone: str | None) -> None:
+    """Colour a label by meaning (good, warn, bad, accent, muted) through the stylesheet, so it
+    follows a change of theme. ``None`` takes the tone off."""
+    if widget.property("tone") == tone:
+        return
+    widget.setProperty("tone", tone)
+    st = widget.style()
+    if st is not None:
+        st.unpolish(widget)
+        st.polish(widget)
 
 
 def apply_live(value: str, app: Any = None) -> dict[str, str]:
@@ -317,6 +361,7 @@ def apply_live(value: str, app: Any = None) -> dict[str, str]:
             st.unpolish(w)
             st.polish(w)
         w.update()
+    _notify()
     return c
 
 

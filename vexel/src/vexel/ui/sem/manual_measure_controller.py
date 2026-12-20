@@ -41,6 +41,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.theme import colors
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.quick_prep import PreprocessSummaryBar, QuickPrepStrip
 from vexel.ui.sem.common import (
@@ -816,7 +817,7 @@ class SemManualMeasureMixin:
             self.item_detail.hide()
             return
         head = f"<b>#{v['id']}</b>" + (f" {v['name']}" if v.get("name") else "")
-        body = "".join(f"<tr><td style='color:#8a8f98; padding-right:12px'>{k}</td><td><b>{val}</b></td></tr>" for k, val in rows)
+        body = "".join(f"<tr><td style='color:{colors()['muted']}; padding-right:12px'>{k}</td><td><b>{val}</b></td></tr>" for k, val in rows)
         self.item_detail.setText(f"{head}<table>{body}</table>")
         self.item_detail.show()
 

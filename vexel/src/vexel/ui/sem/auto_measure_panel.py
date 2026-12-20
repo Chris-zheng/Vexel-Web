@@ -41,6 +41,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.theme import colors, set_tone
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.quick_prep import PreprocessSummaryBar, QuickPrepStrip
 from vexel.ui.sem.common import (
@@ -885,12 +886,14 @@ class SemAutoMeasureMixin:
         self.prep_title.setText(tr("预处理") + (tr("（已改）") if prep_changed else ""))
         from vexel.ui.theme import colors
 
-        self.prep_title.setStyleSheet("font-weight: 600;" + (f" color: {colors()['accent']};" if prep_changed else ""))
+        self.prep_title.setStyleSheet("font-weight: 600;")
+        set_tone(self.prep_title, "accent" if prep_changed else None)
         for name, (prm, _w) in self._auto_widgets.items():
             lab = self._auto_labels[name]
             on = name in changed
             lab.setText(("● " if on else "") + tr(prm.label))
-            lab.setStyleSheet(f"font-weight: 600; color: {colors()['accent']};" if on else "")
+            lab.setStyleSheet("font-weight: 600;" if on else "")
+            set_tone(lab, "accent" if on else None)
             lab.setToolTip(tr(f"默认：{self._default_text(prm, pr.params.get(name, prm.default))}"))
         n = len(changed) + int(prep_changed)
         adv = self._advanced()
@@ -1172,7 +1175,7 @@ class SemAutoMeasureMixin:
         usable = plan.recipe is not None and plan.status != "needs_user"
         who = tr("离线规则") if plan.planner == "rules" else (plan.model or plan.planner)
         what = tr(RECIPES[plan.recipe].label) if plan.recipe else tr("无")
-        title = f"<b>{tr(KIND_NAMES.get(fp.kind, fp.kind))}</b> → <b>{what}</b><br><span style='color:#6b7280'>" + tr(
+        title = f"<b>{tr(KIND_NAMES.get(fp.kind, fp.kind))}</b> → <b>{what}</b><br><span style='color:{colors()['muted']}'>" + tr(
             f"识别置信度 {fp.confidence:.2f} · 规划：{who}") + "</span>"
         numbers = []
         if preview is not None and not preview.error and self.ms is not None:
@@ -1493,9 +1496,9 @@ class SemAutoMeasureMixin:
             self.auto_summary_full.setText("<br>".join(values))  # every number under 详细结果
             lines = [head + "&nbsp; " + " · ".join(values[:3])]  # the panel: the first three on one line
             if an.spec.recipe in SYNTHETIC_ONLY:
-                lines.append(f"<span style='color:#b45309'>{tr('这种测量只在合成图像上验收过：请与你们现有的测量结果对照后再使用')}</span>")
+                lines.append(f"<span style='color:{colors()['warn']}'>{tr('这种测量只在合成图像上验收过：请与你们现有的测量结果对照后再使用')}</span>")
             elif an.spec.recipe in PREVIEW_RECIPES:
-                lines.append(f"<span style='color:#b45309'>{tr('预览：新的测量，还没有在真实图像上验收')}</span>")
+                lines.append(f"<span style='color:{colors()['warn']}'>{tr('预览：新的测量，还没有在真实图像上验收')}</span>")
             self.auto_summary.setText("<br>".join(lines))
         self.auto_notes.setText("\n".join(f"• {tr(w)}" for w in an.warnings))
         self.auto_notes.setVisible(bool(an.warnings))

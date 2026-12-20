@@ -10,10 +10,10 @@ style, in the theme's text colour, and in the accent colour when the tool is cho
 from __future__ import annotations
 
 import math
-from typing import Callable
+from typing import Any, Callable
 
 from qtpy.QtCore import QPointF, QRectF, Qt
-from qtpy.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from qtpy.QtGui import QColor, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap
 
 
 def _pen(c: QColor, w: float = 1.7) -> QPen:
@@ -177,20 +177,45 @@ def _pix(name: str, colour: str, scale: int) -> QPixmap:
     return pm
 
 
-def icon(name: str) -> QIcon:
-    """The icon ``name`` in the current theme's colours (normal; checked in the accent colour)."""
-    from vexel.ui.theme import colors
+class _ThemeIconEngine(QIconEngine):
+    """Draws the icon in the colours of the theme in force when it is painted, so an icon made
+    before 视图 → 外观 changes follows the new theme without being made again."""
 
-    c = colors()
-    ic = QIcon()
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.name = name
+
+    def _colour(self, mode: Any, state: Any) -> str:
+        from vexel.ui.theme import colors
+
+        c = colors()
+        if mode == QIcon.Mode.Disabled:
+            return c["faint"]
+        return c["accent"] if state == QIcon.State.On else c["muted"]
+
+    def pixmap(self, size: Any, mode: Any, state: Any) -> QPixmap:  # noqa: D102 - Qt
+        scale = max(1, round(max(size.width(), size.height()) / 24))
+        pm = _pix(self.name, self._colour(mode, state), scale)
+        return pm
+
+    def scaledPixmap(self, size: Any, mode: Any, state: Any, scale: float) -> QPixmap:  # noqa: N802 - Qt
+        return _pix(self.name, self._colour(mode, state), max(1, round(scale * max(size.width(), size.height()) / 24)))
+
+    def paint(self, painter: QPainter, rect: Any, mode: Any, state: Any) -> None:  # noqa: D102 - Qt
+        dpr = painter.device().devicePixelRatioF() if painter.device() is not None else 1.0
+        pm = _pix(self.name, self._colour(mode, state), max(1, round(dpr * max(rect.width(), rect.height()) / 24)))
+        painter.drawPixmap(rect, pm)
+
+    def clone(self) -> QIconEngine:  # noqa: D102 - Qt
+        return _ThemeIconEngine(self.name)
+
+
+def icon(name: str) -> QIcon:
+    """The icon ``name`` in the current theme's colours (normal; checked in the accent colour).
+    It is drawn when painted, so it follows a change of theme."""
     if name not in PAINTERS:
-        return ic
-    for scale in (1, 2):
-        ic.addPixmap(_pix(name, c["muted"], scale), QIcon.Mode.Normal, QIcon.State.Off)
-        ic.addPixmap(_pix(name, c["accent"], scale), QIcon.Mode.Normal, QIcon.State.On)
-        ic.addPixmap(_pix(name, c["accent"], scale), QIcon.Mode.Active, QIcon.State.On)
-        ic.addPixmap(_pix(name, c["faint"], scale), QIcon.Mode.Disabled, QIcon.State.Off)
-    return ic
+        return QIcon()
+    return QIcon(_ThemeIconEngine(name))
 
 
 __all__ = ["PAINTERS", "icon"]

@@ -8,12 +8,18 @@ from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from vexel.i18n import tr
 
-STATUS = {  # plan status -> (label, colour)
-    "ready": ("试运行通过", "#16a34a"),
-    "check": ("通过，有提示", "#d97706"),
-    "needs_user": ("需要你来决定", "#dc2626"),
-    "busy": ("正在规划…", "#6b7280"),
+STATUS = {  # plan status -> (label, theme colour)
+    "ready": ("试运行通过", "good"),
+    "check": ("通过，有提示", "warn"),
+    "needs_user": ("需要你来决定", "bad"),
+    "busy": ("正在规划…", "muted"),
 }
+
+
+def _c(key: str) -> str:
+    from vexel.ui.theme import colors
+
+    return colors()[key]
 
 
 def _label(text: str = "", *, wrap: bool = True, rich: bool = False) -> QLabel:
@@ -80,7 +86,7 @@ class PlanCard(QFrame):
 
     def _chip(self, key: str) -> None:
         text, colour = STATUS[key]
-        self.chip.setText(f'<span style="color:{colour}; font-weight:600">● {tr(text)}</span>')
+        self.chip.setText(f'<span style="color:{_c(colour)}; font-weight:600">● {tr(text)}</span>')
 
     def busy(self, text: str) -> None:
         self.title.setText(f"<b>{tr('自动规划')}</b>")
@@ -96,7 +102,7 @@ class PlanCard(QFrame):
         self._chip(status)
         self.numbers.setText(" · ".join(numbers))
         self.numbers.setVisible(bool(numbers))
-        colour = {"✓": "#16a34a", "!": "#d97706", "✗": "#dc2626"}
+        colour = {"✓": _c("good"), "!": _c("warn"), "✗": _c("bad")}
         self.checks.setText("<br>".join(f'<span style="color:{colour.get(m, "inherit")}">{m}</span> {t}' for m, t in checks))
         self.checks.setVisible(bool(checks))
         self._all = reasons
@@ -141,12 +147,16 @@ class CalibrationBanner(QFrame):
         self.button.clicked.connect(self._clicked)
         h.addWidget(self.button)
         self._mode = ""
+        self._text = ""
+        from vexel.ui.theme import on_change
+
+        on_change(self, lambda: self._mode and self.set_state(self._mode, self._text))  # the dot's colour
         self.hide()
 
     def set_state(self, mode: str, text: str) -> None:
         """``mode``: confirmed | pending | none."""
-        self._mode = mode
-        colour = {"confirmed": "#16a34a", "pending": "#d97706", "none": "#dc2626"}[mode]
+        self._mode, self._text = mode, text
+        colour = _c({"confirmed": "good", "pending": "warn", "none": "bad"}[mode])
         bg = {"confirmed": "transparent", "pending": "rgba(217,119,6,0.10)", "none": "rgba(220,38,38,0.08)"}[mode]
         self.setStyleSheet(f"#calBanner {{ background: {bg}; border-bottom: 1px solid palette(mid); }}")
         self.text.setText(f'<span style="color:{colour}">●</span> {text}')

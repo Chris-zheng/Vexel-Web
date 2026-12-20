@@ -286,6 +286,9 @@ class SemPanelBuildersMixin:
         m = menus.addMenu(tr("视图"))
         self.view_menu = m
         m.addAction(self.fit_act)
+        from vexel.ui.view_extras import add_scale_bar_action
+
+        self.scale_bar_act = add_scale_bar_action(m, self, lambda: [self.view])
         m.addAction(self.split_act)
         m.addAction(self.style_act)
         m.addAction(self.wheel_mode_act)
@@ -416,7 +419,7 @@ class SemPanelBuildersMixin:
         b3d.setProperty("done", False)
         b3d.clicked.connect(self._toggle_3d)
         b3d.hide()
-        self.workflow_bar.layout().addWidget(b3d)
+        self.workflow_bar.header_extra(WorkflowStep.SEGMENT).addWidget(b3d)  # 三维 sits in the 分割 row
         self.step_buttons[TAB_3D] = b3d
         return self.workflow_bar
 

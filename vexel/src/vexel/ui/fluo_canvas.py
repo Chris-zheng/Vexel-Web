@@ -143,6 +143,13 @@ class FluoView(QGraphicsView):
         self._last_nuclei: np.ndarray | None = None
         self.overlays_allowed = True  # off while the picture is not the XY image (orthogonal views)
         self._press: QPointF | None = None
+        from vexel.ui.view_extras import ViewExtras
+
+        self.extras = ViewExtras(self)  # scale bar and 回到原始视图
+
+    def set_pixel_size(self, micrometres: float | None) -> None:
+        """The scale bar's pixel size (µm per pixel); None hides it."""
+        self.extras.set_pixel_size(micrometres * 1e-6 if micrometres else None)
 
     def set_composite(self, rgb: np.ndarray) -> None:
         first = self.shape is None or self.shape != rgb.shape[:2]
@@ -226,10 +233,21 @@ class FluoView(QGraphicsView):
     def fit(self) -> None:
         if self.shape is not None:
             self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            self.extras.fitted()
 
     def wheelEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         f = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
         self.scale(f, f)
+        self.extras.changed()
+
+    def drawForeground(self, painter: Any, rect: Any) -> None:  # noqa: N802 - Qt
+        super().drawForeground(painter, rect)
+        self.extras.paint(painter)
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802 - Qt
+        super().scrollContentsBy(dx, dy)
+        if hasattr(self, "extras"):
+            self.extras.changed()
 
     def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self.fit()
@@ -244,6 +262,8 @@ class FluoView(QGraphicsView):
 
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         super().resizeEvent(event)
+        if hasattr(self, "extras"):
+            self.extras.changed()
 
 
 __all__ = ["DEFAULT_FILL_ALPHA", "FluoView", "INSTANCE_PALETTE", "auto_range", "composite", "hex_rgb", "mask_overlay_rgba", "outline_rgba"]

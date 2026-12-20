@@ -1,5 +1,13 @@
 # 更新记录
 
+## Unreleased
+
+**For testers**
+- SEM: the side panel is an accordion. Each step is one row, and only the current step is open, its page under its row. A folded row gives one line of what the step did: the file and its size, the calibration and data bar, the number of measurements, and "检测到 37 个 · 32 个完整 · 5 个被边缘截断" after segmentation.
+- 荧光细胞: the right panel has three steps, ① 图像, ② 分析 and ③ 结果, one open at a time. Opening an image opens ① when the bit depth must be chosen, otherwise ②; a run opens ③. Folded steps give one line (size and channels, workflow and method, cell counts).
+- Both windows: a scale bar in the image's bottom-left corner that follows the zoom (视图 → 显示比例尺), and a 回到原始视图 button once the view is zoomed or moved. The SEM status bar also gives the grey value under the pointer.
+- 视图 → 外观 now also re-colours toolbar icons, coloured status text and the calibration banner at once.
+
 ## 0.8.0b3 — third 0.8 tester build (2026-12-20)
 
 Everything since 0.8.0b2 (2026-12-04). The sections after this one, down to the 0.8.0b2 line, give the details of the larger changes.

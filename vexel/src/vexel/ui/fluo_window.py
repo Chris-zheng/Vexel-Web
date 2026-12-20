@@ -37,7 +37,7 @@ from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
 from vexel.ui.info import InfoButton, with_info
 from vexel.ui.task_bar import TaskBar
-from vexel.ui.theme import colors
+from vexel.ui.theme import colors, set_tone
 from vexel.ui.visual_tokens import DEFAULT_MASK_FILL_OPACITY
 from vexel.ui.widgets import heading, muted
 
@@ -216,6 +216,9 @@ class FluoWindow(QMainWindow):
         fit = vm.addAction(tr("适合窗口"))
         fit.setShortcut("Ctrl+0")
         fit.triggered.connect(lambda: self.view.fit())
+        from vexel.ui.view_extras import add_scale_bar_action
+
+        self.scale_bar_act = add_scale_bar_action(vm, self, lambda: [self.view])
 
     def _snapshot_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
@@ -324,14 +327,22 @@ class FluoWindow(QMainWindow):
         split.addWidget(left)
 
         panel = QWidget()
-        pl = QVBoxLayout(panel)
-        pl.setSpacing(10)
-        # the image (its channels are layers in the 图层 panel on the left)
-        box, self.channels_info = with_info(heading(tr("图像")), tr(
+        outer = QVBoxLayout(panel)
+        outer.setSpacing(6)
+        from vexel.ui.section import Accordion, Section
+
+        # three steps, one open at a time (U4): ① the image, ② the analysis, ③ the results
+        self.step_image = Section("fluo_image", "① 图像", default_open=True, remember=False, info=tr(
             "每个通道是左侧图层面板里的一层，用自己的颜色叠加显示；眼睛决定是否显示。选中一个通道，可以改颜色、"
             "“用途”（哪个是细胞核染色 DAPI、Hoechst，哪个是胞质或细胞膜，用来找细胞边界，其余是要测量的标记）、"
             "显示范围和伽马。显示范围和伽马只影响显示，不影响测量。"))  # fmt: skip
-        pl.addWidget(box)
+        self.step_analysis = Section("fluo_analysis", "② 分析", remember=False)
+        self.step_results = Section("fluo_results", "③ 结果", remember=False)
+        for sec in (self.step_image, self.step_analysis, self.step_results):
+            sec.setObjectName("accordionStep")
+            outer.addWidget(sec)
+        self.steps = Accordion([self.step_image, self.step_analysis, self.step_results])
+        pl = self.step_image.body
         self.image_label = muted("")
         self.image_label.setWordWrap(True)
         pl.addWidget(self.image_label)
@@ -363,7 +374,7 @@ class FluoWindow(QMainWindow):
         pl.addWidget(self.bit_row)
         self.bit_hint = QLabel()
         self.bit_hint.setWordWrap(True)
-        self.bit_hint.setStyleSheet(f"color: {colors()['warn']};")
+        set_tone(self.bit_hint, "warn")
         self.bit_hint.hide()
         pl.addWidget(self.bit_hint)
         self._file_saturation: float | None = None
@@ -371,6 +382,8 @@ class FluoWindow(QMainWindow):
         self._build_layer_dock()
 
         # workflows
+        pl = self.step_analysis.body
+        pl.setSpacing(8)
         pl.addWidget(heading(tr("工作流程")))
         wf = QGridLayout()
         self.workflow_buttons: dict[str, QPushButton] = {}
@@ -482,10 +495,10 @@ class FluoWindow(QMainWindow):
         pl.addWidget(self.run_button)
 
         # results
-        pl.addWidget(heading(tr("结果")))
+        pl = self.step_results.body
         self.notes_label = QLabel("")
         self.notes_label.setWordWrap(True)
-        self.notes_label.setStyleSheet(f"color: {colors()['warn']};")
+        set_tone(self.notes_label, "warn")
         pl.addWidget(self.notes_label)
         self.summary_table = QTableWidget(0, 2)
         self.summary_table.setHorizontalHeaderLabels([tr("项目"), tr("数值")])
@@ -501,7 +514,7 @@ class FluoWindow(QMainWindow):
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self._export_dialog)
         pl.addWidget(self.export_button)
-        pl.addStretch(1)
+        outer.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setWidget(panel)
@@ -584,6 +597,7 @@ class FluoWindow(QMainWindow):
         self._build_channel_rows()
         self._fill_channel_combos()
         px = f"{img.pixel_size:.4g} µm" if img.pixel_size else tr("未标定")
+        self.view.set_pixel_size(img.pixel_size)
         if img.stack is not None:
             z = tr(f"，{img.z_planes} 层 z-stack") + (tr(f"（z 间距 {img.z_step:.3g} µm）") if img.z_step else tr("（z 间距未知）"))
         else:
@@ -597,10 +611,44 @@ class FluoWindow(QMainWindow):
         )
         self._setup_bit_depth(img)
         sat = [img.names[q.channel] for q in channel_qc(img.channels, img.saturation) if q.saturated]
-        if self.bit_hint.isVisible():
-            self.statusBar().showMessage(tr("文件没有记录相机位深：请在左侧“相机位深”里选，饱和的像素才能标出"))
+        self._update_step_summaries()
+        if not self.bit_hint.isHidden():
+            self.steps.open("fluo_image")
+            self.statusBar().showMessage(tr("文件没有记录相机位深：请在 ① 图像 的“相机位深”里选，饱和的像素才能标出"))
             return
+        self.steps.open("fluo_analysis")
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
+
+    def _update_step_summaries(self) -> None:
+        """One line per folded step: the image, the workflow and method, the cell counts."""
+        if not hasattr(self, "steps"):
+            return
+        img = self.img
+        if img is None:
+            for key in ("fluo_image", "fluo_analysis", "fluo_results"):
+                self.steps.set_summary(key, "")
+            return
+        parts = [f"{img.shape[1]} × {img.shape[0]}", tr(f"{img.n_channels} 通道")]
+        if img.stack is not None:
+            parts.append(tr(f"{img.z_planes} 层"))
+        if not self.bit_hint.isHidden():
+            parts.append(tr("⚠ 位深待选"))
+        elif not self.bit_row.isHidden() and self.bit_combo.currentData():
+            parts.append(tr(f"{self.bit_combo.currentData()} 位"))
+        self.steps.set_summary("fluo_image", " · ".join(parts))
+        res = self.result
+        wf = tr(an.WORKFLOWS[self.workflow].name) if self.workflow else ""
+        if wf and res is not None:
+            wf += " · " + self._method_name(res.segmentation.used)
+        self.steps.set_summary("fluo_analysis", wf)
+        text = ""
+        if res is not None:
+            sm = res.summary
+            n, cut = int(sm.get("cells") or 0), int(sm.get("at_border") or 0)
+            text = tr(f"{n} 个细胞 · {n - cut} 个完整 · {cut} 个被边缘截断") if cut else tr(f"{n} 个细胞")
+            if self._stale:
+                text += " · " + tr("设置已改，需重新运行")
+        self.steps.set_summary("fluo_results", text)
 
     def _setup_bit_depth(self, img: FluoImage) -> None:
         """Integer images deeper than 8 bit: offer the camera bit depth. When the file does not
@@ -636,7 +684,7 @@ class FluoWindow(QMainWindow):
             return
         bits = self.bit_combo.currentData()
         self.img.saturation = float(2**bits - 1) if bits else self._file_saturation
-        self.bit_hint.setVisible(False if bits else self.bit_hint.isVisible())
+        self.bit_hint.setVisible(False if bits else not self.bit_hint.isHidden())
         for i, row in enumerate(self.channel_rows):  # the histograms mark the saturation level
             row["hist"].set_image(self.img.channels[i], saturation=self.img.saturation, auto=False)
             row["hist"].set_window(self.ranges[i][0], self.ranges[i][1], 1.0, emit=False)
@@ -645,6 +693,7 @@ class FluoWindow(QMainWindow):
         if self.result is not None:
             self._stale = True
             self.notes_label.setText(tr("相机位深已改变：点“运行”更新结果"))
+        self._update_step_summaries()
 
     def _build_channel_rows(self) -> None:
         """One layer per channel in the 图层 panel: the eye shows or hides it; picked, it shows its
@@ -918,6 +967,7 @@ class FluoWindow(QMainWindow):
             self._refresh_display()
         if self.analyse_combo.currentData() == "plane" and self.result is not None:
             self._stale = True
+            self._update_step_summaries()
             self.statusBar().showMessage(tr("分析用的是运行时的那一层；换了层，要重新运行才会测这一层"))
 
     def _picture_clicked(self, y: int, x: int) -> None:
@@ -1023,6 +1073,7 @@ class FluoWindow(QMainWindow):
             self._refresh_workflow()
             if self.result is not None:
                 self._stale = True
+                self._update_step_summaries()
                 self.notes_label.setText(tr("通道用途已改变：点“运行”更新结果"))
 
     def _unchoose_workflow(self) -> None:
@@ -1054,6 +1105,8 @@ class FluoWindow(QMainWindow):
             self._clear_results()
         self.workflow = key
         self._method_chosen = True
+        self._update_step_summaries()
+        self.steps.open("fluo_analysis")
         for k, b in self.workflow_buttons.items():
             b.setChecked(k == key)
         try:
@@ -1130,6 +1183,7 @@ class FluoWindow(QMainWindow):
             self._refresh_workflow()
             if self.result is not None:
                 self._stale = True
+                self._update_step_summaries()
                 self.notes_label.setText(tr("通道用途已改变：点“运行”更新结果"))
 
     def current_settings(self) -> an.Settings:
@@ -1155,7 +1209,7 @@ class FluoWindow(QMainWindow):
         s.coloc_random = self.random_spin.value()
         s.ring_um = self.ring_spin.value() or None
         s.mad_k = self.mad_spin.value()
-        s.bit_depth_override = self.bit_combo.currentData() if self.bit_row.isVisible() else None
+        s.bit_depth_override = self.bit_combo.currentData() if not self.bit_row.isHidden() else None
         if self.workflow == "spots":
             s.spots = {self.spot_combo.currentText(): self.spot_spin.value()}
         m = self._mixing()
@@ -1281,6 +1335,8 @@ class FluoWindow(QMainWindow):
             after={"cells": res.summary.get("cells"), "dims": res.dims, "segmentation": seg.used},
         )
         self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞（{self._method_name(seg.used)}）"))
+        self._update_step_summaries()
+        self.steps.open("fluo_results")
 
     def _method_name(self, used: str) -> str:
         parts = []
@@ -1362,6 +1418,7 @@ class FluoWindow(QMainWindow):
         self.notes_label.setText("")
         self.export_act.setEnabled(False)
         self.export_button.setEnabled(False)
+        self._update_step_summaries()
 
     # -- export ----------------------------------------------------------------------------------------
 

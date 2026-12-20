@@ -34,6 +34,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import _config_path, tr
+from vexel.ui.theme import set_tone
 from vexel.ui.visual_tokens import (
     DEFAULT_MASK_FILL_OPACITY,
     DEFAULT_OVERLAY_OPACITY,
@@ -265,7 +266,8 @@ class PreferencesDialog(QDialog):
             self._key_edits[action_id] = ed
         kv.addWidget(self.key_table, 1)
         self.conflict_label = QLabel("")
-        self.conflict_label.setStyleSheet("color: #dc2626; font-weight: 600;")
+        self.conflict_label.setStyleSheet("font-weight: 600;")
+        set_tone(self.conflict_label, "bad")
         self.conflict_label.setWordWrap(True)
         self.conflict_label.hide()
         kv.addWidget(self.conflict_label)

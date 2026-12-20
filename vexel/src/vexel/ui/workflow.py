@@ -133,10 +133,17 @@ class WorkflowState:
 
 
 class WorkflowBar(QFrame):
-    """Five-step clickable non-blocking stepper bar + contextual Preprocess breadcrumb.
+    """The SEM side panel as an accordion (U4): one row per step, only the current step open.
 
-    Top row:    ① 导入 ✓   [② 预处理] [③ 测量] [④ 分割] [⑤ 报告]
-    Sub-row:    标定 ✓  ·  信息栏  ·  图像增强  (visible only while on ② 预处理)
+        ① 导入 ✓        a.tif · 800 × 600 像素
+        ② 预处理 ✓      4.96 nm/像素 · 信息栏已确认
+        ③ 测量          ← the current step: its page (``set_body``) opens under its row
+          [page]
+        ④ 分割          检测到 22 个 · 21 个完整 · 1 个被边缘截断
+        ⑤ 报告
+
+    A folded row shows one line of what the step did (``set_summary``). While ② 预处理 is open,
+    a second line under its row switches between 标定 · 信息栏 · 图像增强.
     """
 
     step_clicked = Signal(int)  # WorkflowStep value
@@ -145,19 +152,20 @@ class WorkflowBar(QFrame):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
         self.setObjectName("workflowBar")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 5, 6, 4)
-        lay.setSpacing(3)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(0)
 
         self.buttons: dict[WorkflowStep, QPushButton] = {}
+        self.rows: dict[WorkflowStep, QFrame] = {}
+        self.summaries: dict[WorkflowStep, QLabel] = {}
+        self._extras: dict[WorkflowStep, QHBoxLayout] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
+        self._body: Any = None
+        self._active = WorkflowStep.IMPORT
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(3)
-
-        # Step ① Import is rendered as a compact clickable step link (avoids duplicating toolbar's 打开…)
+        # Step ① Import is a link (opening is the toolbar's 打开…; the link opens another image)
         self.import_link = QLabel()
         self.import_link.setObjectName("importStep")
         self.import_link.setTextFormat(Qt.TextFormat.RichText)
@@ -165,32 +173,11 @@ class WorkflowBar(QFrame):
         self.import_link.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_link.setToolTip(tr(WORKFLOW_TIPS[WorkflowStep.IMPORT]))
         self.import_link.linkActivated.connect(lambda _href: self.step_clicked.emit(int(WorkflowStep.IMPORT)))
-        top.addWidget(self.import_link)
-
-        for step in (
-            WorkflowStep.PREPROCESS,
-            WorkflowStep.MEASURE,
-            WorkflowStep.SEGMENT,
-            WorkflowStep.REPORT,
-        ):
-            btn = QPushButton(tr(WORKFLOW_LABELS[step]))
-            btn.setObjectName("step")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(tr(WORKFLOW_TIPS[step]))
-            btn.setProperty("done", False)
-            btn.setProperty("skipped", False)
-            btn.clicked.connect(lambda _c=False, s=int(step): self.step_clicked.emit(s))
-            self._group.addButton(btn)
-            self.buttons[step] = btn
-            top.addWidget(btn)
-        top.addStretch(1)
-        lay.addLayout(top)
 
         self.prep_subbar = QFrame()
         self.prep_subbar.setObjectName("prepSubbar")
         sub = QHBoxLayout(self.prep_subbar)
-        sub.setContentsMargins(2, 1, 2, 0)
+        sub.setContentsMargins(22, 0, 8, 4)
         sub.setSpacing(4)
         self.prep_links = QLabel()
         self.prep_links.setObjectName("prepLinks")
@@ -201,7 +188,88 @@ class WorkflowBar(QFrame):
         self.prep_links.linkActivated.connect(lambda href: self.substep_clicked.emit(int(href)))
         sub.addWidget(self.prep_links)
         sub.addStretch(1)
-        lay.addWidget(self.prep_subbar)
+
+        for step in WORKFLOW_ORDER:
+            row = QFrame()
+            row.setObjectName("stepRow")
+            rv = QVBoxLayout(row)
+            rv.setContentsMargins(0, 0, 0, 0)
+            rv.setSpacing(0)
+            head = QHBoxLayout()
+            head.setContentsMargins(8, 2, 8, 2)
+            head.setSpacing(6)
+            if step == WorkflowStep.IMPORT:
+                head.addWidget(self.import_link)
+            else:
+                btn = QPushButton(tr(WORKFLOW_LABELS[step]))
+                btn.setObjectName("step")
+                btn.setCheckable(True)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setToolTip(tr(WORKFLOW_TIPS[step]))
+                btn.setProperty("done", False)
+                btn.setProperty("skipped", False)
+                btn.clicked.connect(lambda _c=False, s=int(step): self.step_clicked.emit(s))
+                self._group.addButton(btn)
+                self.buttons[step] = btn
+                head.addWidget(btn)
+            extra = QHBoxLayout()
+            extra.setSpacing(4)
+            head.addLayout(extra)
+            self._extras[step] = extra
+            summary = QLabel("")
+            summary.setObjectName("stepSummary")
+            summary.setMinimumWidth(1)  # long summaries are cut, the panel keeps its width
+            summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            head.addWidget(summary, 1)
+            self.summaries[step] = summary
+            rv.addLayout(head)
+            if step == WorkflowStep.PREPROCESS:
+                rv.addWidget(self.prep_subbar)
+            self.rows[step] = row
+            self._lay.addWidget(row)
+        self._lay.addStretch(0)
+
+    def header_extra(self, step: WorkflowStep) -> QHBoxLayout:
+        """A place for small buttons in ``step``'s row, after its name (e.g. 三维 under 分割)."""
+        return self._extras[step]
+
+    def set_body(self, widget: Any) -> None:
+        """The pages of the steps (a stack): shown under the current step's row."""
+        self._body = widget
+        self._place_body()
+
+    def _place_body(self) -> None:
+        if self._body is None:
+            return
+        self._lay.removeWidget(self._body)
+        at = self._lay.indexOf(self.rows[self._active]) + 1
+        self._lay.insertWidget(at, self._body, 1)
+
+    def set_summary(self, step: WorkflowStep, text: str) -> None:
+        """One line of what ``step`` did, shown while its row is folded (full text on hover)."""
+        lab = self.summaries[step]
+        lab.setToolTip(text)
+        lab.setProperty("full", text)
+        self._elide(step)
+
+    def _elide(self, step: WorkflowStep) -> None:
+        lab = self.summaries[step]
+        text = lab.property("full") or ""
+        head = self.import_link if step == WorkflowStep.IMPORT else self.buttons[step]
+        used = head.sizeHint().width() + 16 + 12  # margins and spacing of the row
+        extra = self._extras[step]
+        for i in range(extra.count()):
+            w = extra.itemAt(i).widget()
+            if w is not None and not w.isHidden():
+                used += w.sizeHint().width() + extra.spacing()
+        room = max(40, self.width() - used)
+        lab.setText(lab.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, room))
+        lab.setVisible(bool(text) and step != self._active)
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().resizeEvent(event)
+        for step in WORKFLOW_ORDER:
+            self._elide(step)
 
     def sync(
         self,
@@ -211,12 +279,15 @@ class WorkflowBar(QFrame):
         *,
         has_image: bool,
     ) -> None:
-        """Refresh badges, checked state and preprocess sub-breadcrumb visibility."""
+        """Refresh marks, the open step and the preprocess sub-line."""
+        from vexel.ui.theme import colors
+
+        c = colors()
         active_step = tab_to_workflow(active_tab) if has_image else WorkflowStep.IMPORT
         badges = {"done": " ✓", "skipped": " ↷", "auto": " ●", "idle": ""}
 
         imp_status = state.status_of(WorkflowStep.IMPORT)
-        imp_colour = "#16a34a" if imp_status == "done" else "#475569"
+        imp_colour = c["good"] if imp_status == "done" else c["muted"]
         imp_text = tr(WORKFLOW_LABELS[WorkflowStep.IMPORT]) + badges[imp_status]
         self.import_link.setText(
             f'<a href="import" style="color:{imp_colour};text-decoration:none;font-weight:600;">{imp_text}</a>'
@@ -236,6 +307,18 @@ class WorkflowBar(QFrame):
             if step == active_step and not btn.isChecked():
                 btn.setChecked(True)
 
+        for step, row in self.rows.items():
+            open_ = step == active_step and has_image
+            if row.property("open") != open_:
+                row.setProperty("open", open_)
+                row.style().unpolish(row)
+                row.style().polish(row)
+        if active_step != self._active:
+            self._active = active_step
+            self._place_body()
+        for step in WORKFLOW_ORDER:
+            self._elide(step)
+
         show_sub = has_image and active_step == WorkflowStep.PREPROCESS
         self.prep_subbar.setVisible(show_sub)
         parts: list[str] = []
@@ -243,14 +326,10 @@ class WorkflowBar(QFrame):
             done = bool(sub_done.get(tab, False))
             text = tr(label) + (" ✓" if done else "")
             if tab == active_tab:
-                parts.append(
-                    f'<a href="{tab}" style="color:#0284c7;text-decoration:underline;font-weight:700;">{text}</a>'
-                )
+                parts.append(f'<a href="{tab}" style="color:{c["accent"]};text-decoration:underline;font-weight:700;">{text}</a>')
             else:
-                colour = "#15803d" if done else "#64748b"
-                parts.append(
-                    f'<a href="{tab}" style="color:{colour};text-decoration:none;">{text}</a>'
-                )
+                colour = c["good"] if done else c["muted"]
+                parts.append(f'<a href="{tab}" style="color:{colour};text-decoration:none;">{text}</a>')
         self.prep_links.setText(" &nbsp;·&nbsp; ".join(parts))
 
 

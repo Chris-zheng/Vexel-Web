@@ -303,6 +303,9 @@ class ImageView(QGraphicsView):
 
         self.hud = CanvasHud(self)
         self.toast = ToastBanner(self)
+        from vexel.ui.view_extras import ViewExtras
+
+        self.extras = ViewExtras(self)  # scale bar and 回到原始视图
         self._overlay_text()
         self._prompt_items: list[Any] = []
         self.set_tool("pan")
@@ -397,8 +400,21 @@ class ImageView(QGraphicsView):
 
     def fit(self) -> None:
         self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        if hasattr(self, "extras"):
+            self.extras.fitted()
+
+    def drawForeground(self, painter: Any, rect: Any) -> None:  # noqa: N802 - Qt
+        super().drawForeground(painter, rect)
+        if hasattr(self, "extras"):
+            self.extras.paint(painter)
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802 - Qt
+        super().scrollContentsBy(dx, dy)
+        if hasattr(self, "extras"):
+            self.extras.changed()
 
     def show_calibration(self, cal: Any) -> None:
+        self.extras.set_pixel_size(cal.pixel_size if getattr(cal, "ok", False) else None)
         for item in self.overlay:
             self.scene().removeItem(item)
         self.overlay = []
@@ -687,6 +703,8 @@ class ImageView(QGraphicsView):
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         super().resizeEvent(event)
         self._place_overlay_btn()
+        if hasattr(self, "extras"):
+            self.extras.changed()
 
     def set_bar_editable(self, on: bool) -> None:
         """Let the person drag the scale bar's ends (on the calibration step)."""
@@ -1320,6 +1338,7 @@ class ImageView(QGraphicsView):
             return
         factor = 1.2 if delta_y > 0 else 1 / 1.2
         self.scale(factor, factor)
+        self.extras.changed()
 
     def visible_rect(self) -> tuple[float, float, float, float]:
         """The part of the image on screen: x0, y0, x1, y1 in image pixels."""

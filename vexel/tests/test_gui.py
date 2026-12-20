@@ -2544,3 +2544,127 @@ def test_sem_layer_panel_follows_the_annotations_and_folds_away(app, tmp_path, m
     assert not w2.layer_dock.isVisible()  # folded stays folded
     assert w2.view.auto_style == load_prefs()["overlay_style"]
     w2.close()
+
+
+def test_appearance_changes_at_once_icons_tones_and_banner(app, tmp_path, monkeypatch):
+    """视图 → 外观 re-themes open windows at once (U7): toolbar icons are drawn in the new theme's
+    colours, labels coloured by meaning (set_tone) follow the stylesheet, and the calibration banner
+    re-colours its dot."""
+    from qtpy.QtCore import QSize
+    from qtpy.QtGui import QPalette
+
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui import theme
+    from vexel.ui.icons import icon
+    from vexel.ui.sem_window import SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("VEXEL_THEME", raising=False)
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.show()
+    assert w.open_path(p, wait=True)
+    ic = icon("open")
+
+    def ink() -> set[str]:
+        img = ic.pixmap(QSize(24, 24)).toImage()
+        return {img.pixelColor(x, y).name() for x in range(24) for y in range(24) if img.pixelColor(x, y).alpha() == 255}
+
+    try:
+        for choice, tokens in (("dark", theme.DARK), ("light", theme.LIGHT), ("dark", theme.DARK)):
+            theme.apply_live(choice, app)
+            app.processEvents()
+            assert tokens["muted"] in ink(), (choice, ink())
+            tone = w.state.property("tone")  # the calibration state line, coloured by set_tone
+            assert tone in ("good", "warn", "bad")
+            assert w.state.palette().color(QPalette.ColorRole.WindowText).name() == tokens[tone]
+            if w.banner._mode:
+                tone = {"confirmed": "good", "pending": "warn", "none": "bad"}[w.banner._mode]
+                assert tokens[tone] in w.banner.text.text()
+    finally:
+        theme.apply(app, dark=False)
+        _dispose(w)
+
+
+def test_scale_bar_fit_button_and_sem_grey_value(app, tmp_path, monkeypatch):
+    """U5: a round scale bar follows the zoom (1, 2 or 5 × 10^k, about 100 screen pixels);
+    回到原始视图 shows only away from the whole picture and fits it again; 视图 → 显示比例尺 hides
+    the bar and is remembered; the SEM status bar gives the grey value under the pointer."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import SemWindow
+    from vexel.ui.view_extras import length_text, nice_length
+
+    assert [nice_length(v / 100) for v in (1e-6, 1.6e-7, 3.4e-7, 6.5e-9)] == pytest.approx([1e-6, 2e-7, 5e-7, 5e-9])
+    assert (length_text(2e-7), length_text(5e-6), length_text(1e-3)) == ("200 nm", "5 µm", "1 mm")
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1300, 860)
+    w.show()
+    assert w.open_path(p, wait=True)
+    app.processEvents()
+    ex = w.view.extras
+    length, px = ex.bar()
+    assert ex.pixel_m == pytest.approx(4e-9) and 50 <= px <= 200
+    assert not ex.fit_btn.isVisible()
+    w.view.scale(2.0, 2.0)
+    ex.changed()
+    length2, px2 = ex.bar()
+    assert length2 < length and 50 <= px2 <= 200 and ex.fit_btn.isVisible()
+    ex.fit_btn.click()
+    app.processEvents()
+    assert not ex.fit_btn.isVisible() and ex.bar()[0] == length
+    w.scale_bar_act.setChecked(False)
+    assert ex.bar() is None
+    w2 = SemWindow()
+    assert not w2.scale_bar_act.isChecked() and not w2.view.extras.show_scale_bar  # remembered
+    w.scale_bar_act.setChecked(True)
+    w._hover(10.0, 20.0)
+    g = w.image[20, 10]
+    assert f"灰度 {float(g):.0f}" in w.statusBar().currentMessage()
+    _dispose(w2)
+    _dispose(w)
+
+
+def test_sem_side_panel_is_an_accordion_with_counts(app, tmp_path, monkeypatch):
+    """U4: one row per step; only the current step's page is open, under its row (rows after it
+    follow the page); a folded row shows one line: the file, the calibration, the object counts."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_window import SemWindow
+    from vexel.ui.workflow import TAB_AUTO, TAB_REPORT, WorkflowStep
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.resize(1300, 860)
+    w.show()
+    w._sync = True
+    assert w.open_path(p, wait=True)
+    bar, lay = w.workflow_bar, w.workflow_bar.layout()
+
+    def order() -> list[str]:
+        names = {id(r): s.name for s, r in bar.rows.items()}
+        names[id(w.tabs)] = "PAGE"
+        return [names[id(lay.itemAt(i).widget())] for i in range(lay.count()) if lay.itemAt(i).widget() is not None]
+
+    assert order()[:3] == ["IMPORT", "PREPROCESS", "PAGE"]
+    assert "a.tif" in bar.summaries[WorkflowStep.IMPORT].text() and "400 × 360" in bar.summaries[WorkflowStep.IMPORT].text()  # with its data bar
+    assert not bar.summaries[WorkflowStep.PREPROCESS].isVisible()  # the open step shows its page, not a line
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    w._update_steps()
+    assert order() == ["IMPORT", "PREPROCESS", "MEASURE", "SEGMENT", "PAGE", "REPORT"]
+    assert "nm/" in bar.summaries[WorkflowStep.PREPROCESS].text() and bar.summaries[WorkflowStep.PREPROCESS].isVisible()
+    assert w.choose_method("particles")
+    w.run_analysis()
+    for _ in range(200):
+        app.processEvents()
+        if w.analyses:
+            break
+    w.tabs.setCurrentIndex(TAB_REPORT)
+    w._update_steps()
+    seg = bar.summaries[WorkflowStep.SEGMENT].toolTip()
+    assert seg.startswith("检测到 ") and order()[-1] == "PAGE"
+    _dispose(w)

@@ -5,14 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from qtpy.QtCore import Qt, QThread, QTimer
 from qtpy.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from vexel.i18n import tr
+from vexel.ui.theme import set_tone
 from vexel.ui.sem.common import (
     EXTRA_STEPS,
     SOURCES,
     STATE_COLOURS,
+    STATE_TONES,
     VENDORS,
     _CalibrateJob,
     _RecommendJob,
@@ -144,7 +147,8 @@ class SemCalibrationMixin:
             self.pixel.setText(tr("未标定"))
             key, text = "none", tr(cal.reason) + tr("。在未标定前，测量以像素为单位。")
         self.state.setText(text)
-        self.state.setStyleSheet(f"color: {STATE_COLOURS[key]}; font-weight: 600;")
+        self.state.setStyleSheet("font-weight: 600;")
+        set_tone(self.state, STATE_TONES[key])
         lines = []
         self.bar_len.setText(cal.label.replace("μ", "µ") if cal.label else "")
         self._show_bar_length()
@@ -468,10 +472,14 @@ class SemCalibrationMixin:
                 self.view.show_hover_shape(None)
             return
         text = tr(f"x {x:.0f}, y {y:.0f} 像素")
+        g = self.image[int(y), int(x)]
+        g = float(np.mean(g)) if np.ndim(g) else float(g)
+        gray = f"{g:.0f}" if g == int(g) or abs(g) >= 100 else f"{g:.3g}"
         if self.cal is not None and self.cal.ok:
             from vexel.packs.sem.calibrate import format_length
 
             text += f"  ({format_length(x * self.cal.pixel_size)}, {format_length(y * (self.cal.pixel_size_y or self.cal.pixel_size))})"
+        text += "  " + tr(f"灰度 {gray}")
         if self.view.tool == "pan" and self.view.layer_shown("auto"):
             hit = self._object_at(x, y, max_shapes=200)
             if hit != self._hover_row:

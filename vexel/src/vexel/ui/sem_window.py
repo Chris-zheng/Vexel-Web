@@ -262,9 +262,8 @@ class SemWindow(
         spv.addWidget(self.start_btn)
         spv.addStretch(1)
         sv.addWidget(self.start_panel, 1)
-        self.step_bar = self._build_steps()
-        sv.addWidget(self.step_bar)
-        sv.addWidget(self.tabs, 1)
+        self.step_bar = self._build_steps()  # the accordion: one row per step, the current step's page under its row
+        sv.addWidget(self.step_bar, 1)
         for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像增强"), self._build_processing),
                              (tr("测量"), self._build_measurements), (tr("分割"), self._build_auto), (tr("报告"), self._build_report),
                              (tr("三维"), self._build_3d)):  # fmt: skip
@@ -276,7 +275,8 @@ class SemWindow(
             build(v)
             v.addStretch(1)
             self.tabs.addTab(scroll, title)
-        self.tabs.tabBar().hide()  # the step bar above chooses the page
+        self.tabs.tabBar().hide()  # the step rows choose the page
+        self.workflow_bar.set_body(self.tabs)
         self.nav_bar = self._build_nav()
         sv.addWidget(self.nav_bar)
         self.tabs.currentChanged.connect(self._step_shown)
@@ -625,6 +625,8 @@ class SemWindow(
 
         sub_done = {TAB_CALIBRATION: cal_done, TAB_DATABAR: bar_done, TAB_PROCESSING: proc_done}
         self.workflow_bar.sync(self.workflow, self.tabs.currentIndex(), sub_done, has_image=self.path is not None)
+        for step, text in self._step_summaries().items():
+            self.workflow_bar.set_summary(step, text)
         self.step_buttons[TAB_3D].setVisible(self.tabs.isTabVisible(TAB_3D))
         self.step_bar.setVisible(self.path is not None)
         if hasattr(self, "nav_bar"):
@@ -632,6 +634,51 @@ class SemWindow(
         self._update_prep_summary()
 
     _reported = False
+
+    def _step_summaries(self) -> dict[WorkflowStep, str]:
+        """One line per step for its folded row: what it did (counts), or nothing yet."""
+        out = {step: "" for step in WorkflowStep}
+        if self.path is None:
+            return out
+        img = self.image
+        size = f" · {img.shape[1]} × {img.shape[0]} " + tr("像素") if img is not None else ""
+        out[WorkflowStep.IMPORT] = f"{self.path.name}{size}"
+        cal, ms = self.cal, self.ms
+        prep: list[str] = []
+        if cal is not None:
+            if cal.ok:
+                from vexel.packs.sem.calibrate import format_length
+
+                prep.append(f"{format_length(cal.pixel_size, 3)}/" + tr("像素") + ("" if not cal.needs_confirmation else tr("（待确认）")))
+            else:
+                prep.append(tr("未标定"))
+            if cal.crop_rows is not None:
+                prep.append(tr("信息栏已确认") if cal.crop_confirmed else tr("信息栏待确认"))
+        if ms is not None and ms.processing.active():
+            prep.append(tr(f"{len(ms.processing.active())} 项增强"))
+        out[WorkflowStep.PREPROCESS] = " · ".join(prep)
+        if ms is not None and ms.items:
+            out[WorkflowStep.MEASURE] = tr(f"{len(ms.items)} 项测量")
+        done = [a for a in self.analyses if not getattr(a, "error", None)] if ms is not None else []
+        if done:
+            out[WorkflowStep.SEGMENT] = self._analysis_count(done[-1]) + (" · " + tr(f"共 {len(done)} 次") if len(done) > 1 else "")
+        if self._reported:
+            out[WorkflowStep.REPORT] = tr("已导出")
+        return out
+
+    @staticmethod
+    def _analysis_count(an: Any) -> str:
+        """"检测到 22 个 · 21 个完整 · 1 个被边缘截断" for objects; otherwise the first count."""
+        vals = {k: v for k, _label, v, _kind in an.summary}
+        counts = [(label, v) for k, label, v, kind in an.summary if kind == "count" and k != "at_border" and v is not None]
+        if "at_border" in vals and counts:
+            n, cut = int(counts[0][1] or 0), int(vals["at_border"] or 0)
+            if cut:
+                return tr(f"检测到 {n + cut} 个 · {n} 个完整 · {cut} 个被边缘截断")
+            return tr(f"检测到 {n} 个，都完整")
+        if counts:
+            return f"{tr(counts[0][0])} {counts[0][1]}"
+        return tr("已完成")
 
     def session_state(self) -> SemSessionState:
         """Return a structured read-only snapshot of the current SEM session."""

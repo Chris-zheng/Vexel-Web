@@ -21,6 +21,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.theme import set_tone
 from vexel.ui.widgets import heading, muted
 
 HEADS = {"particles": "颗粒", "droplets": "液滴", "cells": "细胞"}
@@ -50,7 +51,7 @@ class ModelsDialog(QDialog):
         if self.why:
             warn = QLabel(tr(self.why))
             warn.setWordWrap(True)
-            warn.setStyleSheet("color:#b45309")
+            set_tone(warn, "warn")
             v.addWidget(warn)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels([tr("模型"), tr("找什么"), tr("训练数据（许可证）"), tr("商用"), tr("状态")])

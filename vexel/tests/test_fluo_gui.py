@@ -388,14 +388,44 @@ def test_unknown_bit_depth_asks_the_user_and_the_choice_is_used(app):
     w.show()
     w.set_image(from_array(img, list(NAMES)))
     app.processEvents()
-    assert w.bit_row.isVisible() and w.bit_hint.isVisible() and "12" in w.bit_hint.text()
+    assert not w.bit_row.isHidden() and not w.bit_hint.isHidden() and "12" in w.bit_hint.text()
     assert w.img.saturation == 65535.0
     w.bit_combo.setCurrentIndex(w.bit_combo.findData(12))
-    assert w.img.saturation == 4095.0 and not w.bit_hint.isVisible()
+    assert w.img.saturation == 4095.0 and w.bit_hint.isHidden()
     w.choose_workflow("cells") if hasattr(w, "choose_workflow") else w.workflow_buttons["cells"].click()
     assert w.current_settings().bit_depth_override == 12
     # a file that records it: no warning, the row shows where the depth came from
     w.set_image(from_array(img, list(NAMES), bit_depth=12))
     app.processEvents()
-    assert w.bit_row.isVisible() and not w.bit_hint.isVisible() and w.bit_combo.currentData() is None
+    assert not w.bit_row.isHidden() and w.bit_hint.isHidden() and w.bit_combo.currentData() is None
+    w.close()
+
+
+def test_panel_is_an_accordion_with_one_line_per_folded_step(app):
+    """U4: ① 图像 · ② 分析 · ③ 结果, one open at a time. Opening the image opens ① when the bit
+    depth must be chosen, else ②; choosing a workflow opens ②; a run opens ③. A folded step
+    shows one line of what it did."""
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(128, 6, seed=2)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    app.processEvents()
+    assert w.steps.current() == "fluo_image" and not w.step_image.badge.isVisible()  # the bit depth is to choose
+    w.steps.open("fluo_results")
+    assert [s.is_open() for s in w.steps.sections] == [False, False, True]
+    assert "128 × 128" in w.step_image.badge.text() and "位深待选" in w.step_image.badge.text()
+    w.bit_combo.setCurrentIndex(w.bit_combo.findData(12))
+    assert "12 位" in w.step_image.badge.text()
+    w.choose_workflow("cells")
+    assert w.steps.current() == "fluo_analysis" and not w.step_analysis.badge.isVisible()
+    assert w.run(wait=True)
+    app.processEvents()
+    assert w.steps.current() == "fluo_results"
+    n = w.result.summary["cells"]
+    assert w.step_analysis.badge.text().startswith("细胞与强度") and f"{n} 个细胞" == w.steps._summaries["fluo_results"].split(" · ")[0]
+    w.steps.open("fluo_image")
+    assert w.step_results.badge.isVisibleTo(w) and f"{n} 个细胞" in w.step_results.badge.text()
     w.close()

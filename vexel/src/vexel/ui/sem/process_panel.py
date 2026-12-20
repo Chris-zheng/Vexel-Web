@@ -24,6 +24,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.theme import colors
 from vexel.ui.preferences import (
     SENSITIVITY_FACTOR,
     PreferencesDialog,
@@ -186,7 +187,7 @@ class SemProcessMixin:
         frac = float(sat.get("fraction") or 0.0) if self.ms is not None and self.ms.processing.saturation.enabled else 0.0
         show = frac >= 5e-4 and not self.sat_show.isChecked()
         if show:
-            self.sat_badge.setText(f"<a href='show' style='color: #b45309; text-decoration: none; font-weight: 600;'>⚠ {tr('过曝')} {frac:.2%}</a>")
+            self.sat_badge.setText(f"<a href='show' style='color: {colors()['warn']}; text-decoration: none; font-weight: 600;'>⚠ {tr('过曝')} {frac:.2%}</a>")
         self.sat_badge.setVisible(show)
 
     def _show_mask(self) -> None:

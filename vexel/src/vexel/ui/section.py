@@ -39,9 +39,11 @@ def _save(key: str, on: bool) -> None:
 class Section(QWidget):
     toggled = Signal(bool)
 
-    def __init__(self, key: str, title: str, *, info: str = "", default_open: bool = False, parent: QWidget | None = None) -> None:
+    def __init__(self, key: str, title: str, *, info: str = "", default_open: bool = False, remember: bool = True,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.key = key
+        self.remember = remember  # False: an accordion step, opened by the workflow, not remembered
         self._title = tr(title)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 2, 0, 2)
@@ -76,7 +78,7 @@ class Section(QWidget):
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(4)
         outer.addWidget(self.content)
-        on = _states().get(key, default_open)
+        on = _states().get(key, default_open) if remember else default_open
         self.head.blockSignals(True)
         self.head.setChecked(on)
         self.head.blockSignals(False)
@@ -90,7 +92,8 @@ class Section(QWidget):
 
     def _on_toggle(self, on: bool) -> None:
         self._apply(on)
-        _save(self.key, on)
+        if self.remember:
+            _save(self.key, on)
         self.toggled.emit(on)
 
     def is_open(self) -> bool:
@@ -102,6 +105,7 @@ class Section(QWidget):
 
     def set_badge(self, text: str) -> None:
         self.badge.setText(text)
+        self.badge.setToolTip(text)
         self.badge.setVisible(bool(text))
 
     def addWidget(self, w: Any) -> None:  # noqa: N802 - mirrors QLayout
@@ -111,4 +115,43 @@ class Section(QWidget):
         self.body.addLayout(lay)
 
 
-__all__ = ["Section"]
+class Accordion:
+    """Steps as ``Section``s of which only one is open (U4): opening one folds the others; a
+    folded step shows one line of what it did (``set_summary``), the open one its content."""
+
+    def __init__(self, sections: list[Section]) -> None:
+        self.sections = sections
+        self._summaries: dict[str, str] = {}
+        for sec in sections:
+            sec.toggled.connect(lambda on, sec=sec: self._toggled(sec, on))
+        self._refresh()
+
+    def _toggled(self, sec: Section, on: bool) -> None:
+        if on:
+            for other in self.sections:
+                if other is not sec and other.is_open():
+                    other.head.blockSignals(True)
+                    other.head.setChecked(False)
+                    other.head.blockSignals(False)
+                    other._apply(False)
+        self._refresh()
+
+    def open(self, key: str) -> None:
+        for sec in self.sections:
+            if sec.key == key:
+                sec.set_open(True)
+        self._refresh()
+
+    def current(self) -> str | None:
+        return next((s.key for s in self.sections if s.is_open()), None)
+
+    def set_summary(self, key: str, text: str) -> None:
+        self._summaries[key] = text
+        self._refresh()
+
+    def _refresh(self) -> None:
+        for sec in self.sections:
+            sec.set_badge("" if sec.is_open() else self._summaries.get(sec.key, ""))
+
+
+__all__ = ["Accordion", "Section"]
