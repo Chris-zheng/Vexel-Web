@@ -265,13 +265,19 @@ class ChannelQC:
 
 
 def channel_qc(channels: np.ndarray, saturation: float | None) -> list[ChannelQC]:
-    """Per channel: pixels at the camera maximum, noise, signal and their ratio."""
+    """Per channel: pixels/voxels at the camera maximum, noise, signal and their ratio.
+    Supports both 2-D ``(C, Y, X)`` and 3-D ``(C, Z, Y, X)`` channel arrays."""
     out = []
     for i, ch in enumerate(np.asarray(channels, np.float32)):
         sat = float(np.mean(ch >= saturation)) if saturation else 0.0
-        d = np.diff(ch, axis=1)
-        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / np.sqrt(2)
-        sig = float(np.percentile(ch, 99) - np.median(ch))
+        d = np.diff(ch, axis=-1).ravel()
+        if d.size > 4_000_000:
+            d = d[:: d.size // 4_000_000 + 1]
+        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / np.sqrt(2) if d.size else 0.0
+        flat = ch.ravel()
+        if flat.size > 4_000_000:
+            flat = flat[:: flat.size // 4_000_000 + 1]
+        sig = float(np.percentile(flat, 99) - np.median(flat)) if flat.size else 0.0
         out.append(ChannelQC(i, sat, noise, sig, sig / max(noise, 1e-6)))
     return out
 

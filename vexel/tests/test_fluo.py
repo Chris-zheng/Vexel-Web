@@ -35,9 +35,12 @@ def scene():
     return img, truth
 
 
-def _write_ome(path, img, names=NAMES, pixel=0.325):
-    tifffile.imwrite(path, img, ome=True, metadata={"axes": "CYX", "Channel": {"Name": list(names)}, "PhysicalSizeX": pixel,
-                                                    "PhysicalSizeY": pixel, "PhysicalSizeXUnit": "µm", "PhysicalSizeYUnit": "µm"})  # fmt: skip
+def _write_ome(path, img, names=NAMES, pixel=0.325, significant_bits=12):
+    meta = {"axes": "CYX", "Channel": {"Name": list(names)}, "PhysicalSizeX": pixel,
+            "PhysicalSizeY": pixel, "PhysicalSizeXUnit": "µm", "PhysicalSizeYUnit": "µm"}
+    if significant_bits is not None:
+        meta["SignificantBits"] = significant_bits
+    tifffile.imwrite(path, img, ome=True, metadata=meta)
     return path
 
 

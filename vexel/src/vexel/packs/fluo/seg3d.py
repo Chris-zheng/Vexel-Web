@@ -328,10 +328,12 @@ def _surface(mask: np.ndarray, ratio: float) -> float:
 
 
 def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuclei: np.ndarray | None = None,
-               ratio: float = 1.0, pixel_size: float | None = None, z_step: float | None = None):  # fmt: skip
+               ratio: float = 1.0, pixel_size: float | None = None, z_step: float | None = None,
+               saturation: float | None = None):  # fmt: skip
     """One row per cell (see the module docstring). ``channels`` ``(C, Z, Y, X)`` in camera units
     after the corrections; ``ratio`` pixels per z step. Volumes in µm³ when the pixel size and z
-    step are known."""
+    step are known. Flags cells truncated at the XY or Z stack borders (``at_xy_border``,
+    ``at_z_border``, ``at_border``) and, when ``saturation`` is given, saturated cells."""
     import pandas as pd
 
     c = np.asarray(channels, np.float32)
@@ -351,6 +353,13 @@ def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuc
     df["volume_vox"] = n_vox.astype(int)
     if known:
         df["volume_um3"] = n_vox * voxel_um3
+    xy_border = np.unique(np.concatenate([lab[:, 0, :].ravel(), lab[:, -1, :].ravel(), lab[:, :, 0].ravel(), lab[:, :, -1].ravel()]))
+    xy_border = xy_border[xy_border > 0]
+    z_border = np.unique(np.concatenate([lab[0].ravel(), lab[-1].ravel()])) if lab.shape[0] > 1 else np.zeros(0, np.int32)
+    z_border = z_border[z_border > 0]
+    df["at_xy_border"] = np.isin(ids, xy_border)
+    df["at_z_border"] = np.isin(ids, z_border)
+    df["at_border"] = df["at_xy_border"] | df["at_z_border"]
     boxes = ndi.find_objects(lab)
     planes, surf = [], []
     for i in ids:
@@ -358,9 +367,11 @@ def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuc
         planes.append(sl[0].stop - sl[0].start)
         surf.append(_surface(lab[sl] == i, ratio))
     df["z_planes"] = planes
-    area_px2 = np.array(surf)
+    area_px2 = np.array(surf, dtype=np.float64)
     vol_px3 = n_vox * ratio
-    df["sphericity"] = (math.pi ** (1 / 3) * (6 * vol_px3) ** (2 / 3) / area_px2).round(3)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sph = math.pi ** (1 / 3) * (6 * vol_px3) ** (2 / 3) / np.where(area_px2 > 0, area_px2, np.nan)
+    df["sphericity"] = np.clip(sph, 0.0, 1.0).round(3)
     if known:
         df["surface_um2"] = area_px2 * pixel_size**2  # type: ignore[operator]
     else:
@@ -373,16 +384,42 @@ def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuc
         else:
             df["nucleus_volume_vox"] = n_nuc.astype(int)
         df["nucleus_fraction"] = (n_nuc / np.maximum(n_vox, 1)).round(3)
-        # for the nucleus / cytoplasm means, one voxel is left out on each side of the nuclear
-        # border and at the cell's outer border: blur, longest in z, mixes what lies on either side
-        core = np.where(ndi.minimum_filter(nuc, size=3) == nuc, nuc, 0)
-        inner = ndi.minimum_filter(lab, size=3) == lab  # and the cell's own outer border
-        cyto = np.where(ndi.maximum_filter(nuc > 0, size=3) | ~inner, 0, lab)
+        # Leave out one voxel on each side of the nuclear border and at the cell's outer border so
+        # axial/lateral PSF blur does not mix nuclear and cytoplasmic signals. Respect z anisotropy:
+        # thin nuclei (< 4 z-planes) or heavily anisotropic stacks fall back to XY-only erosion so
+        # flat nuclei are never eroded to empty (NaN).
+        core_xyz = np.where(ndi.minimum_filter(nuc, size=(3, 3, 3)) == nuc, nuc, 0)
+        core_xy = np.where(ndi.minimum_filter(nuc, size=(1, 3, 3)) == nuc, nuc, 0)
+        inner_xyz = ndi.minimum_filter(lab, size=(3, 3, 3)) == lab
+        inner_xy = ndi.minimum_filter(lab, size=(1, 3, 3)) == lab
+        cyto_xyz = np.where(ndi.maximum_filter(nuc > 0, size=(3, 3, 3)) | ~inner_xyz, 0, lab)
+        cyto_xy = np.where(ndi.maximum_filter(nuc > 0, size=(1, 3, 3)) | ~inner_xy, 0, lab)
+        nuc_boxes = ndi.find_objects(nuc)
+        n_core_xyz = ndi.sum_labels(np.ones(nuc.shape, np.float32), core_xyz, ids)
+        n_core_xy = ndi.sum_labels(np.ones(nuc.shape, np.float32), core_xy, ids)
+        n_cyto_xyz = ndi.sum_labels(np.ones(lab.shape, np.float32), cyto_xyz, ids)
+        n_cyto_xy = ndi.sum_labels(np.ones(lab.shape, np.float32), cyto_xy, ids)
+        use_3d_erode = np.zeros(int(ids.max()) + 1, dtype=bool)
+        for idx_pos, cid in enumerate(ids):
+            sl_n = nuc_boxes[cid - 1] if cid - 1 < len(nuc_boxes) else None
+            nuc_z = (sl_n[0].stop - sl_n[0].start) if sl_n is not None else 0
+            if nuc_z >= 4 and ratio <= 3.5 and n_core_xyz[idx_pos] > 0 and n_cyto_xyz[idx_pos] > 0:
+                use_3d_erode[cid] = True
+        use_xy_core = np.zeros(int(ids.max()) + 1, dtype=bool)
+        use_xy_cyto = np.zeros(int(ids.max()) + 1, dtype=bool)
+        for idx_pos, cid in enumerate(ids):
+            use_xy_core[cid] = n_core_xy[idx_pos] > 0
+            use_xy_cyto[cid] = n_cyto_xy[idx_pos] > 0
+        core = np.where(use_3d_erode[nuc], core_xyz, np.where(use_xy_core[nuc], core_xy, nuc))
+        cyto_raw = np.where((lab > 0) & (nuc == 0), lab, 0)
+        cyto = np.where(use_3d_erode[lab], cyto_xyz, np.where(use_xy_cyto[lab], cyto_xy, cyto_raw))
     for i, name in enumerate(names):
         corrected = c[i] - bg[i][:, None, None]
         df[f"{name}_mean"] = ndi.mean(c[i], lab, ids)
         df[f"{name}_mean_corrected"] = ndi.mean(corrected, lab, ids)
         df[f"{name}_integrated"] = ndi.sum_labels(corrected, lab, ids)
+        if saturation:
+            df[f"{name}_saturated_vox"] = ndi.sum_labels((c[i] >= saturation).astype(np.float32), lab, ids)
         if nuc is not None:
             with np.errstate(invalid="ignore", divide="ignore"):
                 nm = np.asarray(ndi.mean(corrected, core, ids), np.float64)
@@ -390,6 +427,9 @@ def measure_3d(channels: np.ndarray, cells: np.ndarray, names: list[str], *, nuc
                 df[f"{name}_nucleus_mean"] = nm
                 df[f"{name}_cytoplasm_mean"] = cm
                 df[f"{name}_nc_ratio"] = np.where(cm > 0, nm / cm, np.nan)
+    if saturation:
+        sat_cols = [f"{n}_saturated_vox" for n in names]
+        df["saturated"] = (df[sat_cols].to_numpy() > 0.005 * df["volume_vox"].to_numpy()[:, None]).any(axis=1)
     return df
 
 

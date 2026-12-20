@@ -34,6 +34,9 @@ class RunRequest(BaseModel):
     frame_interval: float | None = None
     max_frames: int | None = None
     in_memory: bool | None = True
+    table_limit: int = Field(5000, ge=1, le=50000)
+    table_offset: int = Field(0, ge=0)
+    skip_input_hash: bool = False
 
 
 def create_app() -> Any:
@@ -147,16 +150,39 @@ def create_app() -> Any:
             if req.settings:
                 rec = rec.with_overrides(req.settings)
             vol = open_volume(str(target), pixel_size=req.pixel_size, space_unit=req.space_unit, frame_interval=req.frame_interval)
-            out_dir = Path(tempfile.mkdtemp(prefix="vexel-api-run-")) / "run"
-            result = run_recipe(rec, vol, out_dir, max_frames=req.max_frames, hash_input=False, report=False, in_memory=req.in_memory)
-            return {
-                "status": result.status,
-                "result_digest": result.result_digest,
-                "summary": result.summary,
-                "provenance": result.provenance,
-                "tables": {k: df.head(500).to_dict(orient="records") for k, df in result.tables.items()},
-                "warnings": [v.message() for v in result.violations],
-            }
+            with tempfile.TemporaryDirectory(prefix="vexel-api-run-") as tmp_dir:
+                out_dir = Path(tmp_dir) / "run"
+                result = run_recipe(
+                    rec,
+                    vol,
+                    out_dir,
+                    max_frames=req.max_frames,
+                    hash_input=not req.skip_input_hash,
+                    report=False,
+                    in_memory=req.in_memory,
+                )
+                tables: dict[str, list[dict[str, Any]]] = {}
+                table_meta: dict[str, dict[str, Any]] = {}
+                for k, df in result.tables.items():
+                    total = int(len(df))
+                    sliced = df.iloc[req.table_offset : req.table_offset + req.table_limit]
+                    returned = int(len(sliced))
+                    tables[k] = sliced.to_dict(orient="records")
+                    table_meta[k] = {
+                        "total_rows": total,
+                        "offset": req.table_offset,
+                        "returned_rows": returned,
+                        "truncated": (req.table_offset + returned) < total,
+                    }
+                return {
+                    "status": result.status,
+                    "result_digest": result.result_digest,
+                    "summary": result.summary,
+                    "provenance": result.provenance,
+                    "tables": tables,
+                    "table_meta": table_meta,
+                    "warnings": [v.message() for v in result.violations],
+                }
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"{type(e).__name__}: {e}") from e
 

@@ -154,22 +154,28 @@ def radial_edges(sm: np.ndarray, centre: tuple[float, float], r0: float, *, feat
 
 
 def holes(a: np.ndarray, *, feature: str = "dark", method: str = "threshold", level: float = 0.5, smooth: float = 1.0,
-          min_diameter: float = 4.0, mask: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
+          min_diameter: float = 4.0, mask: np.ndarray | None = None, aspect: float = 1.0) -> dict[str, Any]:  # fmt: skip
     """Contact holes (``dark`` on a brighter surface, or ``bright``): one row per hole
     (centre, circle-fit diameter and residual, ellipse axes and orientation, area-equivalent
-    diameter, roundness), the array's lattice and missing sites."""
+    diameter, roundness), the array's lattice and missing sites.
+
+    ``aspect`` is ``sy / sx`` (includes ``1 / cos(tilt)`` for tilted samples). When ``aspect != 1``,
+    outlines are transformed to isotropic x-pixel units ``(x, y * aspect)`` before fitting circles,
+    ellipses, Feret diameters and the array lattice; lengths are returned in ``sx`` units and
+    centres/outlines stay in image pixels."""
     from scipy import ndimage as ndi
     from skimage.measure import regionprops
 
     from vexel.packs.sem.measure import fit_circle, fit_ellipse
 
+    aspect = float(aspect) if aspect and aspect > 0 else 1.0
     a = np.asarray(a, IMAGE_DTYPE)
     sm = ndi.gaussian_filter(a, smooth) if smooth else a
     t, lo, hi = _mid_threshold(sm[~mask] if mask is not None and mask.any() else sm.ravel())
     inside = sm < t if feature == "dark" else sm > t
     inside = ndi.binary_opening(inside, iterations=1)
     lab, n = ndi.label(ndi.binary_fill_holes(inside))
-    min_area = math.pi * (min_diameter / 2) ** 2
+    min_area = math.pi * (min_diameter / 2) ** 2 / aspect
     rows_out, edge_count, warnings = [], 0, []
     props = [p for p in regionprops(lab, intensity_image=a) if p.area >= min_area]
     areas = np.array([p.area for p in props]) if props else np.zeros(0)
@@ -204,10 +210,12 @@ def holes(a: np.ndarray, *, feature: str = "dark", method: str = "threshold", le
         outline = radial_edges(sm, (c0x, c0y), r0, feature=feature, method=method, level=level)
         if len(outline) < 8:
             continue
-        cx, cy, r, rms = fit_circle(outline)
-        el = fit_ellipse(outline)
-        area, perim = _polygon(outline)
-        fmax, fmin, _ = feret(outline)
+        iso = np.column_stack([outline[:, 0], outline[:, 1] * aspect]) if aspect != 1.0 else outline
+        cx_i, cy_i, r, rms = fit_circle(iso)
+        cx, cy = cx_i, cy_i / aspect
+        el = fit_ellipse(iso)
+        area, perim = _polygon(iso)
+        fmax, fmin, _ = feret(iso)
         row = {"x": cx, "y": cy, "diameter": 2 * r, "fit_residual": rms, "eq_diameter": 2 * math.sqrt(area / math.pi), "area": area,
                "perimeter": perim, "feret_max": fmax, "feret_min": fmin, "merged": bool(typical and p.area > 1.8 * typical),
                "outline": outline}  # fmt: skip
@@ -220,7 +228,13 @@ def holes(a: np.ndarray, *, feature: str = "dark", method: str = "threshold", le
                                "diameter_mean": float(d.mean()) if len(d) else None,
                                "diameter_3sigma": float(3 * d.std(ddof=1)) if len(d) > 1 else None,
                                "roundness_mean": float(np.mean([h["roundness"] for h in good if h.get("roundness")])) if good else None}  # fmt: skip
-    lat = lattice(np.array([[h["x"], h["y"]] for h in good]), a.shape) if len(good) >= 4 else None
+    if len(good) >= 4:
+        iso_centres = np.array([[h["x"], h["y"] * aspect] for h in good])
+        lat = lattice(iso_centres, (int(round(a.shape[0] * aspect)), a.shape[1]))
+        if lat is not None and aspect != 1.0:
+            lat["missing"] = [[pt[0], pt[1] / aspect] for pt in lat["missing"]]
+    else:
+        lat = None
     if lat is not None:
         summary.update(pitch_a=lat["pitch_a"], pitch_b=lat["pitch_b"], lattice_angle=lat["angle"], missing=len(lat["missing"]))
     if any(h["merged"] for h in rows_out):
@@ -287,7 +301,7 @@ def lattice(centres: np.ndarray, shape: tuple[int, int], tolerance: float = 0.3)
 
 def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid", split: bool = True, min_diameter: float = 3.0,
               smooth: float = 0.5, mask: np.ndarray | None = None, fill: bool = True, solidity_min: float = 0.85,
-              outlier_k: float = 4.0, labels: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
+              outlier_k: float = 4.0, labels: np.ndarray | None = None, aspect: float = 1.0) -> dict[str, Any]:  # fmt: skip
     """Particles: one row per particle (equivalent diameter, Feret max/min, circularity,
     aspect ratio, solidity, convexity, mean grey level, centre, whether it touches others,
     a class) and the size distribution.
@@ -300,12 +314,15 @@ def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid",
     material; ``normal`` otherwise. ``fill`` fills holes inside objects (off for pores).
 
     ``labels`` (instances from a model, ``vexel.runtime.instances``) replaces the threshold and
-    the split; everything measured from them is the same."""
+    the split; everything measured from them is the same. ``aspect`` is ``sy / sx`` (includes
+    ``1 / cos(tilt)``): outlines are mapped to isotropic x-pixel units ``(x, y * aspect)``
+    before computing perimeter, circularity, Feret diameters, solidity and convexity."""
     from scipy import ndimage as ndi
 
+    aspect = float(aspect) if aspect and aspect > 0 else 1.0
     a = np.asarray(a, IMAGE_DTYPE)
     if labels is not None:
-        return _particles_from_labels(a, np.asarray(labels, np.int32), mask, min_diameter, solidity_min, outlier_k)
+        return _particles_from_labels(a, np.asarray(labels, np.int32), mask, min_diameter, solidity_min, outlier_k, aspect=aspect)
     sm = ndi.gaussian_filter(a, smooth) if smooth else a
     vals = sm[~mask] if mask is not None and mask.any() else sm.ravel()
     if threshold == "local":
@@ -337,25 +354,25 @@ def particles(a: np.ndarray, *, feature: str = "bright", threshold: str = "mid",
         lab = _merge_oversplit(_split_touching(fg, comp, max(1.0, min_diameter / 4)))
     else:
         lab = comp
-    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, t)
+    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, t, aspect=aspect)
 
 
 def _particles_from_labels(a: np.ndarray, labels: np.ndarray, mask: np.ndarray | None, min_diameter: float, solidity_min: float,
-                           outlier_k: float) -> dict[str, Any]:  # fmt: skip
+                           outlier_k: float, *, aspect: float = 1.0) -> dict[str, Any]:  # fmt: skip
     from scipy import ndimage as ndi
 
     lab = np.where(mask, 0, labels) if mask is not None else labels
     fg = lab > 0
     comp, _ = ndi.label(fg)  # objects in one connected blob touch each other
-    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, float("nan"))
+    return _measure_particles(a, lab, comp, fg, min_diameter, solidity_min, outlier_k, float("nan"), aspect=aspect)
 
 
 def _measure_particles(a: np.ndarray, lab: np.ndarray, comp: np.ndarray, fg: np.ndarray, min_diameter: float, solidity_min: float,
-                       outlier_k: float, t: float) -> dict[str, Any]:  # fmt: skip
+                       outlier_k: float, t: float, *, aspect: float = 1.0) -> dict[str, Any]:  # fmt: skip
     from scipy import ndimage as ndi
     from skimage.measure import find_contours, regionprops
 
-    min_area = math.pi * (min_diameter / 2) ** 2
+    min_area = math.pi * (min_diameter / 2) ** 2 / aspect
     per_comp: dict[int, int] = {}
     props = [p for p in regionprops(lab, intensity_image=a) if p.area >= min_area]
     # the connected blob each object comes from, for all at once (an object's pixel list can be
@@ -373,11 +390,12 @@ def _measure_particles(a: np.ndarray, lab: np.ndarray, comp: np.ndarray, fg: np.
         region = np.pad(lab[r0:r1, c0:c1] == p.label, 1)
         cs = find_contours(region.astype(float), 0.5)
         outline = max(cs, key=len)[:, ::-1] + np.array([c0 - 1, r0 - 1]) if cs else np.zeros((0, 2))
-        _, perim = _polygon(outline) if len(outline) > 2 else (0.0, 0.0)
-        area = float(p.area)
-        fmax, fmin, fang = feret(outline) if len(outline) > 2 else (0.0, 0.0, 0.0)
+        iso = np.column_stack([outline[:, 0], outline[:, 1] * aspect]) if (aspect != 1.0 and len(outline) > 2) else outline
+        _, perim = _polygon(iso) if len(iso) > 2 else (0.0, 0.0)
+        area = float(p.area) * aspect
+        fmax, fmin, fang = feret(iso) if len(iso) > 2 else (0.0, 0.0, 0.0)
         touching = per_comp.get(comp_of[p.label], 1) > 1
-        solidity, convexity = _hull(outline, area, perim)
+        solidity, convexity = _hull(iso, area, perim)
         rows_out.append({"x": float(p.centroid[1]), "y": float(p.centroid[0]), "area": area, "eq_diameter": 2 * math.sqrt(area / math.pi),
                          "feret_max": fmax, "feret_min": fmin, "feret_angle": fang, "perimeter": perim,
                          "circularity": float(min(4 * math.pi * area / perim**2, 1.0)) if perim else None,
@@ -522,12 +540,12 @@ def _classify(rows: list[dict[str, Any]], solidity_min: float, outlier_k: float)
 
 
 def pores(a: np.ndarray, *, feature: str = "dark", threshold: str = "mid", split: bool = False, min_diameter: float = 3.0,
-          smooth: float = 0.5, mask: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
+          smooth: float = 0.5, mask: np.ndarray | None = None, aspect: float = 1.0) -> dict[str, Any]:  # fmt: skip
     """Pores: porosity (the pore phase's share of the region, pores cut by the region's edge
     included) and one row per whole pore (equivalent diameter, Feret, circularity, aspect
     ratio); pores cut by the edge are left out of the size statistics only."""
     res = particles(a, feature=feature, threshold=threshold, split=split, min_diameter=min_diameter, smooth=smooth, mask=mask, fill=False,
-                    solidity_min=0.0, outlier_k=1e9)  # fmt: skip
+                    solidity_min=0.0, outlier_k=1e9, aspect=aspect)  # fmt: skip
     from scipy import ndimage as ndi
 
     sm = ndi.gaussian_filter(np.asarray(a, IMAGE_DTYPE), smooth) if smooth else np.asarray(a, IMAGE_DTYPE)

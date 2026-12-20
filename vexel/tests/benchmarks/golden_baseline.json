@@ -1,0 +1,20 @@
+{
+  "elapsed_s": 1.396,
+  "metrics": {
+    "fluo2d_cells_found": 30.0,
+    "fluo2d_coloc_pearson": 0.7562,
+    "fluo2d_gfp_pos_abs_err": 1.0,
+    "fluo3d_count_abs_err": 0.0,
+    "fluo3d_qc_channels": 3.0,
+    "fluo3d_sphericity_max": 0.865,
+    "sem_bent_layer_max_rel_err": 0.0065,
+    "sem_cd_nm": 26.6082,
+    "sem_ler_unbiased_nm": 0.3061,
+    "sem_tilt45_aspect_ratio": 0.9725,
+    "sem_tilt45_circularity": 0.8765,
+    "sem_tilt45_diam_rel_err": 0.0001,
+    "tiled_bg_tile_max": 0.0084,
+    "tiled_seam_diff": 0.0
+  },
+  "schema_version": 1
+}

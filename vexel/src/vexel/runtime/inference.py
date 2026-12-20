@@ -115,6 +115,26 @@ def run_tiled_probability(
     return (acc / denom) if acc.ndim == 2 else (acc / denom[None, :, :])
 
 
+def percentile_bounds(
+    image: np.ndarray,
+    *,
+    low: float = 0.5,
+    high: float = 99.5,
+    sample: int = 1_000_000,
+) -> tuple[float, float]:
+    """Whole-image percentile bounds (subsampled on large images) so every tile shares one scale."""
+    flat = np.asarray(image, dtype=np.float32).ravel()
+    if flat.size == 0:
+        return 0.0, 1.0
+    if flat.size > sample:
+        flat = flat[:: flat.size // sample + 1]
+    finite = flat[np.isfinite(flat)]
+    if finite.size == 0:
+        return 0.0, 1.0
+    lo, hi = np.percentile(finite, (low, high))
+    return float(lo), float(hi)
+
+
 class TiledOnnxModel:
     """Verified ONNX Runtime model wrapper implementing the :class:`vexel.plugins.Model` protocol."""
 
@@ -133,16 +153,22 @@ class TiledOnnxModel:
         self.session = ort.InferenceSession(str(path), providers=self.providers)
         self.input_name = self.session.get_inputs()[0].name
         self.output_name = self.session.get_outputs()[0].name
+        raw_clip = card.input.get("clip") if isinstance(card.input, dict) else None
+        if isinstance(raw_clip, (list, tuple)) and len(raw_clip) == 2:
+            self.clip: tuple[float, float] = (float(raw_clip[0]), float(raw_clip[1]))
+        else:
+            self.clip = (0.0, 1.0)
 
-    def _normalize(self, patch: np.ndarray) -> np.ndarray:
-        lo, hi = np.percentile(patch, (0.5, 99.5))
+    def _normalize(self, patch: np.ndarray, bounds: tuple[float, float] | None = None) -> np.ndarray:
+        lo, hi = bounds if bounds is not None else percentile_bounds(patch)
         norm = (patch.astype(np.float32) - float(lo)) / max(float(hi - lo), 1e-6)
-        return np.clip(norm, 0.0, 1.0)[None, None, :, :]
+        return np.clip(norm, self.clip[0], self.clip[1])[None, None, :, :]
 
-    def predict_tile(self, patch: np.ndarray) -> np.ndarray:
-        inp = self._normalize(patch)
+    def predict_tile(self, patch: np.ndarray, *, bounds: tuple[float, float] | None = None) -> np.ndarray:
+        inp = self._normalize(patch, bounds=bounds)
         out = self.session.run([self.output_name], {self.input_name: inp})[0]
         return np.squeeze(out, axis=0).astype(np.float32)
 
     def predict(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
-        return run_tiled_probability(image, self.predict_tile, self.tile_spec)
+        bounds = percentile_bounds(image)
+        return run_tiled_probability(image, lambda patch: self.predict_tile(patch, bounds=bounds), self.tile_spec)

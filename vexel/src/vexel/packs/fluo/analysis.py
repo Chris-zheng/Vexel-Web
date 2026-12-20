@@ -52,6 +52,8 @@ class Settings:
     spot_k: float = 4.0
     mad_k: float = 3.0  # positive pixels: above the background median + mad_k x MAD
     ring_um: float | None = None  # perinuclear ring width in µm (pixels when the image has no scale); None: no ring
+    exclude_border: bool = True  # exclude border-truncated cells from summary statistics (ISO 13322-1)
+    bit_depth_override: int | None = None  # override detector bit depth (e.g. 12 for 12-bit camera stored in uint16)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -223,7 +225,8 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     seg_c = p.apply(img.channels)
     log = list(p.log)
     meas_c = p.apply(img.channels, measurement=True)
-    qc = pp.channel_qc(img.channels, img.saturation)
+    eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
+    qc = pp.channel_qc(img.channels, eff_sat)
     say("分割")
     seg = sg.segment(seg_c, s.nuclear, s.cytoplasm, method=s.method, diameter=s.diameter, expand=s.expand,
                      pixel_size=img.pixel_size, run_model=run_model)  # fmt: skip
@@ -237,7 +240,7 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     say("测量")
     ring_px = (s.ring_um / img.pixel_size if img.pixel_size else s.ring_um) if s.ring_um else None
     df = ms.measure_cells(meas_c, cells, img.names, nuclei=seg.nuclei if seg.cells is not None else None,
-                          pixel_size=img.pixel_size, saturation=img.saturation, mad_k=s.mad_k, ring_width=ring_px,
+                          pixel_size=img.pixel_size, saturation=eff_sat, mad_k=s.mad_k, ring_width=ring_px,
                           ring_nuclei=seg.nuclei)  # fmt: skip
     bg = np.array([df.attrs.get("background", {}).get(n, 0.0) for n in img.names]) if len(df) else np.zeros(img.n_channels)
     gates: dict[str, float] = {}
@@ -269,23 +272,28 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     if seg.details.get("provenance"):
         summary["models"] = [seg.details["provenance"]]  # licence, versions, weight SHA-256 (vexel.runtime.weights)
     if len(df):
-        if "area_um2" in df:
-            summary["median_area_um2"] = float(df["area_um2"].median())
-        summary["median_area_px"] = float(df["area_px"].median())
+        at_border = int(df["at_border"].sum()) if "at_border" in df else 0
+        stat_df = df[~df["at_border"]] if (s.exclude_border and "at_border" in df and (~df["at_border"]).any()) else df
+        if at_border:
+            summary["at_border"] = at_border
+            summary["complete_cells"] = int(len(df) - at_border)
+        if "area_um2" in stat_df:
+            summary["median_area_um2"] = float(stat_df["area_um2"].median())
+        summary["median_area_px"] = float(stat_df["area_px"].median())
         if "saturated" in df:
             summary["saturated_cells"] = int(df["saturated"].sum())
         if s.gates:
-            summary["positivity"] = ms.positivity(df, list(s.gates)[:2] if len(s.gates) >= 2 else list(s.gates))
+            summary["positivity"] = ms.positivity(stat_df, list(s.gates)[:2] if len(s.gates) >= 2 else list(s.gates))
         for name in img.names:
             col = f"{name}_nc_ratio"
-            if col in df:
-                summary[f"{name}_median_nc_ratio"] = float(np.nanmedian(df[col])) if df[col].notna().any() else float("nan")
+            if col in stat_df:
+                summary[f"{name}_median_nc_ratio"] = float(np.nanmedian(stat_df[col])) if stat_df[col].notna().any() else float("nan")
         for name in s.spots:
-            summary[f"{name}_spots_per_cell"] = float(df[f"{name}_spots"].mean())
+            summary[f"{name}_spots_per_cell"] = float(stat_df[f"{name}_spots"].mean())
         for name in img.names:
             col = f"{name}_nuc_ring_ratio"
-            if col in df:
-                summary[f"{name}_median_nuc_ring_ratio"] = float(np.nanmedian(df[col])) if df[col].notna().any() else float("nan")
+            if col in stat_df:
+                summary[f"{name}_median_nuc_ring_ratio"] = float(np.nanmedian(stat_df[col])) if stat_df[col].notna().any() else float("nan")
         summary["positive_threshold"] = {n: round(v, 4) for n, v in df.attrs.get("positive_threshold", {}).items()}
     for key, co in coloc.items():
         summary[f"coloc {key}"] = {k: v for k, v in co.to_dict().items() if k != "n_pixels"}
@@ -323,6 +331,8 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
         offs = [pp.estimate_offset(ch[::step]) for ch in stack]
     elif s.offset is not None:
         offs = s.offset
+    eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
+    qc = pp.channel_qc(stack, eff_sat)
     p = pp.Prep(offset=offs, mixing=None if s.mixing is None else np.asarray(s.mixing, np.float64))
     seg_c = np.empty(stack.shape, np.float32)
     meas_c = np.empty(stack.shape, np.float32)
@@ -339,7 +349,7 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     cells = seg.cells if seg.cells is not None else seg.nuclei
     say("测量")
     df = seg3d.measure_3d(meas_c, cells, img.names, nuclei=seg.nuclei if seg.cells is not None else None, ratio=ratio,
-                          pixel_size=img.pixel_size, z_step=img.z_step)  # fmt: skip
+                          pixel_size=img.pixel_size, z_step=img.z_step, saturation=eff_sat)  # fmt: skip
     gates: dict[str, float] = {}
     for name, method in s.gates.items():
         if len(df):
@@ -353,17 +363,26 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     if seg.details.get("provenance"):
         summary["models"] = [seg.details["provenance"]]
     if len(df):
-        if "volume_um3" in df:
-            summary["median_volume_um3"] = float(df["volume_um3"].median())
-        summary["median_volume_vox"] = float(df["volume_vox"].median())
+        at_border = int(df["at_border"].sum()) if "at_border" in df else 0
+        stat_df = df[~df["at_border"]] if (s.exclude_border and "at_border" in df and (~df["at_border"]).any()) else df
+        if at_border:
+            summary["at_border"] = at_border
+            summary["at_xy_border"] = int(df["at_xy_border"].sum())
+            summary["at_z_border"] = int(df["at_z_border"].sum())
+            summary["complete_cells"] = int(len(df) - at_border)
+        if "saturated" in df:
+            summary["saturated_cells"] = int(df["saturated"].sum())
+        if "volume_um3" in stat_df:
+            summary["median_volume_um3"] = float(stat_df["volume_um3"].median())
+        summary["median_volume_vox"] = float(stat_df["volume_vox"].median())
         if s.gates:
-            summary["positivity"] = ms.positivity(df, list(s.gates)[:2])
+            summary["positivity"] = ms.positivity(stat_df, list(s.gates)[:2])
         for name in img.names:
             col = f"{name}_nc_ratio"
-            if col in df:
-                summary[f"{name}_median_nc_ratio"] = float(np.nanmedian(df[col])) if df[col].notna().any() else float("nan")
+            if col in stat_df:
+                summary[f"{name}_median_nc_ratio"] = float(np.nanmedian(stat_df[col])) if stat_df[col].notna().any() else float("nan")
     flat = img.analysed_as("max")  # the image the window draws and exports against
-    return Result(flat, s, seg_c, meas_c, seg, df, summary, {}, {}, [], log, changes, gates, dims=3)
+    return Result(flat, s, seg_c, meas_c, seg, df, summary, {}, {}, qc, log, changes, gates, dims=3)
 
 
 __all__ = ["NOT_IN_3D", "WORKFLOWS", "Change", "Result", "Settings", "Workflow", "adapt", "guess_roles", "make_prep", "run", "run_3d", "workflow_settings"]

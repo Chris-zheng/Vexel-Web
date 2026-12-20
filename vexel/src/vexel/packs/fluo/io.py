@@ -52,6 +52,9 @@ class FluoImage:
     meta: dict[str, Any] = field(default_factory=dict)
     stack: np.ndarray | None = None  # (C, Z, Y, X) as read, kept for a z-stack (None: 2D, or too big to keep)
     z_step: float | None = None  # micrometres between planes, when known
+    n_timepoints: int = 1  # number of T frames in the source file
+    timepoint: int = 0  # active 0-based T index
+    scenes: list[str] = field(default_factory=list)  # available scenes/FOVs in multi-scene files
 
     def planes(self, how: str | int) -> np.ndarray:
         """``(C, Y, X)`` float32 of the stack: "max" or "mean" projection, or one plane (0-based)."""
@@ -159,15 +162,25 @@ def assign_colours(names: list[str], emission: list[float | None] | None = None,
     return [str(c) for c in out]
 
 
-def saturation_level(dtype: np.dtype, maximum: float) -> float | None:
-    """The camera's saturation value: integer images saturate at 2^bits - 1 for the smallest common
-    bit depth (8, 10, 12, 14, 16) that holds the largest value; floating point data has none."""
-    if not np.issubdtype(dtype, np.integer):
+def saturation_level(dtype: np.dtype, maximum: float | None = None, *, significant_bits: int | None = None) -> float | None:
+    """The camera's saturation value.
+
+    Priority:
+    1. Explicit detector bit depth (``significant_bits`` from OME-XML ``Pixels@SignificantBits``
+       or a user override): ``2**bits - 1`` (clamped to the container dtype maximum for integers).
+    2. Integer dtype container maximum (``np.iinfo(dtype).max``). We never guess a smaller bit
+       depth from the image's brightest pixel, because a dim 16-bit image (e.g. max 250) would be
+       misclassified as an 8-bit camera and produce false saturation alarms.
+    3. Floating-point images have no intrinsic integer ceiling (returns ``None``).
+    """
+    is_int = np.issubdtype(dtype, np.integer)
+    if significant_bits is not None and int(significant_bits) > 0:
+        level = float(2 ** int(significant_bits) - 1)
+        if is_int:
+            return min(level, float(np.iinfo(dtype).max))
+        return level
+    if not is_int:
         return None
-    for bits in (8, 10, 12, 14, 16, 32):
-        level = float(2**bits - 1)
-        if maximum <= level and level <= float(np.iinfo(dtype).max):
-            return level
     return float(np.iinfo(dtype).max)
 
 
@@ -175,24 +188,34 @@ def _ome_emission(path: Path) -> list[float | None]:
     return _ome_wavelengths(path)[1]
 
 
-def _ome_wavelengths(path: Path) -> tuple[list[float | None], list[float | None]]:
-    """(excitation, emission) per channel from an OME-TIFF's metadata (empty lists without)."""
+def _ome_pixel_meta(path: Path) -> tuple[list[float | None], list[float | None], int | None]:
+    """``(excitation, emission, significant_bits)`` from an OME-TIFF's metadata."""
     import tifffile
 
     try:
         with tifffile.TiffFile(path) as tf:
             xml = tf.ome_metadata if tf.is_ome else None
     except Exception:  # noqa: BLE001
-        return [], []
+        return [], [], None
     if not xml:
-        return [], []
+        return [], [], None
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
-        return [], []
+        return [], [], None
     ex: list[float | None] = []
     em: list[float | None] = []
+    sig_bits: int | None = None
     for el in root.iter():
+        if sig_bits is None and (el.tag.endswith("}Pixels") or el.tag == "Pixels"):
+            raw_sb = el.attrib.get("SignificantBits")
+            if raw_sb:
+                try:
+                    val = int(raw_sb)
+                    if val > 0:
+                        sig_bits = val
+                except ValueError:
+                    pass
         if el.tag.endswith("}Channel") or el.tag == "Channel":
             for key, out in (("ExcitationWavelength", ex), ("EmissionWavelength", em)):
                 v = el.attrib.get(key)
@@ -200,6 +223,12 @@ def _ome_wavelengths(path: Path) -> tuple[list[float | None], list[float | None]
                     out.append(float(v) if v else None)
                 except ValueError:
                     out.append(None)
+    return ex, em, sig_bits
+
+
+def _ome_wavelengths(path: Path) -> tuple[list[float | None], list[float | None]]:
+    """(excitation, emission) per channel from an OME-TIFF's metadata (empty lists without)."""
+    ex, em, _ = _ome_pixel_meta(path)
     return ex, em
 
 
@@ -219,7 +248,7 @@ def _project(czyx: np.ndarray, how: str) -> tuple[np.ndarray, int]:
 STACK_LIMIT = 3 * 1024**3  # bytes: a bigger z-stack is only kept as its projection
 
 
-def _read_bioio(path: Path, projection: str) -> FluoImage:
+def _read_bioio(path: Path, projection: str, *, scene: int | str | None = None, timepoint: int = 0) -> FluoImage:
     try:
         from bioio import BioImage  # type: ignore[import-not-found]
     except ImportError as e:
@@ -230,17 +259,60 @@ def _read_bioio(path: Path, projection: str) -> FluoImage:
             "Or save the image as OME-TIFF in the microscope software."
         ) from e
     img = BioImage(path)
-    data = np.asarray(img.get_image_data("CZYX", T=0))
+    scenes = [str(s) for s in (getattr(img, "scenes", None) or [])]
+    if scene is not None and hasattr(img, "set_scene"):
+        img.set_scene(scene)
+    n_t = int(getattr(img.dims, "T", 1)) if hasattr(img, "dims") else 1
+    t_idx = min(max(0, int(timepoint)), max(0, n_t - 1))
+    data = np.asarray(img.get_image_data("CZYX", T=t_idx))
     names = [str(n) for n in (img.channel_names or [])]
     px = img.physical_pixel_sizes
     pixel = float(px.X) if px is not None and px.X else None
     z_step = float(px.Z) if px is not None and px.Z else None
-    return _finish(data, names, pixel, str(path), projection, [], {"reader": "bioio"}, z_step=z_step)
+    ex, em, sig_bits = _bioio_ome_meta(img)
+    out = _finish(
+        data,
+        names,
+        pixel,
+        str(path),
+        projection,
+        em,
+        {"reader": "bioio", "scene": str(getattr(img, "current_scene", "") or "")},
+        excitation=ex,
+        z_step=z_step,
+        significant_bits=sig_bits,
+    )
+    out.n_timepoints = n_t
+    out.timepoint = t_idx
+    out.scenes = scenes
+    return out
+
+
+def _bioio_ome_meta(img: Any) -> tuple[list[float | None], list[float | None], int | None]:
+    """Extract excitation/emission wavelengths and SignificantBits from BioImage OME metadata when present."""
+    ex: list[float | None] = []
+    em: list[float | None] = []
+    sig_bits: int | None = None
+    try:
+        ome = getattr(img, "ome_metadata", None)
+        if ome is not None and getattr(ome, "images", None):
+            pixels = ome.images[0].pixels
+            sb = getattr(pixels, "significant_bits", None)
+            if sb and int(sb) > 0:
+                sig_bits = int(sb)
+            for ch in getattr(pixels, "channels", []) or []:
+                ev = getattr(ch, "excitation_wavelength", None)
+                mv = getattr(ch, "emission_wavelength", None)
+                ex.append(float(ev) if ev else None)
+                em.append(float(mv) if mv else None)
+    except Exception:  # noqa: BLE001
+        pass
+    return ex, em, sig_bits
 
 
 def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str, projection: str,
             emission: list[float | None], meta: dict[str, Any], excitation: list[float | None] | None = None,
-            z_step: float | None = None) -> FluoImage:  # fmt: skip
+            z_step: float | None = None, significant_bits: int | None = None) -> FluoImage:  # fmt: skip
     dtype = czyx.dtype
     flat, z = _project(np.asarray(czyx), projection)
     chans = np.ascontiguousarray(flat, dtype=np.float32)
@@ -255,7 +327,9 @@ def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str
     if len(set(names)) != len(names):  # duplicate names: make them unique
         names = [f"{n} ({i + 1})" if names.count(n) > 1 else n for i, n in enumerate(names)]
     colours = assign_colours(names, emission, excitation)
-    sat = saturation_level(dtype, float(chans.max()) if chans.size else 0.0)
+    sat = saturation_level(dtype, float(chans.max()) if chans.size else 0.0, significant_bits=significant_bits)
+    if significant_bits is not None:
+        meta = {**meta, "significant_bits": int(significant_bits)}
     stack = None
     if z > 1 or (czyx.shape[1] > 1 and projection.isdigit()):
         if czyx.nbytes <= STACK_LIMIT:
@@ -269,7 +343,7 @@ def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str
 
 
 def from_array(data: np.ndarray, names: list[str] | None = None, *, pixel_size: float | None = None,
-               axes: str | None = None, projection: str = "max") -> FluoImage:  # fmt: skip
+               axes: str | None = None, projection: str = "max", bit_depth: int | None = None) -> FluoImage:  # fmt: skip
     """A FluoImage from an array: ``(C, Y, X)``, ``(Y, X)`` or ``(Y, X, C)`` (RGB-like, C <= 4),
     or any axes given as e.g. ``"CZYX"``."""
     a = np.asarray(data)
@@ -293,26 +367,32 @@ def from_array(data: np.ndarray, names: list[str] | None = None, *, pixel_size: 
         a = a[:, np.newaxis]
     else:
         raise ValueError(f"cannot tell the axes of an array of shape {a.shape}; pass axes=")
-    return _finish(a, list(names or []), pixel_size, "", projection, [], {})
+    return _finish(a, list(names or []), pixel_size, "", projection, [], {}, significant_bits=bit_depth)
 
 
-def read(path: str | Path, *, projection: str = "max", pixel_size: float | None = None) -> FluoImage:
+def read(path: str | Path, *, projection: str = "max", pixel_size: float | None = None,
+         bit_depth: int | None = None, series: int = 0, scene: int | str | None = None,
+         timepoint: int = 0) -> FluoImage:  # fmt: skip
     """Read a fluorescence image (see the module docstring). ``pixel_size`` in micrometres
-    overrides the file's calibration."""
+    overrides the file's calibration; ``bit_depth`` overrides detector significant bits;
+    ``series`` / ``scene`` picks an FOV in multi-series files; ``timepoint`` picks a T frame."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
     suffix = path.suffix.lower()
     if suffix in BIOIO_SUFFIXES:
-        img = _read_bioio(path, projection)
+        img = _read_bioio(path, projection, scene=scene, timepoint=timepoint)
     else:
         from vexel.readers import open_volume
+        from vexel.readers.tiff import TiffReader
 
-        vol = open_volume(path)
-        data = np.asarray(vol.data)  # TCZYX
-        if data.shape[0] > 1:
-            data = data[:1]
-        czyx = data[0]
+        if suffix in {".tif", ".tiff"} and series != 0:
+            vol = TiffReader().open(path, series=series)
+        else:
+            vol = open_volume(path)
+        n_t = int(vol.sizes.get("T", 1))
+        t_idx = min(max(0, int(timepoint)), max(0, n_t - 1))
+        czyx = np.asarray(vol.data[t_idx])  # CZYX at requested timepoint (lazy slice!)
         unit = (vol.space_unit or "px").lower()
         pixel = vol.spacing.get("x")
         to_um = {"um": 1.0, "µm": 1.0, "micron": 1.0, "nm": 1e-3, "mm": 1e3}.get(unit)
@@ -322,11 +402,16 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
         names = list(vol.channel_names or [])
         if not names and czyx.shape[0] == 3 and suffix in {".png", ".jpg", ".jpeg", ".bmp"}:
             names = ["Red", "Green", "Blue"]
-        ex, em = _ome_wavelengths(path) if suffix in {".tif", ".tiff"} else ([], [])
+        ex, em, sig_bits = _ome_pixel_meta(path) if suffix in {".tif", ".tiff"} else ([], [], None)
         img = _finish(czyx, names, pixel, str(path), projection, em,
-                      {"reader": vol.metadata.get("reader", ""), "axes": vol.metadata.get("tiff_axes", "")}, ex, z_step=z_step)  # fmt: skip
+                      {"reader": vol.metadata.get("reader", ""), "axes": vol.metadata.get("tiff_axes", ""), "series": series},
+                      ex, z_step=z_step, significant_bits=bit_depth if bit_depth is not None else sig_bits)  # fmt: skip
+        img.n_timepoints = n_t
+        img.timepoint = t_idx
         if img.n_channels == 3 and names == ["Red", "Green", "Blue"]:
             img.colours = ["#ef4444", "#22c55e", "#3b82f6"]
+    if bit_depth is not None and suffix in BIOIO_SUFFIXES:
+        img.saturation = float(2 ** int(bit_depth) - 1)
     if pixel_size is not None:
         if pixel_size <= 0:
             raise ValueError("pixel size must be positive")

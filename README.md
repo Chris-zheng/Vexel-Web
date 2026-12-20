@@ -1,8 +1,10 @@
-# Vexel Scientific Image Analysis Workbench (Web Edition)
+# Vexel Scientific Image Analysis Platform
 
 智能体原生（Agent-Native）的显微与工业科学图像分析平台：**AI 负责规划与少样本学习，确定性算子负责计量，每个结果可复核、可追溯、可复现**。
 
-> 注：本仓库根目录为 **Vexel Web Workbench**（React 19 + TypeScript + Three.js WebGL2 + D3 + Express 安全网关）；子目录 `/vexel/` 保留了 Vexel Python 桌面端 / CLI 核心工程及其历史路线图（`0.6.0b1` / `vexel_roadmap_0.0.5.md`）。
+> **仓库主线说明（2026-12）**：
+> - **当前活跃主线**：子目录 [`/vexel/`](./vexel)（Python 3.12 核心科学引擎 + PySide6 桌面端 + CLI + FastAPI 服务，当前版本 `0.8.0b3`，三平台 CI 由 [.github/workflows/ci.yml](./.github/workflows/ci.yml) 持续验证）。
+> - **冻结归档原型**：本仓库根目录（React 19 + TypeScript + Express Web Workbench）目前处于冻结维护状态，不再纳入主发布 CI；日常开发、测试与打包请以 `/vexel/` 为准。
 
 ---
 

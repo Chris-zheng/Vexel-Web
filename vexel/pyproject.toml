@@ -60,6 +60,9 @@ train = [
 cloud = [
     "modal>=1.0",
 ]
+# Proprietary microscopy containers (Zeiss CZI, Nikon ND2, Leica LIF) are loaded via optional
+# bioio plugins installed out-of-lockfile to keep cross-platform uv.lock resolution lean:
+#   uv pip install bioio bioio-czi bioio-nd2 bioio-lif
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]  # httpx: FastAPI's test client
@@ -74,7 +77,10 @@ packages = ["src/vexel"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -m 'not benchmark'"
-markers = ["benchmark: slow regression benchmarks on fixed synthetic data (run with -m benchmark)"]
+markers = [
+    "benchmark: slow regression benchmarks on fixed synthetic data (run with -m benchmark)",
+    "metrology_regression: fast scientific metrology, inference and API regression guardrails",
+]
 filterwarnings = [
     # scikit-image internals on NumPy >= 2.5; not ours to fix
     "ignore:Setting the shape on a NumPy array:DeprecationWarning:skimage",

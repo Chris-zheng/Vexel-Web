@@ -125,9 +125,10 @@ def _poly(xs: np.ndarray, ys: np.ndarray, step: int = 1) -> list[list[float]]:
     return [[float(x), float(y)] for x, y in zip(xs[ok][::step], ys[ok][::step])]
 
 
-def _circle(cx: float, cy: float, r: float, n: int = 48) -> list[list[float]]:
+def _circle(cx: float, cy: float, r: float, n: int = 48, aspect: float = 1.0) -> list[list[float]]:
     t = np.linspace(0, 2 * np.pi, n, endpoint=False)
-    return [[float(cx + r * math.cos(a)), float(cy + r * math.sin(a))] for a in t]
+    ry = r / aspect if aspect and aspect > 0 else r
+    return [[float(cx + r * math.cos(a)), float(cy + ry * math.sin(a))] for a in t]
 
 
 def _orientation(a: np.ndarray) -> str:
@@ -198,27 +199,28 @@ def _lines(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
 def _holes(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, sy: float, p: dict[str, Any], spec: AnalysisSpec) -> Analysis:
     from vexel.packs.sem.objects import holes
 
-    s = math.sqrt(sx * sy)
-    res = holes(a, feature=p["feature"], method=p["method"], level=p["level"], smooth=p["smooth"], min_diameter=p["min_diameter"], mask=mask)
+    aspect = sy / sx if sx else 1.0
+    res = holes(a, feature=p["feature"], method=p["method"], level=p["level"], smooth=p["smooth"], min_diameter=p["min_diameter"],
+                mask=mask, aspect=aspect)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
     sm = res["summary"]
-    if abs(sx / sy - 1) > 0.01:
-        an.warnings.append("像素在 x、y 方向尺寸不同：孔径按几何平均换算")
-    an.summary = [("holes", "孔数", sm["holes"], "count"), ("diameter_mean", "孔径（圆拟合，平均）", sm["diameter_mean"] and sm["diameter_mean"] * s, "length"),
-                  ("diameter_3sigma", "孔径均匀性 3σ", sm["diameter_3sigma"] and sm["diameter_3sigma"] * s, "length"),
+    if abs(aspect - 1.0) > 0.01:
+        an.warnings.append("像素在 x、y 方向尺寸不同（或含样品倾角）：已按纵横比校正轮廓几何与孔径")
+    an.summary = [("holes", "孔数", sm["holes"], "count"), ("diameter_mean", "孔径（圆拟合，平均）", sm["diameter_mean"] and sm["diameter_mean"] * sx, "length"),
+                  ("diameter_3sigma", "孔径均匀性 3σ", sm["diameter_3sigma"] and sm["diameter_3sigma"] * sx, "length"),
                   ("roundness_mean", "圆度（短轴/长轴）", sm["roundness_mean"], "ratio"), ("merged", "疑似相连", sm["merged"], "count"),
                   ("at_border", "被边界截断（未计入）", sm["at_border"], "count"),
                   ("edge_definition", "边缘定义", f"阈值 {p['level']:.0%}" if p["method"] == "threshold" else "最大梯度", "text")]  # fmt: skip
     if "pitch_a" in sm:
-        an.summary += [("pitch_a", "阵列周期 a", sm["pitch_a"] * s, "length"), ("pitch_b", "阵列周期 b", sm["pitch_b"] * s, "length"),
+        an.summary += [("pitch_a", "阵列周期 a", sm["pitch_a"] * sx, "length"), ("pitch_b", "阵列周期 b", sm["pitch_b"] * sx, "length"),
                        ("lattice_angle", "阵列夹角", sm["lattice_angle"], "angle"), ("missing", "缺失的孔", sm["missing"], "count")]  # fmt: skip
     rows = []
     for i, h in enumerate(res["holes"], start=1):
-        rows.append({"hole": i, "x": (h["x"] + X0) * sx, "y": (h["y"] + Y0) * sy, "diameter": h["diameter"] * s, "eq_diameter": h["eq_diameter"] * s,
-                     "major": h.get("major", np.nan) * s, "minor": h.get("minor", np.nan) * s, "orientation": h.get("orientation"),
-                     "roundness": h.get("roundness"), "fit_residual": h["fit_residual"] * s, "merged": h["merged"]})  # fmt: skip
-        an.shapes.append(("polygon", _circle(h["x"] + X0, h["y"] + Y0, h["diameter"] / 2), COLOURS["missing"] if h["merged"] else COLOURS["object"],
-                          (h["x"] + X0, h["y"] + Y0), ""))  # fmt: skip
+        rows.append({"hole": i, "x": (h["x"] + X0) * sx, "y": (h["y"] + Y0) * sy, "diameter": h["diameter"] * sx, "eq_diameter": h["eq_diameter"] * sx,
+                     "major": h.get("major", np.nan) * sx, "minor": h.get("minor", np.nan) * sx, "orientation": h.get("orientation"),
+                     "roundness": h.get("roundness"), "fit_residual": h["fit_residual"] * sx, "merged": h["merged"]})  # fmt: skip
+        an.shapes.append(("polygon", _circle(h["x"] + X0, h["y"] + Y0, h["diameter"] / 2, aspect=aspect),
+                          COLOURS["missing"] if h["merged"] else COLOURS["object"], (h["x"] + X0, h["y"] + Y0), ""))  # fmt: skip
     if res["lattice"]:
         miss = [[x + X0, y + Y0] for x, y in res["lattice"]["missing"]]
         if miss:
@@ -355,7 +357,7 @@ def _found_labels(a: np.ndarray, mask: np.ndarray | None, p: dict[str, Any]) -> 
 def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, sy: float, p: dict[str, Any], spec: AnalysisSpec) -> Analysis:
     from vexel.packs.sem.objects import particles
 
-    s = math.sqrt(sx * sy)
+    aspect = sy / sx if sx else 1.0
     notes: list[str] = []
     labels, centres = particle_base_labels(a, mask, p, notes, outlines=spec.outlines, origin=(X0, Y0))
     status: list[str] = []
@@ -365,12 +367,14 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
 
         if labels is None:  # the threshold route's particles, before measuring
             labels = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"],
-                               smooth=p["smooth"], mask=mask)["labels"]  # fmt: skip
+                               smooth=p["smooth"], mask=mask, aspect=aspect)["labels"]  # fmt: skip
         got = apply_full(labels, spec.edits, (X0, Y0), cats)
         labels, status, cats, background = got.labels, got.status, got.classes, got.background
     res = particles(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask,
-                    solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels)  # fmt: skip
+                    solidity_min=p["solidity_min"], outlier_k=p["outlier_k"], labels=labels, aspect=aspect)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
+    if abs(aspect - 1.0) > 0.01:
+        an.warnings.append("像素在 x、y 方向尺寸不同（或含样品倾角）：已按纵横比校正轮廓几何、圆度与 Feret 径")
     shell: list[tuple[float | None, float | None]] = []
     if centres is not None:
         # a ring's centroid lies in its centre: the label there is the particle; its centre's area gives
@@ -378,7 +382,7 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
         lab = res["labels"]
         for q in res["particles"]:
             k = int(lab[min(int(round(q["y"])), lab.shape[0] - 1), min(int(round(q["x"])), lab.shape[1] - 1)])
-            inner = float((centres & (lab == k)).sum()) if k else 0.0
+            inner = float((centres & (lab == k)).sum()) * aspect if k else 0.0
             d_in = 2 * math.sqrt(inner / math.pi) if inner else None
             shell.append((d_in, (q["eq_diameter"] - d_in) / 2 if d_in else None))
     if p.get("model"):
@@ -391,7 +395,7 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
     sm = res["summary"]
     an.summary = [("particles", "颗粒数", sm["particles"], "count"), ("at_border", "被边界截断（未计入）", sm["at_border"], "count")]
     if sm.get("diameter_mean") is not None:
-        L = lambda v: v * s  # noqa: E731
+        L = lambda v: v * sx  # noqa: E731
         an.summary += [("diameter_mean", "等效圆直径（平均）", L(sm["diameter_mean"]), "length"), ("diameter_sd", "等效圆直径（标准差）", L(sm["diameter_sd"]), "length"),
                        ("d10_n", "d10（数量）", L(sm["d10_n"]), "length"), ("d50_n", "d50（数量）", L(sm["d50_n"]), "length"), ("d90_n", "d90（数量）", L(sm["d90_n"]), "length"),
                        ("d10_v", "d10（体积）", L(sm["d10_v"]), "length"), ("d50_v", "d50（体积）", L(sm["d50_v"]), "length"), ("d90_v", "d90（体积）", L(sm["d90_v"]), "length"),
@@ -408,8 +412,8 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
                            ("wall_sd", "壁厚（标准差）", L(float(np.std(walls, ddof=1))) if len(walls) > 1 else None, "length")]  # fmt: skip
     rows = []
     for i, q in enumerate(res["particles"], start=1):
-        rows.append({"particle": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "eq_diameter": q["eq_diameter"] * s, "area": q["area"] * sx * sy,
-                     "feret_max": q["feret_max"] * s, "feret_min": q["feret_min"] * s, "circularity": q["circularity"],
+        rows.append({"particle": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "eq_diameter": q["eq_diameter"] * sx, "area": q["area"] * sx * sx,
+                     "feret_max": q["feret_max"] * sx, "feret_min": q["feret_min"] * sx, "circularity": q["circularity"],
                      "aspect_ratio": q["aspect_ratio"], "solidity": q["solidity"], "convexity": q["convexity"], "grey": q["grey"],
                      "touching": q["touching"], "class": q["class"], "reason": q["reason"]})  # fmt: skip
         if len(names) >= 2:
@@ -417,7 +421,7 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
             rows[-1]["category"] = names[k - 1] if 1 <= k <= len(names) else str(k)
         if shell:
             d_in, wall = shell[i - 1]
-            rows[-1].update(inner_diameter=d_in * s if d_in else None, wall=wall * s if wall else None)
+            rows[-1].update(inner_diameter=d_in * sx if d_in else None, wall=wall * sx if wall else None)
         if len(q["outline"]) > 2:
             pts = (np.asarray(q["outline"]) + [X0, Y0])[:: max(1, len(q["outline"]) // 60)].tolist()
             if len(names) >= 2:  # coloured by the person's class, not the shape rule
@@ -460,21 +464,24 @@ def _particles(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: flo
 def _pores(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, sy: float, p: dict[str, Any], spec: AnalysisSpec) -> Analysis:
     from vexel.packs.sem.objects import pores
 
-    s = math.sqrt(sx * sy)
-    res = pores(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"], mask=mask)
+    aspect = sy / sx if sx else 1.0
+    res = pores(a, feature=p["feature"], threshold=p["threshold"], split=p["split"], min_diameter=p["min_diameter"], smooth=p["smooth"],
+                mask=mask, aspect=aspect)  # fmt: skip
     an = Analysis(spec=spec, warnings=list(res["warnings"]))
+    if abs(aspect - 1.0) > 0.01:
+        an.warnings.append("像素在 x、y 方向尺寸不同（或含样品倾角）：已按纵横比校正轮廓几何与孔径")
     sm = res["summary"]
     an.summary = [("porosity", "孔隙率", sm["porosity"], "ratio"), ("pores", "孔数", sm["particles"], "count"),
                   ("at_border", "被边界截断（只计入孔隙率）", sm["at_border"], "count")]  # fmt: skip
     if sm.get("diameter_mean") is not None:
-        L = lambda v: v * s  # noqa: E731
+        L = lambda v: v * sx  # noqa: E731
         an.summary += [("diameter_mean", "等效圆直径（平均）", L(sm["diameter_mean"]), "length"), ("diameter_sd", "等效圆直径（标准差）", L(sm["diameter_sd"]), "length"),
                        ("d10_n", "d10（数量）", L(sm["d10_n"]), "length"), ("d50_n", "d50（数量）", L(sm["d50_n"]), "length"), ("d90_n", "d90（数量）", L(sm["d90_n"]), "length"),
                        ("d50_v", "d50（面积加权）", L(sm["d50_v"]), "length")]  # fmt: skip
     rows = []
     for i, q in enumerate(res["pores"], start=1):
-        rows.append({"pore": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "eq_diameter": q["eq_diameter"] * s, "area": q["area"] * sx * sy,
-                     "feret_max": q["feret_max"] * s, "feret_min": q["feret_min"] * s, "circularity": q["circularity"],
+        rows.append({"pore": i, "x": (q["x"] + X0) * sx, "y": (q["y"] + Y0) * sy, "eq_diameter": q["eq_diameter"] * sx, "area": q["area"] * sx * sx,
+                     "feret_max": q["feret_max"] * sx, "feret_min": q["feret_min"] * sx, "circularity": q["circularity"],
                      "aspect_ratio": q["aspect_ratio"]})  # fmt: skip
         if len(q["outline"]) > 2:
             pts = (np.asarray(q["outline"]) + [X0, Y0])[:: max(1, len(q["outline"]) // 60)].tolist()

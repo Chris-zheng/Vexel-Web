@@ -53,6 +53,10 @@ jobs:
         run: uv lock --check
       - name: Install
         run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
+      - name: P0 metrology regression guardrails
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m metrology_regression
+      - name: Golden metrology gates
+        run: uv run --locked --extra sem python tests/benchmarks/golden_eval.py
       - name: Tests
         run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q --durations=10
 
