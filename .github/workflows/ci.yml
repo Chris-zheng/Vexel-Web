@@ -3,9 +3,12 @@ name: CI
 # The Python application lives in vexel/ (every step runs there); GitHub reads workflows only
 # from .github/ at the repository root, so this file is here.
 # macOS, Linux and Windows run the full test suite on every push and pull request that touches
-# vexel/ (the repository is public: runner minutes are free), in two jobs: the fast tests without
-# windows (with lint and the metrology gates) and the GUI tests. The slow regression benchmarks,
-# coverage, the offline bundles and the DirectML check run weekly and on demand.
+# vexel/ (the repository is public: runner minutes are free), in three jobs side by side: the fast
+# tests without windows (with lint and the metrology gates), the slow ones (tests/conftest.py
+# SLOW_FILES) and the GUI tests. The regression benchmarks, coverage, the offline bundles and the
+# DirectML check run weekly and on demand.
+# Every pytest command names "not benchmark": a -m on the command line replaces the one in
+# pyproject's addopts, which would otherwise keep the benchmarks out.
 # Every run also builds the wheel and installs it the way testers do, with pinned versions.
 # The web half (repository root) is frozen and not built here.
 
@@ -60,11 +63,35 @@ jobs:
       - name: Install
         run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
       - name: Metrology regression guardrails
-        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "metrology_regression and not gui"
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "metrology_regression and not gui and not benchmark"
       - name: Golden metrology gates
         run: uv run --locked --extra sem python tests/benchmarks/golden_eval.py
-      - name: Tests without windows (architecture, module contract, reproducibility, analysis)
-        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "not gui" --durations=10
+      - name: Tests without windows (architecture, module contract, analysis)
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "not gui and not slow and not benchmark and not metrology_regression" --durations=10
+
+  # The slowest tests without windows (stream, agent, corrections, review and report).
+  slow:
+    name: slow tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
+      - name: Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - name: Install
+        run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
+      - name: Slow tests without windows
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "slow and not gui and not benchmark and not metrology_regression" --durations=10
 
   # The windows: Qt offscreen. Slower (Windows about 30 minutes), so in a job of its own.
   gui:
@@ -88,7 +115,7 @@ jobs:
       - name: Install
         run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
       - name: GUI tests
-        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m gui --durations=10
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "gui and not benchmark" --durations=10
 
   # Coverage: weekly and on demand, the whole suite on Linux; a report, not a gate (yet).
   coverage:

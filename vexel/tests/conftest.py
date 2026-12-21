@@ -8,6 +8,9 @@ from vexel.synthetic.droplets import DropletSynthConfig, write_dataset
 
 _QT_APP: list = []  # the first QApplication any test makes, kept until the run ends
 _GUI_FILES: dict[str, bool] = {}
+# Files whose tests take longest without windows (about 3 minutes together on a laptop, three
+# times that on CI): marked ``slow`` so CI runs them in a job of their own, beside the fast one.
+SLOW_FILES = {"test_stream.py", "test_agent.py", "test_corrections.py", "test_review_and_report.py"}
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -20,6 +23,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             _GUI_FILES[path] = "qtpy" in text or "vexel.ui" in text or "PySide6" in text
         if _GUI_FILES[path]:
             item.add_marker(pytest.mark.gui)
+        if Path(path).name in SLOW_FILES:
+            item.add_marker(pytest.mark.slow)
 
 
 def pytest_runtest_teardown(item: pytest.Item) -> None:

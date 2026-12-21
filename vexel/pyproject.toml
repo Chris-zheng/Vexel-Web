@@ -85,6 +85,7 @@ markers = [
     "benchmark: slow regression benchmarks on fixed synthetic data (run with -m benchmark)",
     "metrology_regression: fast scientific metrology, inference and API regression guardrails",
     "gui: uses Qt or the windows (set automatically in tests/conftest.py)",
+    "slow: the slowest tests without windows, a CI job of their own (tests/conftest.py SLOW_FILES)",
 ]
 filterwarnings = [
     # scikit-image internals on NumPy >= 2.5; not ours to fix
