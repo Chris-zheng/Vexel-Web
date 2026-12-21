@@ -823,7 +823,7 @@ class SemAutoMeasureMixin:
             rm.setText("✕")
             rm.setToolTip(tr("去掉这一步"))
             rm.setAutoRaise(True)
-            rm.clicked.connect(lambda _c=False, j=i: QTimer.singleShot(0, lambda: self._remove_prep(j)))
+            rm.clicked.connect(lambda _c=False, j=i: QTimer.singleShot(0, self, lambda: self._remove_prep(j)))
             head.addWidget(cb)
             head.addWidget(step_info)
             head.addStretch(1)
@@ -1514,7 +1514,7 @@ class SemAutoMeasureMixin:
         if self._shown_spec != an.spec.id and self._live_timer.isActive():  # a setting was just changed: keep it
             self._live_timer.stop()
             if self._live_apply(refresh=False):
-                QTimer.singleShot(0, lambda: self._changed())
+                QTimer.singleShot(0, self, self._changed)  # tied to the window: never runs after it is deleted
         if self._shown_spec != an.spec.id:  # the panel shows the selected measurement's method and settings
             self._shown_spec = an.spec.id
             self._load_params(an.spec.params, an.spec.recipe, prep=list(an.spec.prep), preset=an.spec.preset)

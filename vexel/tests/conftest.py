@@ -7,6 +7,19 @@ import pytest
 from vexel.synthetic.droplets import DropletSynthConfig, write_dataset
 
 _QT_APP: list = []  # the first QApplication any test makes, kept until the run ends
+_GUI_FILES: dict[str, bool] = {}
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Tests in files that use Qt or the windows are marked ``gui``: CI runs the rest first, as a
+    fast job (``-m "not gui"``), and the GUI tests in a job of their own."""
+    for item in items:
+        path = str(item.fspath)
+        if path not in _GUI_FILES:
+            text = Path(path).read_text(encoding="utf-8")
+            _GUI_FILES[path] = "qtpy" in text or "vexel.ui" in text or "PySide6" in text
+        if _GUI_FILES[path]:
+            item.add_marker(pytest.mark.gui)
 
 
 def pytest_runtest_teardown(item: pytest.Item) -> None:
@@ -61,6 +74,37 @@ def hard_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def _own_trainset(monkeypatch, tmp_path_factory):
     """Each test has its own training set (``vexel.train.trainset``), never the one in ~/.vexel."""
     monkeypatch.setenv("VEXEL_TRAINSET", str(tmp_path_factory.mktemp("trainset")))
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_windows():
+    """Windows a test leaves open are deleted when it ends. Left alive, every later theme switch
+    re-styles all of them (``theme.apply_live``): the appearance test took 2 s alone and 22.6 s in
+    the full run. They are closed first (their closeEvent stops threads and timers; none of them
+    asks a question), and what that queued runs before they are deleted."""
+    import sys
+
+    def app():
+        qtw = sys.modules.get("qtpy.QtWidgets")
+        return qtw.QApplication.instance() if qtw is not None else None
+
+    a = app()
+    before = set(map(id, a.topLevelWidgets())) if a is not None else set()
+    yield
+    a = app()
+    if a is None:
+        return
+    from qtpy.QtCore import QCoreApplication, QEvent
+
+    left = [w for w in a.topLevelWidgets() if id(w) not in before]
+    for w in left:
+        w.close()
+    if left:
+        QCoreApplication.processEvents()
+    for w in left:
+        w.deleteLater()
+    if left:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture(autouse=True)

@@ -131,12 +131,18 @@ def tables(ms: MeasurementSet, image: np.ndarray | None = None, result: process.
             "processing": pd.DataFrame(steps), "auto": summary_table(ans, unit, f), "auto_objects": objects_table(ans, unit, f)}  # fmt: skip
 
 
-def export_csv(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, result: process.Result | None = None) -> list[Path]:
+def export_csv(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, result: process.Result | None = None, *,
+               image_path: str | Path | None = None) -> list[Path]:  # fmt: skip
     """The measurement table at ``path``; profile edges, summary and processing beside it
-    (``*_edges.csv``, ``*_summary.csv``, and ``*_processing.csv`` when the image was processed)."""
+    (``*_edges.csv``, ``*_summary.csv``, and ``*_processing.csv`` when the image was processed),
+    and the run record ``*.run.json`` (``vexel sem rerun``)."""
+    from vexel.packs.sem import record
+
     path = Path(path)
     t = tables(ms, image, result)
     out = [path]
+    if image is not None:
+        out.append(record.save(ms, t, path, image_path=image_path))
     t["measurements"].to_csv(path, index=False, encoding="utf-8-sig")  # Excel opens UTF-8 with a BOM correctly
     for key, suffix in (("profile_edges", "_edges"), ("summary", "_summary"), ("processing", "_processing"), ("auto", "_auto"),
                         ("auto_objects", "_auto_objects")):  # fmt: skip
@@ -147,9 +153,15 @@ def export_csv(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, r
     return out
 
 
-def export_xlsx(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, result: process.Result | None = None) -> Path:
+def export_xlsx(ms: MeasurementSet, image: np.ndarray | None, path: str | Path, result: process.Result | None = None, *,
+                image_path: str | Path | None = None) -> Path:  # fmt: skip
+    """All tables in one workbook, and the run record ``*.run.json`` beside it."""
+    from vexel.packs.sem import record
+
     path = Path(path)
     t = tables(ms, image, result)
+    if image is not None:
+        record.save(ms, t, path, image_path=image_path)
     with pd.ExcelWriter(path, engine="openpyxl") as xw:
         for name, sheet in (("measurements", "测量"), ("summary", "汇总"), ("profile_edges", "剖面边缘"), ("calibration", "标定"),
                             ("processing", "图像处理"), ("auto", "自动测量"), ("auto_objects", "自动测量对象")):  # fmt: skip

@@ -154,6 +154,16 @@ P7 已完成（12-20），见 `f0_dataset_candidates.md`：细胞核有三套 CC
 | F6 | CZI、ND2、LIF 的激发和发射波长（经 bioio 读取） | 半天 | 读取代码已在（`io._bioio_ome_meta`），P9 的读取器已可安装；**还没有在真文件上验证**，需要每种格式一张样图 |
 | F7 | Cell Painting 的形态与纹理特征、三维 z-stack 分割与重建 | — | 三维 z-stack 分割与测量 A1 + A2 已完成（12-19，见 `plan_3d_display.md`）；Cell Painting 特征和原生三维模型（A3）仍推迟 |
 
+### 2.5 模块化、可重复性、可验证性（12-21 加入，`docs/review_modularity.md`）
+
+| # | 任务 | 状态 |
+| :-- | :-- | :-- |
+| M0 | 分层修补：纯 numpy 渲染、登记表字段、内容哈希、统一撤销、架构测试 | 完成（未提交） |
+| M1 | 统一运行记录 `vexel.run/1`，三个模块都能 `vexel rerun` | 完成（未提交） |
+| M2 | 荧光算子与配方、模块约定测试 | 完成（未提交） |
+| M4 | CI 拆分、覆盖率、14 道金标准门槛、F0 手动工作流；GUI 测试后关闭遗留窗口 | 完成（未提交）；F0 和覆盖率作业等推送后第一次运行 |
+| M3 | 会话对象和控制器：状态已迁入 `FluoSession`、`SemSession`；线程归各面板；`OutlineEditor`、`ImageCanvas`；棘轮（荧光 51、SEM 214） | 状态部分完成；剩余是面板自建控件，与另一台机器协调 `ui/fluo`、`ui/sem`、`ui/shared` |
+
 ## 3. 阶段三：服务器、正式模型、发布（1 月）
 
 | # | 任务 | 依赖 |

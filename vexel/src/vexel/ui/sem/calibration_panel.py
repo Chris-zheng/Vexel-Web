@@ -34,6 +34,11 @@ from vexel.ui.workflow import (
 class SemCalibrationMixin:
     """Opening, calibration display, manual calibration, and databar crop for SemWindow."""
 
+    _thread: Any = None  # QThread calibrating the image being opened (this panel's own)
+    _job: Any = None  # common._CalibrateJob on it
+    _rec_jobs: Any = ()  # [(QThread, _RecommendJob)] recommendations still running (a newer image ignores their result)
+    _rec_token = 0  # counts recommendation requests: only the newest one's answer is used
+
     # -- opening and calibrating --------------------------------------------------------
 
     def _choose(self) -> None:
@@ -139,9 +144,7 @@ class SemCalibrationMixin:
         self._stop_thread()
         self._end_plan()
         self._end_tilt()
-        if self._proc_thread is not None:
-            self._proc_thread.quit()
-            self._proc_thread.wait(60000)
+        self._end_processing(60000)
         self._end_auto()
         for t, _job in self._rec_jobs:
             t.quit()
@@ -263,9 +266,7 @@ class SemCalibrationMixin:
         if after is not None:  # e.g. import this image's draft outlines (open_next_for_outlines)
             QTimer.singleShot(0, self, after)
 
-    _after_open: Any = None  # called once the image being opened is calibrated and its record loaded
     recommended: str | None = None  # the method recommended for this image (offline recognition), if any
-    _picked = False  # a method tile was clicked since the image was opened: the recommendation does not override it
 
     def recommend(self, wait: bool | None = None) -> str | None:
         """Recognise the image offline (no language model, no trial run) and tag the recommended
@@ -434,7 +435,7 @@ class SemCalibrationMixin:
             w.setEnabled(ready)
         self.tilt_cutoff.setEnabled(ready and self.ms.tilt3d is not None)
         self.tilt_remove_btn.setEnabled(has_tilt and self.tilt_table.currentRow() > 0)
-        self.tilt_run_btn.setEnabled(has_tilt and self._tilt_thread is None)
+        self.tilt_run_btn.setEnabled(has_tilt and not self._tilt_running())
         for w in (self.tilt_show, self.hprofile_btn, self.step_btn, self.tilt_export_btn):
             w.setEnabled(done)
         self.tilt_clear_btn.setEnabled(ready and self.ms.tilt3d is not None)

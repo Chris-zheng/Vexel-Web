@@ -59,30 +59,13 @@ def _header_readable(path: Path) -> bool:
 
 
 def _default_analyzer(mode: str) -> Callable[[Path], dict[str, float]]:
-    def run_sem(path: Path) -> dict[str, float]:
-        from vexel.packs.sem.calibrate import for_file, load_image
+    """The module's quick per-file metrics, looked up in the module registry."""
+    from vexel import modules
 
-        img = load_image(path)
-        cal = for_file(path, use_ocr=False)
-        arr = np.asarray(img, dtype=np.float64)
-        return {
-            "mean_intensity": float(np.nanmean(arr)),
-            "std_intensity": float(np.nanstd(arr)),
-            "pixel_size_nm": float(cal.pixel_size * 1e9) if cal.pixel_size else float("nan"),
-        }
-
-    def run_fluo(path: Path) -> dict[str, float]:
-        from vexel.packs.fluo.io import read
-
-        img = read(path)
-        arr = np.asarray(img.channels, dtype=np.float64)
-        return {
-            "mean_intensity": float(np.nanmean(arr)),
-            "max_intensity": float(np.nanmax(arr)),
-            "n_channels": float(img.n_channels),
-        }
-
-    return run_fluo if mode == "fluo" else run_sem
+    m = modules.get(mode)
+    if not m.quick_metrics:
+        raise ValueError(f"module {mode!r} has no hot-folder metrics")
+    return modules.resolve(m.quick_metrics)
 
 
 @dataclass

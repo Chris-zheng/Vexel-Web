@@ -1,0 +1,24 @@
+{
+ "_note": "AP50 from docs/f0_results.md (2026-12-21). eval_fluo_f0.py --baseline fails when a score drops by more than --tolerance.",
+ "classical": {
+  "BBBC039": 0.8134,
+  "BBBC038-fluo": 0.6668,
+  "S-BIAD634": 0.6324,
+  "BBBC007-nuclei": 0.7084,
+  "BBBC007-cells": 0.1467
+ },
+ "stardist": {
+  "BBBC039": 0.906,
+  "BBBC038-fluo": 0.845,
+  "S-BIAD634": 0.6751,
+  "BBBC007-nuclei": 0.6945,
+  "BBBC007-cells": 0.2459
+ },
+ "instanseg": {
+  "BBBC039": 0.683,
+  "BBBC038-fluo": 0.5666,
+  "S-BIAD634": 0.2838,
+  "BBBC007-nuclei": 0.6499,
+  "BBBC007-cells": 0.5002
+ }
+}

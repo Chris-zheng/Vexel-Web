@@ -184,7 +184,7 @@ def test_exports(measured, tmp_path):
 
     path, cal, ms, img = measured
     csvs = measure_io.export_csv(ms, img, tmp_path / "m.csv")
-    assert [p.name for p in csvs] == ["m.csv", "m_edges.csv", "m_summary.csv"]
+    assert [p.name for p in csvs] == ["m.csv", "m.run.json", "m_edges.csv", "m_summary.csv"]  # the run record: vexel sem rerun
     assert "gate" in csvs[0].read_text(encoding="utf-8-sig")
     wb = openpyxl.load_workbook(measure_io.export_xlsx(ms, img, tmp_path / "m.xlsx"))
     assert wb.sheetnames == ["测量", "汇总", "剖面边缘", "标定", "图像处理"]

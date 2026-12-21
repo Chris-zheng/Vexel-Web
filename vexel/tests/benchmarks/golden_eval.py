@@ -148,11 +148,59 @@ def _eval_tiled_consistency() -> dict[str, float]:
     }
 
 
+def _eval_fluo_newer() -> dict[str, float]:
+    """Crosstalk from single-stain controls, live/dead, re-measuring unchanged labels, model order."""
+    from vexel.packs.fluo import analysis as an
+    from vexel.packs.fluo import io, prep
+    from vexel.packs.fluo.segment import auto_order
+    from vexel.synthetic.fluo import NAMES, VIABILITY_NAMES, cells_image, single_stain_control, viability_image
+
+    def no_models(*_a, **_k):
+        raise RuntimeError("golden gates run without models")
+
+    # crosstalk: DAPI leaks 15 % into Actin, GFP 15 % into Cy5 (synthetic.fluo); recovered from the controls
+    ks = {}
+    for dye in (0, 2):
+        ctl = prep.subtract_background(prep.subtract_offset(single_stain_control(dye).astype(np.float32), 100), 40)
+        ks[dye] = prep.bleedthrough_from_control(ctl, dye)
+    m = prep.mixing_matrix(ks, 4)
+    mix_err = max(abs(float(m[1, 0]) - 0.15), abs(float(m[3, 2]) - 0.15))
+
+    # live/dead: viability against the truth (Hoechst + Calcein + PI, 30 % dead, 2 dying)
+    arr, t = viability_image(256, 24, seed=1, dead_fraction=0.3, dying=2)
+    fi = io.from_array(arr, VIABILITY_NAMES)
+    r = an.run(fi, an.workflow_settings("viability", fi), run_model=no_models)
+    complete = r.cells[~r.cells["at_border"]] if "at_border" in r.cells else r.cells
+    live = dead = 0
+    for _, row in complete.iterrows():
+        k = int(t.cells[int(round(row["y"])), int(round(row["x"]))])
+        live += k in t.live
+        dead += k not in t.live
+    truth_v = live / max(live + dead, 1)
+    via_err = abs(float(r.summary["viability"]["viability"]) - truth_v)
+
+    # re-measuring the same labels gives the same table (the editing path adds nothing)
+    arr2, _ = cells_image(160, 10, seed=3)
+    fi2 = io.from_array(arr2, list(NAMES))
+    r2 = an.run(fi2, an.workflow_settings("cells", fi2), run_model=no_models)
+    again = an.remeasure(r2, r2.segmentation.cells, r2.segmentation.nuclei)
+    num = r2.cells.select_dtypes("number").columns
+    remeasure_diff = float(np.nanmax(np.abs(again.cells[num].to_numpy(float) - r2.cells[num].to_numpy(float))))
+
+    return {
+        "fluo_mixing_abs_err": round(mix_err, 4),
+        "fluo_viability_abs_err": round(via_err, 4),
+        "fluo_remeasure_max_diff": remeasure_diff,
+        "fluo_auto_stardist_first": 1.0 if auto_order(0, None, None)[0] == "stardist" and auto_order(0, 1, None)[0] == "instanseg" else 0.0,
+    }
+
+
 def run_all() -> dict[str, Any]:
     t0 = time.perf_counter()
     metrics: dict[str, float] = {}
     metrics.update(_eval_sem_metrology())
     metrics.update(_eval_fluo_2d_3d())
+    metrics.update(_eval_fluo_newer())
     metrics.update(_eval_tiled_consistency())
     return {
         "schema_version": 1,
@@ -171,6 +219,10 @@ GATES: list[tuple[str, str, float]] = [
     ("fluo3d_count_abs_err", "<=", 1.0),
     ("fluo3d_sphericity_max", "<=", 1.0),
     ("fluo3d_qc_channels", ">=", 3.0),
+    ("fluo_mixing_abs_err", "<=", 0.01),
+    ("fluo_viability_abs_err", "<=", 0.0),
+    ("fluo_remeasure_max_diff", "<=", 1e-9),
+    ("fluo_auto_stardist_first", ">=", 1.0),
     ("tiled_bg_tile_max", "<=", 0.05),
     ("tiled_seam_diff", "<=", 0.02),
 ]

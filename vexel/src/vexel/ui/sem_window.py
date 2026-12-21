@@ -28,6 +28,8 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.sem.state import SEM_FIELDS
+from vexel.ui.shared.session import bind_session
 from vexel.ui.info import with_info
 from vexel.ui.widgets import heading
 from vexel.ui.preferences import (
@@ -71,7 +73,6 @@ from vexel.ui.sem.common import (
     WAND_STEP,
     _area,
     _AutoJob,
-    _CalibrateJob,
     _config,
     _framed,
     _hide_when_empty,
@@ -81,17 +82,13 @@ from vexel.ui.sem.common import (
     _param_widget,
     _PlanJob,
     _PreviewJob,
-    _ProcessJob,
-    _RecommendJob,
     _set_config,
     _slow,
     _spec_name,
-    _TiltJob,
     plan_preview,
 )
 from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView
 from vexel.ui.shared.audit_mixin import AuditQcMixin
-from vexel.ui.shared.command_stack import CommandStack
 from vexel.ui.toast import WheelGuardFilter
 from vexel.ui.workflow import (
     PREP_SUBTABS,
@@ -109,6 +106,7 @@ from vexel.ui.workflow import (
 )
 
 
+@bind_session(SEM_FIELDS)
 class SemWindow(
     AuditQcMixin,
     SemPanelBuildersMixin,
@@ -123,65 +121,36 @@ class SemWindow(
     QMainWindow,
 ):
     _last_step_at = 0.0
-    _reported = False
-    _opening = False
     _brush_size: float | None = None
-    _pmodel: Any = False
     seg_page_name = "segment"
-    train_mode = "scratch"
     _finetune_source: int | None = None
     _ai_generate = False
-    suggestions: list[tuple[int, int, int, int, float, str]] = []
     _filling = False
-    _method_chosen = False
     _preview_thread: QThread | None = None
     _preview_job: Any = None
     _preview_again = False
     _preview_shapes: list[Any] = []
     live_result: Any = None
-    _auto_select: int | None = None
     _plan_thread: QThread | None = None
     _plan_job: _PlanJob | None = None
     last_plan: Any = None
     _plan_accept: bool | None = None
     plan_preview: Any = None
-    _shown_spec: int | None = None
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(tr("Vexel · SEM"))
         self.resize(1400, 880)
-        self.path: Path | None = None
-        self.image: np.ndarray | None = None
-        self._adapt_cache: dict[Any, Any] = {}  # image profile and adjusted presets, per processed image
-        self.cal: Any = None
-        self.ms: Any = None  # MeasurementSet
-        self.values: dict[int, dict[str, Any]] = {}
-        self._cmd_stack: CommandStack[str] = CommandStack(max_depth=100)
+        from vexel.ui.sem.state import SemSession
+
+        self.session = SemSession()  # path, image, cal, ms, result ... (the window's names read and write it)
         self._undo: list[str] = self._cmd_stack.undo_stack
         self._redo: list[str] = self._cmd_stack.redo_stack
-        self._thread: QThread | None = None
-        self._job: _CalibrateJob | None = None
-        self.processor: Any = None  # process.Processor of this image
-        self.result: Any = None  # process.Result for the chain in force
-        self._result_key: str | None = None
-        self._proc_thread: QThread | None = None
-        self._proc_job: _ProcessJob | None = None
         self._sync = False  # tests and scripts: process on this thread
-        self._rec_jobs: list[tuple[QThread, _RecommendJob]] = []  # recommendations still running (a newer image ignores their result)
-        self._rec_token = 0
-        self.analyses: list[Any] = []  # analysis.Analysis for each spec of the record
-        self._auto_key: str | None = None
-        self._pending_region: list[float] | None = None
         self._auto_widgets: dict[str, Any] = {}
-        self.tilt_result: Any = None  # tilt3d.Tilt3DResult of the record's spec
-        self._tilt_key: str | None = None
-        self._tilt_thread: QThread | None = None
-        self._tilt_job: _TiltJob | None = None
         self._box_first: list[float] | None = None
         self._prefs: dict[str, Any] = load_prefs()
         self.workflow = WorkflowState()
-        self._selected_objects: set[int] = set()
         self._hover_row: int | None = None
         self._preview_rev = 0
         self._wheel_guard = WheelGuardFilter(self)
@@ -209,9 +178,6 @@ class SemWindow(
         self.view.escape_pressed.connect(self._on_canvas_escape)
         self.view.delete_pressed.connect(self._on_canvas_delete)
         self.view.split_moved.connect(self._on_split_moved)
-        self._brush: dict[str, Any] | None = None  # the area being painted with the brush
-        self._prompt: dict[str, Any] | None = None  # the outline being made by clicks
-        self._sam: Any = None  # Segment Anything (loaded on first use)
         self._build_toolbar()
 
         central = QWidget()
@@ -632,8 +598,6 @@ class SemWindow(
         if hasattr(self, "nav_bar"):
             self._update_nav()
         self._update_prep_summary()
-
-    _reported = False
 
     def _step_summaries(self) -> dict[WorkflowStep, str]:
         """One line per step for its folded row: what it did (counts), or nothing yet."""

@@ -112,7 +112,7 @@ class FluoEditMixin:
         self.edit_tools.hide()
         v.addWidget(self.edit_tools)
         self.edit_box.hide()
-        self._edit: dict[str, Any] | None = None
+        self._edit = None  # FluoSession.editor
         self.view.clicked.connect(self._edit_click)
         self.view.line_drawn.connect(self._edit_split)
         self.view.polygon_drawn.connect(self._edit_add)
@@ -122,15 +122,17 @@ class FluoEditMixin:
         seg = self.result.segmentation
         return (seg.cells, seg.nuclei) if seg.cells is not None else (seg.nuclei, None)
     def start_editing(self, on: bool) -> None:
-        """修改轮廓 on: a copy of the result's labels to edit; off without applying: the edits are dropped."""
+        """修改轮廓 on: a copy of the result's labels to edit (``packs.fluo.edit.OutlineEditor``);
+        off without applying: the edits are dropped."""
         if on and (self.result is None or self.result.dims != 2):
             self.edit_btn.setChecked(False)
             return
         if on:
+            from vexel.packs.fluo.edit import OutlineEditor
+
             if self.side_by_side_act.isChecked():
                 self.side_by_side_act.setChecked(False)
-            cells, nuclei = self._result_labels()
-            self._edit = {"cells": np.array(cells), "nuclei": None if nuclei is None else np.array(nuclei), "history": [], "first": 0}
+            self._edit = OutlineEditor(*self._result_labels())
             self.side_by_side_act.setEnabled(False)  # tools work on the single picture
             self.edit_tools.show()
             self.set_edit_tool("delete")
@@ -145,92 +147,56 @@ class FluoEditMixin:
     def set_edit_tool(self, tool: str) -> None:
         if self._edit is None:
             return
-        self._edit["first"] = 0
+        self._edit.first = 0
         self.view.set_selection(None)
         self.edit_tool_buttons[tool].setChecked(True)
         self.view.set_edit_tool(tool)
         self.edit_hint.setText(tr(dict((k, t) for k, _l, t in self.EDIT_TOOLS)[tool]))
     def _edit_status(self) -> None:
-        n = len(self._edit["history"]) if self._edit else 0
+        n = self._edit.n_changes if self._edit else 0
         self.edit_status.setText(tr(f"{n} 处修改，未应用") if n else "")
         set_tone(self.edit_status, "warn" if n else None)
         self.edit_undo.setEnabled(n > 0)
         self.edit_apply.setEnabled(n > 0)
-    def _edit_push(self, cells: np.ndarray, nuclei: np.ndarray | None) -> None:
+    def _edit_shown(self, changed: bool) -> None:
+        """The editor's labels and message on screen after a change (or an attempt)."""
         assert self._edit is not None
-        self._edit["history"].append((self._edit["cells"], self._edit["nuclei"]))
-        self._edit["cells"], self._edit["nuclei"] = cells, nuclei
-        self.view.set_outlines(cells, nuclei)
+        if self._edit.message:
+            self.edit_hint.setText(tr(self._edit.message))
+            self._edit.message = ""
+        self.view.set_selection(None if not self._edit.first else self._edit.cells == self._edit.first)
+        if changed:
+            self.view.set_outlines(self._edit.cells, self._edit.nuclei)
         self._edit_status()
-    def undo_edit(self) -> None:
-        if self._edit and self._edit["history"]:
-            self._edit["cells"], self._edit["nuclei"] = self._edit["history"].pop()
-            self._edit["first"] = 0
-            self.view.set_selection(None)
-            self.view.set_outlines(self._edit["cells"], self._edit["nuclei"])
-            self._edit_status()
+    def undo_edit(self) -> bool:
+        """Undo the last unapplied outline change."""
+        if self._edit is None or not self._edit.undo():
+            return False
+        self._edit_shown(True)
+        return True
+    def redo_edit(self) -> bool:
+        """Redo the last undone outline change."""
+        if self._edit is None or not self._edit.redo():
+            return False
+        self._edit_shown(True)
+        return True
     def _edit_click(self, y: int, x: int) -> None:
-        from vexel.packs.fluo import edit
-
-        if self._edit is None:
-            return
-        cells, nuclei = self._edit["cells"], self._edit["nuclei"]
-        k = edit.cell_at(cells, y, x)
-        tool = self.view.edit_tool
-        if not k:
-            return
-        if tool == "delete":
-            self._edit_push(*edit.delete(cells, nuclei, [k]))
-        elif tool == "merge":
-            first = self._edit["first"]
-            if not first or first == k:
-                self._edit["first"] = k
-                self.view.set_selection(cells == k)
-                self.edit_hint.setText(tr(f"已选细胞 {k}：再点要并进来的细胞"))
-                return
-            self._edit["first"] = 0
-            self.view.set_selection(None)
-            self._edit_push(*edit.merge(cells, nuclei, first, k))
-            self.edit_hint.setText(tr(f"细胞 {k} 已并入细胞 {first}"))
+        if self._edit is not None:
+            self._edit_shown(self._edit.click(self.view.edit_tool or "", y, x))
     def _edit_split(self, y0: float, x0: float, y1: float, x1: float) -> None:
-        from vexel.packs.fluo import edit
-
-        if self._edit is None:
-            return
-        cells, nuclei = self._edit["cells"], self._edit["nuclei"]
-        t = np.linspace(0, 1, 64)
-        ys = np.clip(np.round(y0 + t * (y1 - y0)).astype(int), 0, cells.shape[0] - 1)
-        xs = np.clip(np.round(x0 + t * (x1 - x0)).astype(int), 0, cells.shape[1] - 1)
-        under = cells[ys, xs]
-        under = under[under > 0]
-        if not under.size:
-            self.edit_hint.setText(tr("这条线没有经过细胞"))
-            return
-        k = int(np.bincount(under).argmax())
-        c2, n2, new = edit.split(cells, nuclei, k, (y0, x0), (y1, x1))
-        if not new:
-            self.edit_hint.setText(tr("这条线没有把细胞切成两块：从细胞外拖到细胞外"))
-            return
-        self._edit_push(c2, n2)
-        self.edit_hint.setText(tr(f"细胞 {k} 已切开"))
+        if self._edit is not None:
+            self._edit_shown(self._edit.cut(y0, x0, y1, x1))
     def _edit_add(self, pts: list) -> None:
-        from vexel.packs.fluo import edit
-
-        if self._edit is None:
-            return
-        c2, n2, new = edit.add(self._edit["cells"], self._edit["nuclei"], pts)
-        if not new:
-            self.edit_hint.setText(tr("轮廓里没有空白处：新细胞不能盖住已有的细胞"))
-            return
-        self._edit_push(c2, n2)
-        self.edit_hint.setText(tr(f"已添加细胞 {new}"))
+        if self._edit is not None:
+            self._edit_shown(self._edit.draw(pts))
     def apply_edits(self) -> bool:
         """The edited labels measured again (same image, settings and corrections)."""
-        if self._edit is None or not self._edit["history"] or self.result is None:
+        if self._edit is None or not self._edit.n_changes or self.result is None:
             return False
         before = int(self.result.summary.get("cells") or 0)
-        n = len(self._edit["history"])
-        res = an.remeasure(self.result, self._edit["cells"], self._edit["nuclei"], note=f"labels edited by hand: {n} changes")
+        n = self._edit.n_changes
+        self.push_undo("edit_labels")  # 撤销 after applying brings back the previous labels and measurements
+        res = self._edit.apply(self.result)
         self.result = res
         self._result_serial += 1
         self._stale = False
@@ -253,9 +219,13 @@ class FluoEditMixin:
             z = min(max(0, z), arr.shape[0] - 1)
             return arr[z], z
         return arr, None
-    def _after_mask_edit_refresh(self) -> None:
+    def _after_mask_edit_refresh(self, mark: bool = True) -> None:
         if self.result is None:
             return
+        if mark:  # the edited outlines are saved with the result and put back on replay
+            from vexel.packs.fluo.record import mark_edited
+
+            mark_edited(self.result)
         seg = self.result.segmentation
         lab = seg.cells if seg.cells is not None else seg.nuclei
         if lab is not None:

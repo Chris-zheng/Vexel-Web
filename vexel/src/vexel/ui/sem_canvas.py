@@ -44,6 +44,7 @@ from qtpy.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QP
 from vexel.i18n import tr
 from qtpy.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
                             QMenu, QToolButton)
+from vexel.ui.shared.image_canvas import ImageCanvas
 from vexel.ui.visual_tokens import (DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACITY, DEFAULT_OVERLAY_OPACITY, DEFAULT_OVERLAY_STYLE,
                                      INSTANCE_PALETTE_HEX, fill_opacity_to_alpha)
 
@@ -192,7 +193,7 @@ class BarEnd(QGraphicsRectItem):
         self.view._bar_released()
 
 
-class ImageView(QGraphicsView):
+class ImageView(ImageCanvas):
     shape_done = Signal(str, list)  # tool, [[x, y], ...]
     point_moved = Signal(int, int, float, float)  # item id, point index, x, y
     item_clicked = Signal(int)  # item id (or -1: empty space)
@@ -214,10 +215,7 @@ class ImageView(QGraphicsView):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.tool = "pan"
         self.points: list[QPointF] = []
@@ -306,9 +304,7 @@ class ImageView(QGraphicsView):
 
         self.hud = CanvasHud(self)
         self.toast = ToastBanner(self)
-        from vexel.ui.view_extras import ViewExtras
-
-        self.extras = ViewExtras(self)  # scale bar and 回到原始视图
+        self.add_extras()  # scale bar and 回到原始视图
         self._overlay_text()
         self._prompt_items: list[Any] = []
         self.set_tool("pan")
@@ -400,21 +396,6 @@ class ImageView(QGraphicsView):
         self._mask_item = self.scene().addPixmap(QPixmap.fromImage(img))
         self._mask_item.setZValue(-8)
         self._apply_overlays()
-
-    def fit(self) -> None:
-        self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-        if hasattr(self, "extras"):
-            self.extras.fitted()
-
-    def drawForeground(self, painter: Any, rect: Any) -> None:  # noqa: N802 - Qt
-        super().drawForeground(painter, rect)
-        if hasattr(self, "extras"):
-            self.extras.paint(painter)
-
-    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802 - Qt
-        super().scrollContentsBy(dx, dy)
-        if hasattr(self, "extras"):
-            self.extras.changed()
 
     def show_calibration(self, cal: Any) -> None:
         self.extras.set_pixel_size(cal.pixel_size if getattr(cal, "ok", False) else None)
@@ -709,8 +690,6 @@ class ImageView(QGraphicsView):
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         super().resizeEvent(event)
         self._place_overlay_btn()
-        if hasattr(self, "extras"):
-            self.extras.changed()
 
     def set_bar_editable(self, on: bool) -> None:
         """Let the person drag the scale bar's ends (on the calibration step)."""
@@ -1365,9 +1344,7 @@ class ImageView(QGraphicsView):
             if steps:
                 self.threshold_wheel.emit(steps, False)
             return
-        factor = 1.2 if delta_y > 0 else 1 / 1.2
-        self.scale(factor, factor)
-        self.extras.changed()
+        self.zoom_by(1 if delta_y > 0 else -1)
 
     def visible_rect(self) -> tuple[float, float, float, float]:
         """The part of the image on screen: x0, y0, x1, y1 in image pixels."""

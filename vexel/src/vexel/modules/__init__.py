@@ -32,6 +32,14 @@ class Module:
     batch_metrics: str | None = None  # "module:LIST" of vexel.batch.stats.Metric
     review: str | None = None  # "module:adapter(recipe) -> ReviewAdapter | None"
     op_prefixes: tuple[str, ...] = field(default_factory=tuple)  # operators that mark a recipe as this module's
+    image_report: str | None = None  # "module:write_report(...)": the HTML report of one analysed image
+    reader: str | None = None  # "module:function(path)": open one of this module's images
+    quick_metrics: str | None = None  # "module:function(path) -> dict[str, float]" for the hot-folder watcher
+    replay: str | None = None  # "module:replay(record, image=None) -> .reproduced": run a saved result again
+    sample: str | None = None  # "module:sample(folder) -> Path": a small synthetic file to try the module on
+    settings_schema: str | None = None  # "module:function() -> dict": JSON schema of the module's saved settings
+    classical_labels: str | None = None  # "module:function(image, params) -> labels": the classical method, for training and scoring
+    recipes: str | None = None  # "module:DICT" name -> recipe definition with ``.params`` (what an AI proposal may set)
 
     @property
     def ready(self) -> bool:
@@ -60,6 +68,10 @@ MODULES: tuple[Module, ...] = (
         batch_metrics="vexel.batch.stats:DROPLET_METRICS",
         review="vexel.packs.droplet.review:adapter",
         op_prefixes=("droplet.",),
+        reader="vexel.readers:open_volume",
+        replay="vexel.packs.droplet.record:replay",
+        sample="vexel.packs.droplet.record:sample",
+        settings_schema="vexel.packs.droplet.record:settings_schema",
     ),
     Module(
         id="sem",
@@ -69,8 +81,16 @@ MODULES: tuple[Module, ...] = (
         packs=("sem",),
         window="vexel.ui.sem_window:SemWindow",
         detect="vexel.packs.sem.detect:score",
+        image_report="vexel.packs.sem.report:write_report",
         batch_metrics="vexel.batch.stats:SEM_METRICS",
         op_prefixes=("sem.",),
+        reader="vexel.packs.sem.calibrate:load_image",
+        quick_metrics="vexel.packs.sem.watch:quick_metrics",
+        replay="vexel.packs.sem.record:replay",
+        sample="vexel.packs.sem.record:sample",
+        settings_schema="vexel.packs.sem.record:settings_schema",
+        classical_labels="vexel.packs.sem.annotate:classical_labels",
+        recipes="vexel.packs.sem.analysis:RECIPES",
     ),
     Module(
         id="fluo",
@@ -80,13 +100,29 @@ MODULES: tuple[Module, ...] = (
         packs=("fluo",),
         window="vexel.ui.fluo_window:FluoWindow",  # ready for testing since 2026-12-08 (was preview)
         detect="vexel.packs.fluo.detect:score",
+        image_report="vexel.packs.fluo.report:write_report",
+        batch_metrics="vexel.batch.stats:FLUO_METRICS",
         op_prefixes=("fluo.",),
+        reader="vexel.packs.fluo.io:read",
+        quick_metrics="vexel.packs.fluo.watch:quick_metrics",
+        replay="vexel.packs.fluo.record:replay",
+        sample="vexel.packs.fluo.record:sample",
+        settings_schema="vexel.packs.fluo.record:settings_schema",
     ),
 )
 
 
 def modules(include_preview: bool = True) -> list[Module]:
     return [m for m in MODULES if include_preview or m.ready]
+
+
+def part(module_id: str, field: str) -> Any:
+    """What a module registered under ``field`` (e.g. ``part("sem", "classical_labels")``), loaded.
+    Shared code uses this instead of importing ``vexel.packs.<module>`` (tests/test_architecture.py)."""
+    ref = getattr(get(module_id), field)
+    if not ref:
+        raise LookupError(f"module {module_id!r} has no {field}")
+    return resolve(ref)
 
 
 def get(module_id: str) -> Module:

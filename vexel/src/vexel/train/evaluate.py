@@ -28,7 +28,7 @@ def pixel_iou(pred: np.ndarray, truth: np.ndarray, ignore: list[int] | None = No
 def score(methods: dict[str, Callable[[Any, int], np.ndarray]], test: list[Any], head: str = "particles",
           classes: dict[str, Callable[[Any, np.ndarray], np.ndarray | None]] | None = None) -> dict[str, dict[str, Any]]:  # fmt: skip
     """Each method (name -> f(sample, index) -> labels) on the test samples, pooled over them."""
-    from vexel.packs.sem.annotate import evaluate
+    from vexel.core.instances import evaluate
 
     out = {}
     for name, f in methods.items():

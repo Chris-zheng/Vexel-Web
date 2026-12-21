@@ -33,7 +33,8 @@ def test_droplet_recipes_and_operators_come_through_the_registry():
     assert droplet == {"droplet_basic", "droplet_encapsulation", "droplet_fluorescence", "droplet_fluorescence_encapsulation"}
     assert any(o.name == "droplet.summary" for o in list_ops())
     for name in builtin_recipes():
-        assert modules.for_recipe(Recipe.load(name)).id == ("droplet" if name in droplet else "sem")
+        want = "droplet" if name in droplet else "fluo" if name.startswith("fluo_") else "sem"
+        assert modules.for_recipe(Recipe.load(name)).id == want, name
     assert [m.key for m in modules.batch_metrics(Recipe.load("droplet_basic"))][0] == "droplets.diameter_mean"
 
 

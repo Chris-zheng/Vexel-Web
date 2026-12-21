@@ -35,6 +35,12 @@ class _TiltJob(QObject):
 class SemTilt3DMixin:
     """Tilt-pair 3D reconstruction, 2.5D/anaglyph display and mesh export for SemWindow."""
 
+    _tilt_thread: Any = None  # QThread reconstructing in 3D (this panel's own)
+    _tilt_job: Any = None  # _TiltJob on it
+
+    def _tilt_running(self) -> bool:
+        return self._tilt_thread is not None
+
     @staticmethod
     def _recon_key(spec: Any) -> str:
         """What the reconstruction itself depends on (profiles, steps and levelling do not)."""

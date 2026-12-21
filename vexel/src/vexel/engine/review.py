@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from vexel.core.volume import SpatialVolume
-from vexel.engine.batch_executor import RunResult, run_recipe
+from vexel.engine.batch_executor import RunResult, channel_names, run_recipe
 from vexel.engine.corrections import Corrections, apply_label_edits
 from vexel.engine.recipe import Recipe
 from vexel.ops.registry import Context, Kind, Scope, get_op
@@ -105,6 +105,7 @@ class FrameInspector:
             frame_shape=(int(first.shape[1]), int(first.shape[2])), n_frames=self.n_frames,
             spacing_yx=(self.volume.spacing["y"], self.volume.spacing["x"]), space_unit=self.volume.space_unit,
             frame_interval=self.volume.spacing["t"], time_unit=self.volume.time_unit, seed=self.recipe.seed,
+            channel_names=channel_names(self.volume, self.recipe.input.sources()),
         )  # fmt: skip
         self.kinds = self.recipe.kinds()
         self._lazy: dict[str, Any] = dict(self.sources)  # values defined over all frames (sources, window images)

@@ -196,7 +196,7 @@ class TrainSet:
         """``vexel.train.bundle.Sample`` of the training part (unreviewed particles weighted down,
         ``annotate.weight_map``) or of the test part (complete regions only; unreviewed particles in
         ``Sample.ignore``)."""
-        from vexel.packs.sem.annotate import unreviewed_ids, weight_map
+        from vexel.core.instances import unreviewed_ids, weight_map
         from vexel.train.bundle import Sample
 
         rows = self.test_regions() if split == "test" else self.regions_of("train")
@@ -223,8 +223,9 @@ class TrainSet:
 
     def classical(self, test: list[Any]) -> list[np.ndarray]:
         """The classical method's particles on each test sample (its region's own settings)."""
-        from vexel.packs.sem.annotate import classical_labels
+        from vexel import modules
 
+        classical_labels = modules.part(self.task.split("_")[0], "classical_labels")  # task "sem_particles" -> module "sem"
         return [classical_labels(s.image, s.classical) for s in test]
 
     def stamp(self) -> dict[str, Any]:

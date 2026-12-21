@@ -251,11 +251,11 @@ class SemExportMixin:
         suffix = path.suffix.lower()
         res = self._processed(block=True)
         if suffix == ".xlsx":
-            out = [measure_io.export_xlsx(self.ms, self.image, path, result=res)]
+            out = [measure_io.export_xlsx(self.ms, self.image, path, result=res, image_path=self.path)]
             if self.tilt_result is not None:
                 self._tilt_sheet(path)
         elif suffix == ".csv":
-            out = measure_io.export_csv(self.ms, self.image, path, result=res)
+            out = measure_io.export_csv(self.ms, self.image, path, result=res, image_path=self.path)
         elif suffix == ".png":
             out = [measure_io.export_png(self.image, self.ms, path, crop_rows=crop, result=res)]
         elif suffix == ".svg":
@@ -277,7 +277,6 @@ class SemExportMixin:
         return out
 
     def _bugreport(self) -> None:
-        from qtpy.QtWidgets import QInputDialog
 
         if self.path is None:
             return

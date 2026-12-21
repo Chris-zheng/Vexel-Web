@@ -253,12 +253,29 @@ def main() -> int:
     ap.add_argument("--method", action="append", help="classical, stardist, instanseg, cellsam (default: classical)")
     ap.add_argument("--limit", type=int, help="only the first N images of each set (a quick look)")
     ap.add_argument("--json", help="also write the rows here")
+    ap.add_argument("--baseline", help="AP50 per method and set (scripts/f0_baseline.json); exit 1 if a score drops")
+    ap.add_argument("--tolerance", type=float, default=0.02, help="allowed drop in AP50 against --baseline (default 0.02)")
     a = ap.parse_args()
     rows = evaluate(a.set or list(SETS), a.method or ["classical"], Path(a.data), a.limit)
     print(table(rows))
     if a.json:
         Path(a.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    if a.baseline:
+        drops = compare(rows, json.loads(Path(a.baseline).read_text(encoding="utf-8")), a.tolerance)
+        for d in drops:
+            print(f"DROP: {d}", file=sys.stderr)
+        return 1 if drops else 0
     return 0
+
+
+def compare(rows: list[dict], baseline: dict, tolerance: float) -> list[str]:
+    """Scores below the baseline by more than ``tolerance`` (AP50), one line each."""
+    out = []
+    for r in rows:
+        want = baseline.get(r["method"], {}).get(r["set"])
+        if want is not None and r["ap50"] < want - tolerance:
+            out.append(f"{r['method']} on {r['set']}: AP50 {r['ap50']:.3f}, baseline {want:.3f}")
+    return out
 
 
 if __name__ == "__main__":

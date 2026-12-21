@@ -80,7 +80,6 @@ class SemTrainMixin:
     _train_hint = False
     _train_thread: QThread | None = None
     _train_job: Any = None
-    last_training: Any = None  # the last finished training ({"ref", "scores", ...}), for tests and the panel
 
     def _build_my_model_card(self, v: QVBoxLayout) -> None:
         """我的模型: the particle model trained here, how it compares with the classical method on
@@ -103,7 +102,7 @@ class SemTrainMixin:
         self.my_model_btn.clicked.connect(lambda: self.run_model_particles())
         self.train_start_btn = QPushButton(tr("用颗粒训练模型…"))
         self.train_start_btn.clicked.connect(lambda: self.start_roi_annotation())
-        from qtpy.QtWidgets import QMenu, QToolButton
+        from qtpy.QtWidgets import QToolButton
 
         self.my_model_more = QToolButton()
         self.my_model_more.setText("…")
@@ -156,7 +155,7 @@ class SemTrainMixin:
     def _build_train_section(self, v: QVBoxLayout) -> None:
         """标注与训练: ① training regions (at least three) → ② every particle in each region outlined
         with SAM clicks or the brush → ③ trained on this computer or the online GPU."""
-        from qtpy.QtWidgets import QButtonGroup, QMenu, QProgressBar, QToolButton
+        from qtpy.QtWidgets import QButtonGroup, QProgressBar, QToolButton
 
         from vexel.ui.section import Section
 
@@ -233,7 +232,6 @@ class SemTrainMixin:
             ksc = QShortcut(QKeySequence(str(n)), self.train_page)
             ksc.setContext(Qt.ShortcutContext.WindowShortcut)
             ksc.activated.connect(lambda k=n: self._class_key(k))
-        from qtpy.QtWidgets import QGridLayout
 
         grid = QGridLayout()
         grid.setSpacing(4)

@@ -23,10 +23,13 @@ from vexel.report.common import (
 def _composite_preview(img: Any) -> np.ndarray | None:
     """Build a simple 8-bit RGB composite preview directly from ``FluoImage`` channels."""
     try:
-        from vexel.ui.fluo_canvas import auto_range, composite
+        from vexel.packs.fluo.render import auto_range, composite
 
-        ranges = [auto_range(ch) for ch in img.channels]
-        return composite(img.channels, img.colours, ranges)
+        ch = np.asarray(img.channels, np.float32)
+        if ch.ndim == 4:  # (C, Z, Y, X): maximum projection along Z
+            ch = ch.max(axis=1)
+        ranges = [auto_range(c) for c in ch]
+        return composite(ch, list(img.colours), ranges, [True] * len(ch))
     except Exception:  # noqa: BLE001
         if img.channels is None or len(img.channels) == 0:
             return None

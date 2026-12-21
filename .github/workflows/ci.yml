@@ -3,8 +3,9 @@ name: CI
 # The Python application lives in vexel/ (every step runs there); GitHub reads workflows only
 # from .github/ at the repository root, so this file is here.
 # macOS, Linux and Windows run the full test suite on every push and pull request that touches
-# vexel/ (the repository is public: runner minutes are free). The slow regression benchmarks,
-# the offline bundles and the DirectML check run weekly and on demand.
+# vexel/ (the repository is public: runner minutes are free), in two jobs: the fast tests without
+# windows (with lint and the metrology gates) and the GUI tests. The slow regression benchmarks,
+# coverage, the offline bundles and the DirectML check run weekly and on demand.
 # Every run also builds the wheel and installs it the way testers do, with pinned versions.
 # The web half (repository root) is frozen and not built here.
 
@@ -31,14 +32,16 @@ env:
   UV_PYTHON: "3.12"
 
 jobs:
-  tests:
-    name: tests (${{ matrix.os }})
+  # Fast job: everything that needs no window (about two thirds of the tests), the lint check,
+  # the reference measurement gates. It answers "did this break the analysis?" in minutes.
+  fast:
+    name: fast tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60  # Windows tests take about 42 minutes
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
@@ -49,16 +52,68 @@ jobs:
       - name: Qt system libraries (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - name: Lint (undefined names, redefinitions, syntax)
+        if: runner.os == 'Linux'
+        run: uvx ruff@0.17.8 check --isolated --target-version py312 --select F821,F811,F823,F632,F7,E9 src tests scripts
       - name: Lock file matches pyproject.toml
         run: uv lock --check
       - name: Install
         run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
-      - name: P0 metrology regression guardrails
-        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m metrology_regression
+      - name: Metrology regression guardrails
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "metrology_regression and not gui"
       - name: Golden metrology gates
         run: uv run --locked --extra sem python tests/benchmarks/golden_eval.py
-      - name: Tests
-        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q --durations=10
+      - name: Tests without windows (architecture, module contract, reproducibility, analysis)
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m "not gui" --durations=10
+
+  # The windows: Qt offscreen. Slower (Windows about 30 minutes), so in a job of its own.
+  gui:
+    name: GUI tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
+      - name: Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - name: Install
+        run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
+      - name: GUI tests
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q -m gui --durations=10
+
+  # Coverage: weekly and on demand, the whole suite on Linux; a report, not a gate (yet).
+  coverage:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0
+      - run: uv sync --locked --extra agent --extra sem --extra web --extra gateway
+      - name: Tests with coverage
+        run: uv run --locked --extra agent --extra sem --extra web --extra gateway pytest -q --cov --cov-report=xml --cov-report=term:skip-covered
+      - name: Coverage by package
+        if: always()
+        run: uv run --locked python scripts/coverage_by_package.py coverage.xml >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage
+          path: vexel/coverage.xml
 
   benchmarks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -1,0 +1,187 @@
+"""Saving a fluorescence result so it can be checked and run again (docs/review_modularity.md, M1).
+
+``save(res, csv, image_path=...)`` writes the per-cell table (``x.cells.csv``) and next to it the
+run record (``x.cells.summary.json``, shape :func:`vexel.engine.provenance.run_record`):
+
+- the image file's SHA-256 and how it was opened (projection, scene, time point, pixel size, channel names);
+- the settings as run (after adapting to the image), the models used, the software;
+- the outlines edited by hand, saved as label images (``x.cells.labels.tif``, ``x.cells.nuclei.tif``);
+- the digest of the table.
+
+``replay(record)`` opens the same image the same way, runs the same settings (no adapting), puts
+back the edited outlines and measures again; ``check(record)`` says whether the table came out the same.
+Older summaries (before the record) keep working: their extra keys are ignored.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from vexel.engine import provenance as prov
+from vexel.packs.fluo import analysis as an
+from vexel.packs.fluo.io import FluoImage
+
+EDITED = " + edited"
+
+
+def is_edited(res: an.Result) -> bool:
+    return "edited" in (res.segmentation.used or "")
+
+
+def mark_edited(res: an.Result) -> None:
+    """Outlines changed by hand: saved with the result, put back on replay."""
+    if not is_edited(res):
+        res.segmentation.used = f"{res.segmentation.used}{EDITED}"
+
+
+def read_info(img: FluoImage) -> dict[str, Any]:
+    """How the image was opened, enough to open it the same way again."""
+    meta = img.meta or {}
+    return {
+        "projection": img.projection or "max",
+        "scene": meta.get("scene") or None,
+        "series": int(meta.get("series") or 0),
+        "timepoint": int(img.timepoint),
+        "pixel_size": img.pixel_size,
+        "names": list(img.names),
+    }
+
+
+def _labels_path(csv: Path, which: str) -> Path:
+    return csv.with_suffix(".labels.tif" if which == "cells" else ".nuclei.tif")
+
+
+def _write_labels(path: Path, lab: np.ndarray) -> dict[str, Any]:
+    import tifffile
+
+    dt = np.uint16 if lab.max() < 65536 else np.uint32
+    axes = "ZYX" if lab.ndim == 3 else "YX"
+    tifffile.imwrite(path, lab.astype(dt), imagej=dt == np.uint16, metadata={"axes": axes})
+    return {"file": path.name, "sha256": prov.sha256_file(path)}
+
+
+def save(res: an.Result, csv_path: str | Path, *, image_path: str | Path | None = None, workflow: str = "",
+         changes: list[str] | None = None) -> Path:  # fmt: skip
+    """Write the table and the run record; returns the record's path."""
+    p = Path(csv_path)
+    res.cells.to_csv(p, index=False)
+    seg = res.segmentation
+    edits = None
+    if res.dims == 3:  # the 3D objects, for Fiji, napari or another program
+        lab = seg.cells if seg.cells is not None else seg.nuclei
+        _write_labels(_labels_path(p, "cells"), lab)
+    elif is_edited(res):
+        files = {}
+        if seg.cells is not None:
+            files["cells"] = _write_labels(_labels_path(p, "cells"), seg.cells)
+        if seg.nuclei is not None:
+            files["nuclei"] = _write_labels(_labels_path(p, "nuclei"), seg.nuclei)
+        edits = {"labels": files, "note": seg.note}
+    record = prov.run_record(
+        "fluo",
+        inputs=[prov.input_entry("image", image_path, None if image_path else res.image.channels)],
+        settings=res.settings.to_dict(),
+        outputs={"cells": prov.table_digest(res.cells)},
+        models=res.summary.get("models"),
+        edits=edits,
+        read=read_info(res.image),
+        extra={
+            "workflow": workflow,
+            "dims": res.dims,
+            "segmentation": seg.used,
+            "image": str(image_path or ""),  # the keys summaries had before the record
+            "summary": res.summary,
+            "adjusted": list(changes if changes is not None else (c.text() for c in res.changes)),
+            "corrections": res.prep_log,
+        },
+    )
+    out = p.with_suffix(".summary.json")
+    out.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=_json), encoding="utf-8")
+    return out
+
+
+def _json(v: Any) -> Any:
+    if isinstance(v, (np.floating, np.integer)):
+        return v.item()
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    return float(v)
+
+
+def load(path: str | Path) -> dict[str, Any]:
+    rec = json.loads(Path(path).read_text(encoding="utf-8"))
+    if rec.get("schema") != prov.RUN_RECORD_SCHEMA:
+        raise ValueError(f"{path}: not a run record (saved before Vexel recorded runs); analyse the image again")
+    if rec.get("module") != "fluo":
+        raise ValueError(f"{path}: a {rec.get('module')} record, not fluorescence")
+    return rec
+
+
+@dataclass
+class Replay:
+    result: an.Result
+    record: dict[str, Any]
+    image_matches: bool  # the image file has the recorded contents
+    differs: list[str]  # outputs whose digest differs from the record (empty: reproduced)
+
+    @property
+    def reproduced(self) -> bool:
+        return self.image_matches and not self.differs
+
+
+def replay(record_path: str | Path, *, image: str | Path | None = None, run_model=None) -> Replay:
+    """Run a saved fluorescence result again. ``image``: the image file if it has moved."""
+    from vexel.packs.fluo.io import read
+
+    rp = Path(record_path)
+    rec = load(rp)
+    entry = rec["inputs"][0]
+    path = Path(image) if image else Path(entry["file"])
+    if not path.is_absolute() and not path.exists():
+        path = rp.parent / path
+    if not path.exists():
+        raise FileNotFoundError(f"{path}: the image of this record (give its new place with --image)")
+    r = rec.get("read") or {}
+    img = read(path, projection=r.get("projection") or "max", pixel_size=r.get("pixel_size"),
+               series=int(r.get("series") or 0), scene=r.get("scene"), timepoint=int(r.get("timepoint") or 0))  # fmt: skip
+    names = r.get("names")
+    if names and len(names) == img.n_channels:
+        img.names = list(names)  # renamed in the window: gates and colocalisation use the names
+    settings = an.Settings.from_dict(rec["settings"])
+    runner = an.run_3d if rec.get("dims") == 3 else an.run
+    res = runner(img, settings, adapt_to_image=False, run_model=run_model)
+    edits = rec.get("edits") or {}
+    if edits.get("labels"):
+        import tifffile
+
+        lab = {k: tifffile.imread(rp.parent / v["file"]) for k, v in edits["labels"].items()}
+        cells, nuclei = lab.get("cells"), lab.get("nuclei")
+        if cells is None:  # nuclei only
+            cells, nuclei = nuclei, None
+        res = an.remeasure(res, cells, nuclei, note=edits.get("note") or "")
+        mark_edited(res)
+    got = {"cells": prov.table_digest(res.cells)}
+    return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), prov.compare_outputs(rec, got))
+
+
+def sample(folder: str | Path) -> Path:
+    """A synthetic four-channel image (DAPI, Actin, GFP, Cy5) to try the module on."""
+    from vexel.packs.fluo.io import from_array, write_ome_tiff
+    from vexel.synthetic.fluo import NAMES, cells_image
+
+    arr, _ = cells_image(160, 10, seed=7)
+    return write_ome_tiff(Path(folder) / "sample_fluo.ome.tif", from_array(arr, list(NAMES)))
+
+
+def settings_schema() -> dict[str, Any]:
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(an.Settings).json_schema()
+
+
+__all__ = ["Replay", "is_edited", "load", "mark_edited", "read_info", "replay", "sample", "save", "settings_schema"]

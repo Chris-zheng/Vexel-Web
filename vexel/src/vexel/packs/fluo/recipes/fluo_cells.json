@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "name": "fluo_cells",
+  "description": "Fluorescence: nuclei (channel 0) and cells, grown into the cytoplasm or membrane stain (channel 1, input.channels.ch1); intensity, CTCF and nucleus/cytoplasm ratio of every channel per cell.",
+  "seed": 0,
+  "input": {
+    "channel": 0,
+    "z": 0,
+    "channels": {
+      "ch1": 1
+    }
+  },
+  "steps": [
+    {
+      "id": "fluo",
+      "op": "fluo.analyze",
+      "inputs": {
+        "image": "source",
+        "ch1": "source.ch1"
+      },
+      "params": {
+        "workflow": "cells"
+      },
+      "qc": [
+        {
+          "metric": "n_cells.min",
+          "min": 1,
+          "on_fail": "warn"
+        }
+      ]
+    }
+  ]
+}

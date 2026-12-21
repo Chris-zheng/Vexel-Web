@@ -61,6 +61,7 @@ class Context:
     time_unit: str = "frame"
     seed: int = 0
     frame: int | None = None
+    channel_names: tuple[tuple[str, str], ...] = ()  # (recipe source, the file's channel name), in recipe order
 
     def for_frame(self, frame: int) -> "Context":
         return replace(self, frame=frame)

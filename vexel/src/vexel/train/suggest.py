@@ -33,7 +33,7 @@ def suggest(base: np.ndarray, other: np.ndarray, *, prob: np.ndarray | None = No
     method's labels) and ``other`` (the model's, or a second method's) disagree most, or ``prob``
     (the model's foreground probability) is unsure; boxes overlapping ``avoid`` by more than a
     quarter are skipped."""
-    from vexel.packs.sem.annotate import evaluate
+    from vexel.core.instances import evaluate
 
     base = np.asarray(base, np.int32)
     other = np.asarray(other, np.int32)
@@ -110,7 +110,7 @@ def rank_active_learning_samples(
     ``"base_labels"`` / ``"model_labels"`` for model-vs-classical disagreement fusion.
     Returns up to ``top_k`` prioritized items sorted descending by ``score``.
     """
-    from vexel.packs.sem.annotate import evaluate
+    from vexel.core.instances import evaluate
 
     ranked: list[dict[str, Any]] = []
     for item in samples:

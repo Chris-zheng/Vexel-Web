@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from qtpy.QtCore import Qt, QThread
+from qtpy.QtCore import Qt
 from qtpy.QtGui import QAction
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -43,6 +43,7 @@ from vexel.i18n import tr
 from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
 from vexel.packs.fluo.prep import channel_qc
+from vexel.ui.fluo.session import session_properties
 from vexel.ui.fluo import (
     MAX_TABLE_ROWS,
     METHODS,
@@ -53,7 +54,6 @@ from vexel.ui.fluo import (
     FluoWorkflowMixin,
     FluoZStackMixin,
     _config,
-    _Job,
     _set_config,
     column_label,
 )
@@ -65,6 +65,7 @@ from vexel.ui.theme import colors, set_tone
 from vexel.ui.widgets import heading, muted
 
 
+@session_properties
 class FluoWindow(
     AuditQcMixin,
     FluoChannelMixin,
@@ -77,40 +78,20 @@ class FluoWindow(
     def _audit_identity(self) -> tuple[str, str, str] | None:
         if self.img is None:
             return None
-        import hashlib
+        from vexel.engine.provenance import content_sha256
 
-        key = hashlib.sha256((self.path or str(self.img.shape)).encode("utf-8")).hexdigest()[:16]
+        sha = content_sha256(self.path, None if self.path else self.img.channels)
         target = Path(self.path).name if self.path else "fluo_image"
-        return ("fluo", key, target)
+        return ("fluo", str(sha)[:16], target)
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(tr("Vexel · 荧光细胞"))
         self.resize(1400, 900)
-        self.img: FluoImage | None = None
-        self._volume: Any = None  # the z-stack prepared for turning in 3D (made when first shown)
-        self._result_serial = 0  # counts results, so cached outlines of an old one are not reused
-        self._labels_in_3d = 0  # the result whose objects the 3D view shows (0: none)
-        self._planes_cache: dict[str, Any] = {}
-        self._shown: np.ndarray | None = None  # the channels in the picture now (for the readout)
-        self._cross = (0, 0)  # orthogonal views: the row and column they cross at
-        self.path: str | None = None
-        self.workflow: str | None = None
-        self._method_chosen = False
-        self.settings: an.Settings | None = None
-        self.changes: list[an.Change] = []
-        self.result: an.Result | None = None
-        self._stale = False
-        self._thread: QThread | None = None
-        self._job: _Job | None = None
-        self.channel_rows: list[dict[str, Any]] = []
-        self.ranges: list[tuple[float, float]] = []
-        self.spot_choice: str | None = None  # channels the person chose for this workflow (None: guessed)
-        self.coloc_choice: tuple[str, str] | None = None
-        self.viability_choice: tuple[str, str] | None = None  # (live stain, dead stain)
-        from vexel.ui.shared.command_stack import CommandStack
+        from vexel.ui.fluo.session import FluoSession
 
-        self._cmd_stack: CommandStack[dict[str, Any]] = CommandStack(max_depth=50)
+        self.session = FluoSession()  # img, path, settings, result ... (the window's names read and write it)
+        self.channel_rows: list[dict[str, Any]] = []
         self._build_menus()
         self._build()
         self._apply_advanced()
@@ -143,6 +124,13 @@ class FluoWindow(
         )
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
+        em = mb.addMenu(tr("编辑"))
+        self.undo_act = em.addAction(tr("撤销"))
+        self.undo_act.setShortcut("Ctrl+Z")
+        self.undo_act.triggered.connect(self.undo_any)
+        self.redo_act = em.addAction(tr("重做"))
+        self.redo_act.setShortcut("Ctrl+Shift+Z")
+        self.redo_act.triggered.connect(self.redo_any)
         vm = self.view_menu = mb.addMenu(tr("视图"))
         self.advanced_act = vm.addAction(tr("专家模式（显示全部参数）"))
         self.advanced_act.setCheckable(True)
@@ -184,7 +172,9 @@ class FluoWindow(
             "workflow": self.workflow,
         }
         if self.result is not None:
+            snap["result"] = self.result  # replaced, never changed in place, by analysis and remeasure
             seg = self.result.segmentation
+            snap["used"] = seg.used  # "+ edited" or not
             snap["cell_labels"] = None if seg.cells is None else seg.cells.copy()
             snap["nuclear_labels"] = None if seg.nuclei is None else seg.nuclei.copy()
         return snap
@@ -196,6 +186,18 @@ class FluoWindow(
             return False
         self._restore_state(prev)
         return True
+    def undo_any(self) -> bool:
+        """撤销 (Ctrl+Z): while outlines are being edited, the last unapplied change; otherwise the
+        last applied change to the result (outline edits, mask edits)."""
+        done = self.undo_edit() if self._edit is not None else self.undo()
+        if not done:
+            self.statusBar().showMessage(tr("没有可撤销的操作"))
+        return done
+    def redo_any(self) -> bool:
+        done = self.redo_edit() if self._edit is not None else self.redo()
+        if not done:
+            self.statusBar().showMessage(tr("没有可重做的操作"))
+        return done
     def redo(self) -> bool:
         nxt = self._cmd_stack.redo(self._snapshot_state())
         if nxt is None:
@@ -216,12 +218,18 @@ class FluoWindow(
                         sp.blockSignals(False)
                     if row.get("hist") is not None:
                         row["hist"].set_window(lo_v, hi_v, row["gamma"].value() / 100.0, emit=False)
+        if state.get("result") is not None and state["result"] is not self.result:
+            self.result = state["result"]
+            self._show_summary(self.result)
+            self._show_cells(self.result)
         if self.result is not None and ("cell_labels" in state or "nuclear_labels" in state):
             if "cell_labels" in state and state["cell_labels"] is not None:
                 self.result.segmentation.cells = state["cell_labels"].copy()
             if "nuclear_labels" in state and state["nuclear_labels"] is not None:
                 self.result.segmentation.nuclei = state["nuclear_labels"].copy()
-            self._after_mask_edit_refresh()
+            self._after_mask_edit_refresh(mark=False)
+            if state.get("used"):
+                self.result.segmentation.used = state["used"]
         if self.img is not None:
             self._refresh_display()
     def _build(self) -> None:
@@ -310,8 +318,6 @@ class FluoWindow(
         mrow_.addWidget(self.mixing_btn)
         self.mixing_row.hide()
         pl.addWidget(self.mixing_row)
-        self._file_saturation: float | None = None
-
         self._build_layer_dock()
 
         # workflows
@@ -568,9 +574,7 @@ class FluoWindow(
                 text += " · " + tr("设置已改，需重新运行")
         self.steps.set_summary("fluo_results", text)
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(5000)
+        self._stop_run()
         super().closeEvent(event)
 
 

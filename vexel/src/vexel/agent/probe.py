@@ -102,7 +102,7 @@ class Fingerprint:
 
 
 def _ashman_d(values: np.ndarray) -> float:
-    from vexel.packs.droplet.ops import _ashman_d as d, otsu_1d
+    from vexel.core.split1d import ashman_d as d, otsu_1d
 
     v = values[np.isfinite(values)]
     if v.size < 10 or np.ptp(v) == 0:

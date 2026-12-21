@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "name": "fluo_nuclei",
+  "description": "Fluorescence: nuclei counted and measured on the nuclear stain (channel 0 by default; input.channel to change). Settings default to the fluorescence window's.",
+  "seed": 0,
+  "input": {
+    "channel": 0,
+    "z": 0,
+    "channels": {}
+  },
+  "steps": [
+    {
+      "id": "fluo",
+      "op": "fluo.analyze",
+      "inputs": {
+        "image": "source"
+      },
+      "params": {
+        "workflow": "nuclei"
+      },
+      "qc": [
+        {
+          "metric": "n_cells.min",
+          "min": 1,
+          "on_fail": "warn"
+        }
+      ]
+    }
+  ]
+}

@@ -102,4 +102,92 @@ def cell_at(cells: np.ndarray, y: int, x: int) -> int:
     return int(cells[y, x]) if 0 <= y < cells.shape[0] and 0 <= x < cells.shape[1] else 0
 
 
-__all__ = ["add", "cell_at", "delete", "merge", "split"]
+class OutlineEditor:
+    """Editing a result's outlines by hand before measuring again: the logic behind ③ 结果 →
+    在图上修改轮廓, without any window. Each change replaces the labels (the functions above copy),
+    so undo is a stack of earlier label images. ``message`` says what happened, in the window's
+    words (the window translates it)."""
+
+    def __init__(self, cells: np.ndarray, nuclei: np.ndarray | None) -> None:
+        from vexel.core.command_stack import CommandStack
+
+        self.cells, self.nuclei = _copy(cells, nuclei)
+        self.history: CommandStack[tuple[np.ndarray, np.ndarray | None]] = CommandStack(max_depth=200)
+        self.first = 0  # merge: the cell picked first (0: none yet)
+        self.message = ""
+
+    @property
+    def n_changes(self) -> int:
+        return len(self.history.undo_stack)
+
+    def _push(self, cells: np.ndarray, nuclei: np.ndarray | None) -> bool:
+        self.history.push((self.cells, self.nuclei))
+        self.cells, self.nuclei = cells, nuclei
+        return True
+
+    def click(self, tool: str, y: int, x: int) -> bool:
+        """A click with ``tool`` ("delete" or "merge"); True when the labels changed."""
+        k = cell_at(self.cells, y, x)
+        if not k:
+            return False
+        if tool == "delete":
+            return self._push(*delete(self.cells, self.nuclei, [k]))
+        if tool == "merge":
+            if not self.first or self.first == k:
+                self.first = k
+                self.message = f"已选细胞 {k}：再点要并进来的细胞"
+                return False
+            first, self.first = self.first, 0
+            self.message = f"细胞 {k} 已并入细胞 {first}"
+            return self._push(*merge(self.cells, self.nuclei, first, k))
+        return False
+
+    def cut(self, y0: float, x0: float, y1: float, x1: float) -> bool:
+        """Cut the cell most of the line ``(y0, x0) - (y1, x1)`` runs through."""
+        t = np.linspace(0, 1, 64)
+        ys = np.clip(np.round(y0 + t * (y1 - y0)).astype(int), 0, self.cells.shape[0] - 1)
+        xs = np.clip(np.round(x0 + t * (x1 - x0)).astype(int), 0, self.cells.shape[1] - 1)
+        under = self.cells[ys, xs]
+        under = under[under > 0]
+        if not under.size:
+            self.message = "这条线没有经过细胞"
+            return False
+        k = int(np.bincount(under).argmax())
+        c2, n2, new = split(self.cells, self.nuclei, k, (y0, x0), (y1, x1))
+        if not new:
+            self.message = "这条线没有把细胞切成两块：从细胞外拖到细胞外"
+            return False
+        self.message = f"细胞 {k} 已切开"
+        return self._push(c2, n2)
+
+    def draw(self, polygon: list[tuple[float, float]]) -> bool:
+        """A new cell inside ``polygon`` (only where there is no cell yet)."""
+        c2, n2, new = add(self.cells, self.nuclei, polygon)
+        if not new:
+            self.message = "轮廓里没有空白处：新细胞不能盖住已有的细胞"
+            return False
+        self.message = f"已添加细胞 {new}"
+        return self._push(c2, n2)
+
+    def undo(self) -> bool:
+        return self._step(self.history.undo)
+
+    def redo(self) -> bool:
+        return self._step(self.history.redo)
+
+    def _step(self, step) -> bool:
+        state = step((self.cells, self.nuclei))
+        if state is None:
+            return False
+        self.cells, self.nuclei = state
+        self.first = 0
+        return True
+
+    def apply(self, result):  # -> vexel.packs.fluo.analysis.Result
+        """The result measured again on the edited labels (same image, settings and corrections)."""
+        from vexel.packs.fluo import analysis as an
+
+        return an.remeasure(result, self.cells, self.nuclei, note=f"labels edited by hand: {self.n_changes} changes")
+
+
+__all__ = ["OutlineEditor", "add", "cell_at", "delete", "merge", "split"]

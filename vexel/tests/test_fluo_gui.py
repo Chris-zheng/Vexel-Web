@@ -546,7 +546,7 @@ def test_progress_is_shown_under_the_open_step(app):
     w.close()
 
 
-def test_edit_cell_outlines_on_the_picture_then_apply(app):
+def test_edit_cell_outlines_on_the_picture_then_apply(app, tmp_path):
     """U6: 在图上修改轮廓: delete a cell by clicking it, merge two, cut one along a dragged line,
     draw a new one; undo; 应用 measures again without segmenting."""
     from vexel.packs.fluo.io import from_array
@@ -566,20 +566,29 @@ def test_edit_cell_outlines_on_the_picture_then_apply(app):
     ids = sorted(set(np.unique(cells)) - {0})
     centre = lambda k: tuple(int(v) for v in np.argwhere(cells == k).mean(axis=0))  # noqa: E731
     w._edit_click(*centre(ids[0]))  # 删除
-    assert w.edit_status.text() == "1 处修改，未应用" and ids[0] not in w._edit["cells"]
+    assert w.edit_status.text() == "1 处修改，未应用" and ids[0] not in w._edit.cells
     w.set_edit_tool("merge")
     w._edit_click(*centre(ids[1]))
-    assert w._edit["first"] == ids[1]
+    assert w._edit.first == ids[1]
     w._edit_click(*centre(ids[2]))
-    assert ids[2] not in w._edit["cells"] and len(w._edit["history"]) == 2
+    assert ids[2] not in w._edit.cells and w._edit.n_changes == 2
     w.undo_edit()
-    assert ids[2] in w._edit["cells"] and len(w._edit["history"]) == 1
+    assert ids[2] in w._edit.cells and w._edit.n_changes == 1
+    assert w.redo_any() and ids[2] not in w._edit.cells  # Ctrl+Shift+Z while editing
+    assert w.undo_any() and ids[2] in w._edit.cells  # Ctrl+Z while editing
     y, x = centre(ids[3])
     w.set_edit_tool("split")
     w.view.line_drawn.emit(y - 40.0, float(x), y + 40.0, float(x))
-    assert len(w._edit["history"]) == 2
+    assert w._edit.n_changes == 2
     assert w.apply_edits()
     assert w.result.summary["cells"] == n0 - 1 + 1  # one deleted, one cut in two
     assert "edited" in w.result.segmentation.used and w.edit_tools.isHidden() and w.view.edit_tool is None
     assert w.cell_table.rowCount() == w.result.summary["cells"]
+    edited = w.result
+    rec = w.export_csv(tmp_path / "e.cells.csv").with_suffix(".summary.json")
+    assert json.loads(rec.read_text(encoding="utf-8"))["edits"]["labels"]  # the export is a run record with the edited outlines
+    assert (tmp_path / "e.cells.labels.tif").exists()
+    assert w.undo_any()  # Ctrl+Z after applying: the labels and the measurements before the edits
+    assert w.result.summary["cells"] == n0 and w.cell_table.rowCount() == n0 and "edited" not in w.result.segmentation.used
+    assert w.redo_any() and w.result is edited
     w.close()

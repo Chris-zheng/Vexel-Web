@@ -1,7 +1,7 @@
 """The fluorescence window's image: a colour composite of the visible channels with outlines.
 
-``composite(channels, colours, ranges, visible)`` mixes channels additively in their display
-colours, each stretched over its display range (as on a microscope: black to full colour).
+The pure-NumPy parts (display ranges, composite, outlines, montage) live in
+:mod:`vexel.packs.fluo.render` and are re-exported here.
 ``FluoView`` shows the composite, cell and nucleus outlines (from label images) and spots;
 the mouse wheel zooms around the pointer, a drag pans, double click fits the image.
 """
@@ -15,53 +15,10 @@ from qtpy.QtCore import QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
 
+from vexel.packs.fluo.render import TILE_GAP, auto_range, composite, hex_rgb, montage, outline_rgba, tile_layout  # noqa: F401  re-exported
+from vexel.ui.shared.image_canvas import ImageCanvas
 from vexel.ui.visual_tokens import DEFAULT_FILL_ALPHA, DEFAULT_MASK_FILL_OPACITY, fill_opacity_to_alpha
 from vexel.ui.visual_tokens import INSTANCE_PALETTE_RGB as INSTANCE_PALETTE
-
-
-def hex_rgb(colour: str) -> tuple[float, float, float]:
-    c = colour.lstrip("#")
-    return int(c[0:2], 16) / 255, int(c[2:4], 16) / 255, int(c[4:6], 16) / 255
-
-
-def auto_range(channel: np.ndarray) -> tuple[float, float]:
-    """Display range: 0.5th to 99.8th percentile (a sample of the pixels for big images)."""
-    a = np.asarray(channel)
-    step = max(1, int(np.sqrt(a.size / 1_000_000)))
-    lo, hi = np.percentile(a[::step, ::step], (0.5, 99.8))
-    return float(lo), float(max(hi, lo + 1e-3))
-
-
-def composite(channels: np.ndarray, colours: list[str], ranges: list[tuple[float, float]], visible: list[bool],
-              gammas: list[float] | None = None) -> np.ndarray:  # fmt: skip
-    """RGB uint8 ``(Y, X, 3)``: the visible channels added in their colours. ``gammas``: per
-    channel, the scaled value is raised to this power (1: linear; below 1 brightens faint signal)."""
-    c = np.asarray(channels, np.float32)
-    out = np.zeros(c.shape[1:] + (3,), np.float32)
-    for i in range(c.shape[0]):
-        if not visible[i]:
-            continue
-        lo, hi = ranges[i]
-        v = np.clip((c[i] - lo) / max(hi - lo, 1e-6), 0, 1)
-        if gammas is not None and abs(gammas[i] - 1.0) > 1e-3:
-            v = v ** gammas[i]
-        r, g, b = hex_rgb(colours[i])
-        out[..., 0] += v * r
-        out[..., 1] += v * g
-        out[..., 2] += v * b
-    return (np.clip(out, 0, 1) * 255).astype(np.uint8)
-
-
-def outline_rgba(labels: np.ndarray, colour: str, alpha: int = 230) -> np.ndarray:
-    """RGBA uint8 with the boundaries of ``labels`` in ``colour``, transparent elsewhere."""
-    from skimage.segmentation import find_boundaries
-
-    lab = np.asarray(labels)
-    edge = find_boundaries(lab, mode="inner") & (lab > 0)
-    r, g, b = (int(255 * x) for x in hex_rgb(colour))
-    out = np.zeros(lab.shape + (4,), np.uint8)
-    out[edge] = (r, g, b, alpha)
-    return out
 
 
 def mask_overlay_rgba(labels: np.ndarray, fill_alpha: int = DEFAULT_FILL_ALPHA, outline_alpha: int = 245) -> np.ndarray:
@@ -106,34 +63,6 @@ def mask_overlay_rgba(labels: np.ndarray, fill_alpha: int = DEFAULT_FILL_ALPHA, 
     return out
 
 
-TILE_GAP = 6  # pixels between the tiles of the side-by-side view
-
-
-def tile_layout(n: int) -> int:
-    """Columns for ``n`` tiles: one row up to 4, then two rows, then a square-ish grid."""
-    if n <= 4:
-        return n
-    if n <= 8:
-        return (n + 1) // 2
-    return int(np.ceil(np.sqrt(n)))
-
-
-def montage(tiles: list[np.ndarray], gap: int = TILE_GAP) -> tuple[np.ndarray, list[tuple[int, int]]]:
-    """RGB tiles of one size in a grid (``tile_layout``), black between them. Returns the picture
-    and each tile's top-left corner ``(x, y)``."""
-    h, w = tiles[0].shape[:2]
-    cols = tile_layout(len(tiles))
-    rows = (len(tiles) + cols - 1) // cols
-    out = np.zeros((rows * h + (rows - 1) * gap, cols * w + (cols - 1) * gap, 3), np.uint8)
-    corners = []
-    for k, t in enumerate(tiles):
-        r, c = divmod(k, cols)
-        y, x = r * (h + gap), c * (w + gap)
-        out[y : y + h, x : x + w] = t[..., :3]
-        corners.append((x, y))
-    return out, corners
-
-
 def _qimage(a: np.ndarray) -> QImage:
     a = np.ascontiguousarray(a)
     h, w = a.shape[:2]
@@ -144,7 +73,7 @@ def _qimage(a: np.ndarray) -> QImage:
     return img.copy()  # own the pixels
 
 
-class FluoView(QGraphicsView):
+class FluoView(ImageCanvas):
     hovered = Signal(int, int)  # pixel under the mouse
     clicked = Signal(int, int)  # a click without dragging (y, x in the picture)
     line_drawn = Signal(float, float, float, float)  # 切开: a line dragged across a cell (y0, x0, y1, x1)
@@ -152,12 +81,9 @@ class FluoView(QGraphicsView):
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
-        self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QBrush(QColor("#0b0f14")))
-        self.setMouseTracking(True)
         self.image_item = QGraphicsPixmapItem()
         self.cells_item = QGraphicsPixmapItem()
         self.nuclei_item = QGraphicsPixmapItem()
@@ -173,9 +99,7 @@ class FluoView(QGraphicsView):
         self._last_nuclei: np.ndarray | None = None
         self.overlays_allowed = True  # off while the picture is not the XY image (orthogonal views)
         self._press: QPointF | None = None
-        from vexel.ui.view_extras import ViewExtras
-
-        self.extras = ViewExtras(self)  # scale bar and 回到原始视图
+        self.add_extras()  # scale bar and 回到原始视图
         self.edit_tool: str | None = None  # editing labels: "delete", "merge", "split", "add" (None: viewing)
         self._draft: list[tuple[float, float]] = []  # the line or outline being drawn, (y, x)
         self._draft_item: Any = None
@@ -410,24 +334,13 @@ class FluoView(QGraphicsView):
     def has_outlines(self) -> bool:
         return not self.cells_item.pixmap().isNull() or not self.nuclei_item.pixmap().isNull()
 
-    def fit(self) -> None:
-        if self.shape is not None:
-            self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-            self.extras.fitted()
+    def has_picture(self) -> bool:
+        return self.shape is not None
 
     def wheelEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        f = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-        self.scale(f, f)
-        self.extras.changed()
+        self.zoom_by(1 if event.angleDelta().y() > 0 else -1)
 
-    def drawForeground(self, painter: Any, rect: Any) -> None:  # noqa: N802 - Qt
-        super().drawForeground(painter, rect)
-        self.extras.paint(painter)
 
-    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802 - Qt
-        super().scrollContentsBy(dx, dy)
-        if hasattr(self, "extras"):
-            self.extras.changed()
 
     def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         if self.edit_tool == "add":
@@ -450,10 +363,6 @@ class FluoView(QGraphicsView):
             if hit is not None:
                 self.hovered.emit(*hit)
 
-    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        super().resizeEvent(event)
-        if hasattr(self, "extras"):
-            self.extras.changed()
 
 
 __all__ = ["DEFAULT_FILL_ALPHA", "FluoView", "INSTANCE_PALETTE", "TILE_GAP", "auto_range", "composite", "hex_rgb", "mask_overlay_rgba", "montage",

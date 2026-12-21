@@ -78,6 +78,13 @@ SEM_METRICS = [
     Metric("measure.missing", "缺失孔数", "Missing holes", test=False, digits=0),
     Metric("measure.particles", "颗粒数", "Particle count", test=False, digits=0),
 ]
+FLUO_METRICS = [
+    Metric("fluo.cells", "细胞数", "Cells"),
+    Metric("fluo.median_area_px", "细胞面积（中位数）", "Median cell area", unit="px"),
+    Metric("fluo.saturated_cells", "饱和细胞", "Saturated cells"),
+    Metric("fluo.viability.viability", "存活率", "Viability"),
+]
+
 METRICS = DROPLET_METRICS  # earlier name
 
 

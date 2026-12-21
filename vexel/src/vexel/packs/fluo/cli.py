@@ -135,9 +135,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     if args.randomisations is not None:
         s.coloc_random = args.randomisations
     res = an.run(img, s, adapt_to_image=not args.no_adapt, progress=None if args.json else (lambda t: print(f"… {t}")))
+    from vexel.packs.fluo import record
+
     out = Path(args.out) if args.out else Path(args.file).with_suffix(".cells.csv")
-    res.cells.to_csv(out, index=False)
-    summary = {"file": img.source, "workflow": args.workflow, "csv": str(out), **res.summary,
+    rec_path = record.save(res, out, image_path=args.file, workflow=args.workflow)
+    summary = {"file": img.source, "workflow": args.workflow, "csv": str(out), "record": str(rec_path), **res.summary,
                "settings": res.settings.to_dict(), "adjusted": [c.text() for c in res.changes], "corrections": res.prep_log}  # fmt: skip
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2, default=float))
@@ -158,6 +160,26 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         elif k not in ("cells", "segmentation", "segmentation_note", "viability"):
             print(f"  {k}: {json.dumps(v, ensure_ascii=False, default=float) if isinstance(v, dict) else v}")
     return 0
+
+
+def cmd_rerun(args: argparse.Namespace) -> int:
+    """Run a saved result (its ``.summary.json`` run record) again and compare the table."""
+    from vexel.packs.fluo import record
+
+    rp = record.replay(args.record, image=args.image)
+    if args.out:
+        rp.result.cells.to_csv(args.out, index=False)
+    report = {"record": str(args.record), "image_matches": rp.image_matches, "differs": rp.differs,
+              "reproduced": rp.reproduced, "cells": rp.result.summary.get("cells")}  # fmt: skip
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2, default=float))
+    else:
+        if not rp.image_matches:
+            print("the image file's contents differ from the record (a different or changed file)")
+        for name in rp.differs:
+            print(f"{name}: differs from the record")
+        print(f"{'reproduced' if rp.reproduced else 'NOT reproduced'}: {report['cells']} cells")
+    return 0 if rp.reproduced else 1
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -220,6 +242,13 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--out", "-o", help="CSV file (default: <image>.cells.csv)")
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
     c.set_defaults(func=cmd_analyze)
+
+    c = fsub.add_parser("rerun", help="run a saved result again from its run record (<name>.cells.summary.json); exit 1 if it differs")
+    c.add_argument("record", help="the .summary.json written next to the CSV")
+    c.add_argument("--image", help="the image file, if it has moved since")
+    c.add_argument("--out", "-o", help="write the replayed table here (CSV)")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_rerun)
 
     c = fsub.add_parser("mixing", help="bleed-through mixing matrix from single-stain controls (for analyze --mixing)")
     c.add_argument("--control", action="append", required=True, metavar="CHANNEL=IMAGE",

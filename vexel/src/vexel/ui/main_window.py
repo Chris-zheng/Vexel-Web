@@ -139,10 +139,14 @@ class MainWindow(AuditQcMixin, QMainWindow):
     def _audit_identity(self) -> tuple[str, str, str] | None:
         if self.path is None:
             return None
-        import hashlib
+        from vexel.engine.provenance import content_sha256
 
-        key = hashlib.sha256(str(self.path).encode("utf-8")).hexdigest()[:16]
-        return ("droplet", key, self.path.name)
+        sha = content_sha256(self.path)
+        if sha is None:  # not a file (a camera or stream): it has no contents to hash
+            import hashlib
+
+            sha = hashlib.sha256(str(self.path).encode("utf-8")).hexdigest()
+        return ("droplet", sha[:16], self.path.name)
 
     def __init__(self) -> None:
         super().__init__()

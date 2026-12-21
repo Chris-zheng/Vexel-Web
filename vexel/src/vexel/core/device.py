@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 GIB = 1024**3
 _ASSUMED_TOTAL = 16 * GIB  # minimum supported spec, used when the OS cannot be queried

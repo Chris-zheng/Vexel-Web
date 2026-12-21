@@ -306,6 +306,12 @@ def _finite(metrics: dict[str, float]) -> dict[str, float | None]:
     return {k: (float(v) if math.isfinite(v) else None) for k, v in sorted(metrics.items())}
 
 
+def channel_names(volume: SpatialVolume, sources: dict[str, int]) -> tuple[tuple[str, str], ...]:
+    """(recipe source, the file's name of that channel) for every channel the recipe reads."""
+    names = list(getattr(volume, "channel_names", None) or [])
+    return tuple((ref, str(names[i]) if i < len(names) else f"ch{i}") for ref, i in sources.items())
+
+
 def run_recipe(
     recipe: Recipe,
     volume: SpatialVolume,
@@ -364,6 +370,7 @@ def run_recipe(
         frame_interval=volume.spacing["t"],
         time_unit=volume.time_unit,
         seed=resolved.seed,
+        channel_names=channel_names(volume, resolved.input.sources()),
     )
     prov.write_json(out_dir / "recipe.json", resolved.model_dump(mode="json"))
 
@@ -483,7 +490,16 @@ def run_recipe(
         say("hashing input")
         digest, size = prov.sha256_path(Path(volume.source))
         input_record.update({"sha256": digest, "bytes": size})
+    from vexel.modules import for_recipe
+
+    env = prov.environment()
     record = {
+        # the keys every module's run record has (engine.provenance.run_record); the rest is batch detail
+        "schema": prov.RUN_RECORD_SCHEMA,
+        "module": for_recipe(resolved).id,
+        "inputs": [{"name": "input", "file": str(volume.source or ""), "sha256": input_record.get("sha256"), "bytes": input_record.get("bytes")}],
+        "settings_sha256": resolved.digest(),
+        "software": env,
         "status": status,
         "started_at": started.isoformat(timespec="seconds"),
         "duration_s": round(time.perf_counter() - t0, 3),
@@ -491,7 +507,7 @@ def run_recipe(
         "seed": resolved.seed,
         "device": select_device(),
         "input": input_record,
-        "environment": prov.environment(),
+        "environment": env,  # the older name, kept for existing readers
         "steps": step_records,
         "outputs": per_file,
         "review": [p.name for p in review_files],

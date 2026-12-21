@@ -1,0 +1,81 @@
+name: F0 fluorescence evaluation
+
+# Scores fluorescence segmentation on the public CC0 data sets (docs/f0_results.md) and fails
+# when a score drops below vexel/scripts/f0_baseline.json by more than the tolerance.
+# Manual only: it downloads about 250 MB from the Broad Institute and EMBL-EBI on the first run
+# (kept in the Actions cache afterwards). The data never enters the repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      methods:
+        description: "methods, space-separated: classical stardist instanseg"
+        default: "classical"
+      tolerance:
+        description: "allowed AP50 drop against the baseline"
+        default: "0.02"
+
+defaults:
+  run:
+    working-directory: vexel
+
+jobs:
+  f0:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: vexel/uv.lock
+      - name: Data sets (cached)
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/f0x
+          key: f0-data-v1
+      - name: Download and unpack
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          get() { mkdir -p "$HOME/f0x/$1"; curl -fsSL --retry 3 -o dl.zip "$2"; unzip -q -o dl.zip -d "$HOME/f0x/$1"; rm dl.zip; }
+          B=https://data.broadinstitute.org/bbbc
+          get BBBC039 $B/BBBC039/images.zip
+          get BBBC039 $B/BBBC039/masks.zip
+          get BBBC039 $B/BBBC039/metadata.zip
+          get BBBC038 $B/BBBC038/stage1_train.zip
+          curl -fsSL --retry 3 -o "$HOME/f0x/BBBC038/metadata.xlsx" $B/BBBC038/metadata.xlsx
+          get S-BSST265 https://ftp.ebi.ac.uk/biostudies/fire/S-BSST/265/S-BSST265/Files/dataset.zip
+          get BBBC007 $B/BBBC007/BBBC007_v1_images.zip
+          get BBBC007 $B/BBBC007/BBBC007_v1_outlines.zip
+      - name: Install
+        env:
+          METHODS: ${{ inputs.methods }}
+        run: |
+          uv sync --locked
+          for m in $METHODS; do
+            case "$m" in
+              stardist) uv pip install "stardist>=0.9" "tensorflow>=2.16" ;;
+              instanseg) uv pip install "instanseg-torch>=0.1" "torch<2.12" ;;
+            esac
+          done
+      - name: Evaluate against the baseline
+        env:
+          METHODS: ${{ inputs.methods }}
+          TOLERANCE: ${{ inputs.tolerance }}
+        run: |
+          set -o pipefail
+          args=""
+          for m in $METHODS; do
+            case "$m" in classical|stardist|instanseg) args="$args --method $m" ;; *) echo "unknown method $m"; exit 1 ;; esac
+          done
+          uv run --no-sync python scripts/eval_fluo_f0.py --data ~/f0x $args --json f0.json \
+            --baseline scripts/f0_baseline.json --tolerance "$TOLERANCE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: f0-results
+          path: vexel/f0.json

@@ -254,7 +254,9 @@ SEM_SCHEMA = {
 def sem_allowed() -> dict[str, tuple]:
     """SEM settings a model may propose: every recipe setting (``<recipe>.<name>``, from the
     recipe definitions themselves) and the processing steps (``process.<op>``)."""
-    from vexel.packs.sem.analysis import RECIPES
+    from vexel import modules
+
+    RECIPES = modules.part("sem", "recipes")  # noqa: N806
 
     out: dict[str, tuple] = {}
     for name, rec in RECIPES.items():

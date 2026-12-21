@@ -25,7 +25,7 @@ def score(path: Path) -> float:
         if microscope:
             return 0.05
         if n_pages > 1:
-            from vexel.packs.fluo.detect import tiff_channels
+            from vexel.readers.tiff_info import tiff_channels
 
             c, t, _, _ = tiff_channels(path)
             if 2 <= c <= 8 and t <= 1:  # a multichannel still image (fluorescence), not a recording

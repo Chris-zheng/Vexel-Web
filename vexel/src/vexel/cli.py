@@ -471,9 +471,9 @@ def cmd_sem_measure(args: argparse.Namespace) -> int:
         p = Path(out)
         suffix = p.suffix.lower()
         if suffix == ".xlsx":
-            written = [measure_io.export_xlsx(ms, img, p)]
+            written = [measure_io.export_xlsx(ms, img, p, image_path=args.image)]
         elif suffix == ".csv":
-            written = measure_io.export_csv(ms, img, p)
+            written = measure_io.export_csv(ms, img, p, image_path=args.image)
         elif suffix == ".png":
             written = [measure_io.export_png(img, ms, p, crop_rows=cal.crop_rows)]
         elif suffix == ".svg":
@@ -485,6 +485,49 @@ def cmd_sem_measure(args: argparse.Namespace) -> int:
         for w in written:
             print(f"wrote {w}")
     return 0
+
+
+def cmd_rerun(args: argparse.Namespace) -> int:
+    """Any module's saved result, run again: the record says which module made it."""
+    from vexel import modules
+
+    path = Path(args.record)
+    if path.is_dir() or path.name == "provenance.json":
+        from vexel.engine.rerun import replay_run as replay
+    else:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        if "module" not in rec:
+            raise SystemExit(f"{path}: not a run record (saved before Vexel recorded runs)")
+        replay = modules.resolve(modules.get(rec["module"]).replay)
+    rp = replay(path, image=args.image)
+    report = {"record": str(path), "module": rp.record.get("module"), "image_matches": rp.image_matches,
+              "differs": rp.differs, "reproduced": rp.reproduced}  # fmt: skip
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        if not rp.image_matches:
+            print("the input file's contents differ from the record (a different or changed file)")
+        for name in rp.differs:
+            print(f"{name}: differs from the record")
+        print("reproduced" if rp.reproduced else "NOT reproduced")
+    return 0 if rp.reproduced else 1
+
+
+def cmd_sem_rerun(args: argparse.Namespace) -> int:
+    """Recompute an exported SEM measurement from its run record and compare the tables."""
+    from vexel.packs.sem import record
+
+    rp = record.replay(args.record, image=args.image)
+    report = {"record": str(args.record), "image_matches": rp.image_matches, "differs": rp.differs, "reproduced": rp.reproduced}
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        if not rp.image_matches:
+            print("the image file's contents differ from the record (a different or changed file)")
+        for name in rp.differs:
+            print(f"{name}: differs from the record")
+        print("reproduced" if rp.reproduced else "NOT reproduced")
+    return 0 if rp.reproduced else 1
 
 
 def cmd_sem_profile(args: argparse.Namespace) -> int:
@@ -1911,6 +1954,12 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true")
     c.add_argument("--no-ocr", action="store_true")
     c.set_defaults(func=cmd_sem_measure)
+
+    c = ssub.add_parser("rerun", help="recompute an exported measurement from its run record (<name>.run.json); exit 1 if it differs")
+    c.add_argument("record", help="the .run.json written next to the exported table")
+    c.add_argument("--image", help="the image file, if it has moved since")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_sem_rerun)
     c = ssub.add_parser("profile", help="a line profile: edges, line widths, spaces and pitch (e.g. CD on lines and spaces)")
     c.add_argument("image")
     c.add_argument("--from", dest="start", type=_xy, required=True, metavar="X,Y", help="start, pixels")
@@ -2074,10 +2123,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_spc)
 
+    p = sub.add_parser("rerun", help="run a saved result again from its record and compare: a run folder, "
+                       "a fluorescence .summary.json or an SEM .run.json; exit 1 if it differs")  # fmt: skip
+    p.add_argument("record", type=Path)
+    p.add_argument("--image", type=Path, help="the image or input file, if it has moved since")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_rerun)
+
     p = sub.add_parser("hotfolder", help="watch a hot-folder for SEM/Fluo images with rolling SPC alerting")
     p.add_argument("folder", type=Path, help="folder to watch for newly arrived images")
     p.add_argument("--out", type=Path, required=True, help="output directory for SQLite ledger and OOC alerts")
-    p.add_argument("--mode", choices=["sem", "fluo"], default="sem")
+    from vexel.modules import MODULES
+
+    p.add_argument("--mode", choices=[m.id for m in MODULES if m.quick_metrics], default="sem", help="which module's per-file metrics")
     p.add_argument("--metric", default="mean_intensity")
     p.add_argument("--lsl", type=float, default=None)
     p.add_argument("--usl", type=float, default=None)

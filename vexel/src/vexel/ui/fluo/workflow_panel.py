@@ -57,6 +57,14 @@ from vexel.ui.widgets import heading, muted
 
 
 class FluoWorkflowMixin:
+    _thread: Any = None  # QThread of the analysis running now (this panel's own: it starts and ends it)
+    _job: Any = None  # common._Job on that thread
+
+    def _stop_run(self, wait_ms: int = 5000) -> None:
+        """Stop waiting for the running analysis (closing the window)."""
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait(wait_ms)
     def roles(self) -> tuple[int | None, int | None, list[int]]:
         keys = [r["role"].currentData() for r in self.channel_rows]
         nuc = next((i for i, k in enumerate(keys) if k == "nuclear"), None)
@@ -265,7 +273,7 @@ class FluoWorkflowMixin:
             return
         off = m - np.eye(len(m))
         r, c = np.unravel_index(int(np.argmax(off)), off.shape)
-        src = getattr(self, "_mixing_source", "") or tr("手填")
+        src = self._mixing_source or tr("手填")
         self.mixing_status.setText(tr(f"已校正（{src}）：最大 {self.img.names[c]} → {self.img.names[r]} {off[r, c]:.1%}"))
     def _mixing(self) -> np.ndarray:
         n = self.mixing_table.rowCount()
@@ -481,20 +489,13 @@ class FluoWorkflowMixin:
         if path:
             self.export_csv(path)
     def export_csv(self, path: str | Path) -> Path:
-        """The per-cell table, plus ``<name>.summary.json`` with the summary, settings and corrections."""
+        """The per-cell table, plus ``<name>.summary.json``: the run record (image digest, settings,
+        models, edited outlines) that ``vexel fluo rerun`` runs again."""
+        from vexel.packs.fluo import record
+
         assert self.result is not None
         p = Path(path)
-        self.result.cells.to_csv(p, index=False)
-        if self.result.dims == 3:  # the 3D objects, for Fiji, napari or another program
-            import tifffile
-
-            seg = self.result.segmentation
-            lab = seg.cells if seg.cells is not None else seg.nuclei
-            dt = np.uint16 if lab.max() < 65536 else np.uint32
-            tifffile.imwrite(p.with_suffix(".labels.tif"), lab.astype(dt), imagej=dt == np.uint16, metadata={"axes": "ZYX"})
-        meta = {"image": self.path, "workflow": self.workflow, "summary": self.result.summary, "settings": self.result.settings.to_dict(),
-                "adjusted": [c.text() for c in self.changes], "corrections": self.result.prep_log}  # fmt: skip
-        p.with_suffix(".summary.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, default=float), encoding="utf-8")
+        record.save(self.result, p, image_path=self.path or None, workflow=self.workflow, changes=[c.text() for c in self.changes])
         self.statusBar().showMessage(tr(f"已导出 {p.name}"))
         return p
 
