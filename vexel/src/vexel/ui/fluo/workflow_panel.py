@@ -1,0 +1,527 @@
+"""Fluorescence workflows, settings adaptation, crosstalk mixing, execution, and CSV/HTML export mixin."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from qtpy.QtCore import Qt, QThread
+from qtpy.QtGui import QColor
+from qtpy.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from vexel.i18n import tr
+from vexel.packs.fluo import analysis as an
+from vexel.packs.fluo import models
+from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
+from vexel.packs.fluo.prep import channel_qc
+from vexel.ui.fluo.common import (
+    MAX_TABLE_ROWS,
+    METHODS,
+    ROLES,
+    STATE_LABELS,
+    CellSamDialog,
+    _config,
+    _Job,
+    _set_config,
+    column_label,
+)
+from vexel.ui.fluo_canvas import FluoView, auto_range, composite
+from vexel.ui.theme import colors, set_tone
+from vexel.ui.visual_tokens import DEFAULT_MASK_FILL_OPACITY
+from vexel.ui.widgets import heading, muted
+
+
+class FluoWorkflowMixin:
+    def roles(self) -> tuple[int | None, int | None, list[int]]:
+        keys = [r["role"].currentData() for r in self.channel_rows]
+        nuc = next((i for i, k in enumerate(keys) if k == "nuclear"), None)
+        cyto = next((i for i, k in enumerate(keys) if k == "cytoplasm"), None)
+        return nuc, cyto, [i for i, k in enumerate(keys) if k == "marker"]
+    def set_role(self, channel: int, role: str) -> None:
+        self.channel_rows[channel]["role"].setCurrentIndex([r[0] for r in ROLES].index(role))
+    def _roles_changed(self) -> None:
+        if self.workflow is not None:
+            self._refresh_workflow()
+            if self.result is not None:
+                self._stale = True
+                self._update_step_summaries()
+                self.notes_label.setText(tr("通道用途已改变：点“运行”更新结果"))
+    def _unchoose_workflow(self) -> None:
+        self.workflow = None
+        self._method_chosen = False
+        self.settings = None
+        self.changes = []
+        for b in self.workflow_buttons.values():
+            b.setChecked(False)
+        self.workflow_label.setText(tr("先选择一个工作流程"))
+        self.workflow_info.set_text("")
+        self.run_button.setEnabled(False)
+        self.choice_box.hide()
+    def choose_workflow(self, key: str) -> bool:
+        """Choose a workflow; switching from another one with results asks before removing them."""
+        if self.img is None:
+            self.workflow_buttons[key].setChecked(False)
+            return False
+        if key == self.workflow:
+            self.workflow_buttons[key].setChecked(True)
+            return True
+        if self.result is not None and self.workflow is not None:
+            old, new = tr(an.WORKFLOWS[self.workflow].name), tr(an.WORKFLOWS[key].name)
+            if not self._ask(tr("切换工作流程"), tr(f"切换到“{new}”会移除“{old}”的结果。继续吗？")):
+                for k, b in self.workflow_buttons.items():
+                    b.setChecked(k == self.workflow)
+                return False
+            self._clear_results()
+        self.workflow = key
+        self._method_chosen = True
+        self._update_step_summaries()
+        self.steps.open("fluo_analysis")
+        for k, b in self.workflow_buttons.items():
+            b.setChecked(k == key)
+        try:
+            self._refresh_workflow()
+        except ValueError as e:  # e.g. colocalisation with one marker channel
+            msg = str(e)
+            self._tell(tr("共定位需要细胞核以外的两个通道") if "colocalisation" in msg else tr("斑点计数需要细胞核以外的标记通道") if "spot" in msg
+                       else tr("活/死染色需要细胞核以外的活细胞染料和死细胞染料两个通道") if "live/dead" in msg else msg)  # fmt: skip
+            self._unchoose_workflow()
+            return False
+        return True
+    def _refresh_workflow(self) -> None:
+        if self.workflow is None or self.img is None:
+            return
+        nuc, cyto, markers = self.roles()
+        s = an.workflow_settings(self.workflow, self.img, nuclear=nuc, cytoplasm=cyto, markers=markers)
+        if self.workflow == "spots" and self.spot_choice in self.img.names:
+            s.spots = {self.spot_choice: 1.5}
+        if self.workflow == "coloc" and self.coloc_choice and all(c in self.img.names for c in self.coloc_choice):
+            s.coloc = [self.coloc_choice]  # kept even when both are the same channel: Run says why it cannot
+        if self.workflow == "viability" and self.viability_choice and all(c in self.img.names for c in self.viability_choice):
+            s.viability = {"live": self.viability_choice[0], "dead": self.viability_choice[1]}
+        self.changes = []
+        if self.adapt_act.isChecked():
+            s, self.changes = an.adapt(s, self.img)
+        self.settings = s
+        self._settings_to_widgets(s)
+        w = an.WORKFLOWS[self.workflow]
+        self.workflow_label.setText(tr(f"工作流程：{w.name}") + ("" if not self.changes else tr("（已按图像调整）")))
+        info = tr(w.description)
+        if self.changes:
+            info += "\n\n" + tr("按这张图调整：") + "\n" + "\n".join("· " + tr(c.text()) for c in self.changes)
+        if nuc is None and cyto is None:
+            info += "\n\n" + tr("没有细胞核或胞质通道：请在“通道”里指定用途")
+        self.workflow_info.set_text(info)
+        self.choice_box.setVisible(self.workflow in ("spots", "coloc", "viability"))
+        self.viability_row.setVisible(self.workflow == "viability")
+        self.choice_box.layout().labelForField(self.viability_row).setVisible(self.workflow == "viability")
+        self.coloc_row.setVisible(self.workflow == "coloc")
+        self.choice_box.layout().labelForField(self.coloc_row).setVisible(self.workflow == "coloc")
+        self.spot_combo.setVisible(self.workflow == "spots")
+        self.choice_box.layout().labelForField(self.spot_combo).setVisible(self.workflow == "spots")
+        self.run_button.setEnabled(self._method_chosen and (nuc is not None or cyto is not None))
+    def _settings_to_widgets(self, s: an.Settings) -> None:
+        assert self.img is not None
+        self.method_combo.setCurrentIndex(max(0, [m[0] for m in METHODS].index(s.method)))
+        self.diameter_spin.setValue(s.diameter or 0)
+        self.expand_spin.setValue(s.expand)
+        self.bg_spin.setValue(s.background_radius or 0)
+        self.offset_box.setChecked(s.offset_auto)
+        self.gate_edit.setText(", ".join(k if v == "otsu" else f"{k}={v}" for k, v in s.gates.items()))
+        for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
+            combo.blockSignals(True)
+        if s.viability:
+            self.live_combo.setCurrentText(s.viability["live"])
+            self.dead_combo.setCurrentText(s.viability["dead"])
+        if s.coloc:
+            self.coloc_a.setCurrentText(s.coloc[0][0])
+            self.coloc_b.setCurrentText(s.coloc[0][1])
+        self.random_spin.setValue(s.coloc_random)
+        self.ring_spin.setValue(s.ring_um or 0)
+        self.mad_spin.setValue(s.mad_k)
+        if s.bit_depth_override and self.bit_combo.findData(s.bit_depth_override) >= 0:  # a recipe that names the camera
+            self.bit_combo.setCurrentIndex(self.bit_combo.findData(s.bit_depth_override))
+        if s.spots:
+            name, sigma = next(iter(s.spots.items()))
+            self.spot_combo.setCurrentText(name)
+            self.spot_spin.setValue(sigma)
+        else:
+            self.spot_spin.setValue(1.5)
+        for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
+            combo.blockSignals(False)
+    def _channel_choice_changed(self, what: str) -> None:
+        if what == "spots":
+            self.spot_choice = self.spot_combo.currentText() or None
+        elif what == "viability":
+            self.viability_choice = (self.live_combo.currentText(), self.dead_combo.currentText())
+        else:
+            self.coloc_choice = (self.coloc_a.currentText(), self.coloc_b.currentText())
+        if self.workflow is not None:
+            self._refresh_workflow()
+            if self.result is not None:
+                self._stale = True
+                self._update_step_summaries()
+                self.notes_label.setText(tr("通道用途已改变：点“运行”更新结果"))
+    def current_settings(self) -> an.Settings:
+        """The workflow's settings with the expert fields applied (they show the adapted values)."""
+        assert self.img is not None and self.settings is not None and self.workflow is not None
+        nuc, cyto, _ = self.roles()
+        s = an.Settings.from_dict(self.settings.to_dict())
+        s.nuclear, s.cytoplasm = nuc, (None if self.workflow == "nuclei" else cyto)
+        s.method = self.method_combo.currentData()
+        s.diameter = self.diameter_spin.value() or None
+        s.expand = self.expand_spin.value()
+        s.background_radius = self.bg_spin.value() or None
+        s.offset_auto = self.offset_box.isChecked()
+        if self.workflow == "positivity":
+            gates: dict[str, Any] = {}
+            for part in self.gate_edit.text().split(","):
+                name, _, val = part.strip().partition("=")
+                if name:
+                    gates[self.img.names[self.img.index(name)]] = float(val) if val.strip() else "otsu"
+            s.gates = gates
+        if self.workflow == "coloc":
+            s.coloc = [(self.coloc_a.currentText(), self.coloc_b.currentText())]
+        if self.workflow == "viability":
+            s.viability = {**(s.viability or {}), "live": self.live_combo.currentText(), "dead": self.dead_combo.currentText()}
+            stains = {self.img.index(s.viability["live"]), self.img.index(s.viability["dead"])}
+            if s.nuclear in stains or (self.settings.nuclear is None and s.nuclear is not None and self.img.n_channels == 2):
+                s.nuclear = None  # a two-colour kit: cells from the live stain, dead cells from the dead stain's nuclei
+                s.cytoplasm = self.img.index(s.viability["live"])
+        s.coloc_random = self.random_spin.value()
+        s.ring_um = self.ring_spin.value() or None
+        s.mad_k = self.mad_spin.value()
+        s.bit_depth_override = self.bit_combo.currentData() if not self.bit_row.isHidden() else None
+        if self.workflow == "spots":
+            s.spots = {self.spot_combo.currentText(): self.spot_spin.value()}
+        m = self._mixing()
+        s.mixing = None if np.allclose(m, np.eye(len(m))) else m.tolist()
+        return s
+    def open_mixing_dialog(self, controls: dict[int, str] | None = None, *, accept: bool | None = None) -> Any:
+        """串扰校正 → 用单染对照计算…. For tests and scripts: ``controls`` pre-fills the images;
+        ``accept=True`` computes and applies without showing the dialog, ``accept=False`` returns
+        the dialog without showing it; None (the menu) shows it and waits."""
+        from vexel.ui.fluo_mixing import MixingDialog
+
+        if self.img is None:
+            return None
+        dlg = MixingDialog(self.img.names, self)
+        for i, p in (controls or {}).items():
+            dlg.set_control(i, p)
+        if accept:
+            if dlg.compute() is not None:
+                self.set_mixing(dlg.matrix, tr("单染对照"))
+            return dlg
+        if accept is False:
+            return dlg
+        if dlg.exec() and dlg.matrix is not None:
+            self.set_mixing(dlg.matrix, tr("单染对照"))
+        return dlg
+    def set_mixing(self, m: Any, source: str = "") -> None:
+        """Put a mixing matrix (channels × dyes) into the settings; the identity means none."""
+        m = np.asarray(m, np.float64)
+        n = self.mixing_table.rowCount()
+        if m.shape != (n, n):
+            return
+        for r in range(n):
+            for c in range(n):
+                self.mixing_table.setItem(r, c, QTableWidgetItem(f"{m[r, c]:.4g}"))
+        self._mixing_source = source
+        self._show_mixing_status()
+        if self.result is not None:
+            self._stale = True
+            self.notes_label.setText(tr("串扰校正已改变：点“运行”更新结果"))
+        self._update_step_summaries()
+    def _show_mixing_status(self) -> None:
+        if self.img is None:
+            return
+        m = self._mixing()
+        if np.allclose(m, np.eye(len(m))):
+            self.mixing_status.setText(tr("未校正"))
+            return
+        off = m - np.eye(len(m))
+        r, c = np.unravel_index(int(np.argmax(off)), off.shape)
+        src = getattr(self, "_mixing_source", "") or tr("手填")
+        self.mixing_status.setText(tr(f"已校正（{src}）：最大 {self.img.names[c]} → {self.img.names[r]} {off[r, c]:.1%}"))
+    def _mixing(self) -> np.ndarray:
+        n = self.mixing_table.rowCount()
+        m = np.eye(n)
+        for r in range(n):
+            for c in range(n):
+                it = self.mixing_table.item(r, c)
+                try:
+                    m[r, c] = float(it.text()) if it else (1.0 if r == c else 0.0)
+                except ValueError:
+                    pass
+        return m
+    def _show_models(self) -> None:
+        ok, why = models.available("cellsam")
+        if ok:
+            text = tr("CellSAM（仅限非商业学术使用）已启用")
+        else:
+            others = [m for m in ("stardist", "instanseg") if models.available(m)[0]]
+            fallback = " + ".join(models.MODELS[m].name for m in others) if others else tr("经典方法")
+            text = tr(f"CellSAM 未启用（{why}）；现在使用：{fallback}")
+        self.model_label.setText(text)
+    def cellsam_dialog(self) -> None:
+        d = CellSamDialog(self)
+        if d.exec():
+            d.apply()
+        self._show_models()
+    def run(self, wait: bool = False) -> bool:
+        if self.img is None or not self._method_chosen or self.workflow is None:
+            return False
+        if self._thread is not None:
+            return False
+        try:
+            s = self.current_settings()
+        except (KeyError, IndexError, ValueError) as e:
+            self._tell(tr("参数") + f": {e}")
+            return False
+        if s.coloc and s.coloc[0][0] == s.coloc[0][1]:
+            self._tell(tr("共定位需要两个不同的通道"))
+            return False
+        in_3d = self._analyse_3d()
+        if in_3d and (s.spots or s.coloc):
+            self._tell(tr(an.NOT_IN_3D))
+            return False
+        runner = an.run_3d if in_3d else an.run
+        name = tr(an.WORKFLOWS[self.workflow].name)
+        step = lambda t: self.task_bar.progress("analyze", 0, text=tr(t) if tr(t).startswith(name) else f"{name} · {tr(t)}")  # noqa: E731
+        self.task_bar.begin("analyze", f"{name} · {tr('开始')}", repaint=wait)
+        self.run_button.setEnabled(False)
+        if wait:
+            try:
+                res = runner(self._analysis_image(), s, adapt_to_image=False, progress=step)
+            except Exception as e:  # noqa: BLE001
+                self._failed(f"{type(e).__name__}: {e}")
+                return False
+            self._done(res)
+            return True
+        self._job = _Job(self._analysis_image(), s, runner)
+        self._thread = QThread(self)
+        self._job.moveToThread(self._thread)
+        self._thread.started.connect(self._job.run)
+        self._job.step.connect(step)
+        self._job.done.connect(self._done)
+        self._job.failed.connect(self._failed)
+        self._job.done.connect(self._thread.quit)
+        self._job.failed.connect(self._thread.quit)
+        self._thread.finished.connect(self._thread_finished)
+        self._thread.start()
+        return True
+    def _thread_finished(self) -> None:
+        if self._thread is not None:
+            self._thread.deleteLater()
+        if self._job is not None:
+            self._job.deleteLater()
+        self._thread = None
+        self._job = None
+    def wait_for_job(self, timeout_ms: int = 120000) -> None:
+        """Tests: wait until a background run has finished and its signals were handled."""
+        from qtpy.QtCore import QCoreApplication, QElapsedTimer
+
+        t = QElapsedTimer()
+        t.start()
+        while self._thread is not None and t.elapsed() < timeout_ms:
+            QCoreApplication.processEvents()
+            QThread.msleep(10)
+        QCoreApplication.processEvents()
+    def _failed(self, message: str) -> None:
+        self.task_bar.end("analyze")
+        self.run_button.setEnabled(self._method_chosen)
+        self._tell(tr("分析失败") + f": {message}")
+    def _done(self, res: an.Result) -> None:
+        self.task_bar.end("analyze")
+        self.run_button.setEnabled(self._method_chosen)
+        self.result = res
+        self._result_serial += 1
+        self._stale = False
+        seg = res.segmentation
+        self._show_result_labels()
+        spots = np.concatenate(list(res.spots.values())) if res.spots else None
+        self.view.set_spots(spots)
+        self._show_summary(res)
+        self._show_cells(res)
+        self.export_act.setEnabled(True)
+        if hasattr(self, 'export_html_act'):
+            self.export_html_act.setEnabled(True)
+        self.export_button.setEnabled(True)
+        self._audit(
+            "run_analysis",
+            reason=str(self.workflow or "custom"),
+            after={"cells": res.summary.get("cells"), "dims": res.dims, "segmentation": seg.used},
+        )
+        self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞（{self._method_name(seg.used)}）"))
+        if self.edit_btn.isChecked():
+            self.edit_btn.setChecked(False)
+        self.edit_box.setVisible(res.dims == 2)
+        self._update_step_summaries()
+        self.steps.open("fluo_results")
+    def _method_name(self, used: str) -> str:
+        parts = []
+        for p in used.split("+"):
+            p = p.strip()
+            parts.append(models.MODELS[p].name if p in models.MODELS else tr({"classical": "经典方法", "classical nuclei": "经典方法（细胞核）"}.get(p, p)))
+        return " + ".join(parts)
+    def _show_summary(self, res: an.Result) -> None:
+        rows: list[tuple[str, str]] = [(tr("细胞数"), str(res.summary["cells"])), (tr("分割方法"), self._method_name(res.segmentation.used))]
+        if res.dims == 3:
+            route = tr("三维分割") if res.summary.get("route") == "3d" else tr("逐层分割，跨层连接")
+            rows[1] = (tr("分割方法"), f"{self._method_name(res.segmentation.used)}（{route}）")
+            if "median_volume_um3" in res.summary:
+                rows.append((tr("细胞体积中位数"), f"{res.summary['median_volume_um3']:.0f} µm³"))
+            else:
+                rows.append((tr("细胞体积中位数"), tr(f"{res.summary.get('median_volume_vox', 0):.0f} 体素")))
+        elif "median_area_um2" in res.summary:
+            rows.append((tr("细胞面积中位数"), f"{res.summary['median_area_um2']:.1f} µm²"))
+        else:
+            rows.append((tr("细胞面积中位数"), tr(f"{res.summary.get('median_area_px', 0):.0f} 像素")))
+        via = res.summary.get("viability")
+        if via:
+            rows.append((tr("存活率"), f"{via['viability']:.1%}" if via["viability"] == via["viability"] else "—"))
+            rows += [(tr("活细胞"), f"{via['live']:.0f}"), (tr("死细胞"), f"{via['dead']:.0f}")]
+            if via["double"]:
+                rows.append((tr("两种染料都有（濒死，算死）"), f"{via['double']:.0f}"))
+            if via["unstained"]:
+                rows.append((tr("两种染料都没有（不计入）"), f"{via['unstained']:.0f}"))
+        pos = res.summary.get("positivity", {})
+        for k, v in pos.items():
+            if k.endswith("fraction"):
+                rows.append((k.replace(" fraction", ""), f"{v:.1%}"))
+        for k, v in res.summary.items():
+            if k.endswith("_median_nc_ratio") and self.workflow == "translocation":
+                rows.append((tr(f"{k.replace('_median_nc_ratio', '')} 核质比（中位数）"), f"{v:.2f}"))
+            if k.endswith("_spots_per_cell"):
+                rows.append((tr(f"{k.replace('_spots_per_cell', '')} 每个细胞的斑点"), f"{v:.2f}"))
+        notes = []
+        model_reasons = ""
+        for key, co in res.coloc.items():
+            a, b = key.split("|")
+            rows += [(f"Pearson {a}/{b}", f"{co.pearson:.3f}"), (f"Manders M1 ({a})", f"{co.m1:.3f}"), (f"Manders M2 ({b})", f"{co.m2:.3f}")]
+            if co.p_value is not None:
+                rows.append((tr("Costes 随机化 p"), f"{co.p_value:.3g}"))
+            if not co.costes:
+                notes.append(tr(an.COSTES_NOTE))
+        if res.summary.get("z_note"):
+            notes.append(tr(res.summary["z_note"]))
+        if res.summary.get("saturated_cells"):
+            notes.append(tr(f"{res.summary['saturated_cells']} 个细胞含饱和像素：它们的强度偏低"))
+        if res.segmentation.note and res.segmentation.used == "classical":
+            reasons = "\n".join(tr(r) for r in res.segmentation.note.split("；") if r)
+            notes.append(tr("用经典方法分割：没有可用的分割模型（把鼠标放在这里查看原因）。"))
+            model_reasons = reasons
+        self.summary_table.setRowCount(len(rows))
+        for r, (k, v) in enumerate(rows):
+            self.summary_table.setItem(r, 0, QTableWidgetItem(k))
+            self.summary_table.setItem(r, 1, QTableWidgetItem(v))
+        self.notes_label.setText("\n".join(notes))
+        self.notes_label.setToolTip(tr("模型没有用上的原因：") + "\n" + model_reasons if model_reasons else "")
+    def _show_cells(self, res: an.Result) -> None:
+        df = res.cells
+        cols = [c for c in df.columns if c not in ("perimeter_px", "major_px", "minor_px")]
+        n = min(len(df), MAX_TABLE_ROWS)
+        self.cell_table.setColumnCount(len(cols))
+        self.cell_table.setRowCount(n)
+        self.cell_table.setHorizontalHeaderLabels([column_label(c) for c in cols])
+        for c, name in enumerate(cols):
+            self.cell_table.horizontalHeaderItem(c).setToolTip(tr("导出的 CSV 中的列名：") + name)
+        values = df[cols].head(n).to_numpy()
+        for r in range(n):
+            for c, v in enumerate(values[r]):
+                text = f"{v:.4g}" if isinstance(v, (float, np.floating)) else tr(STATE_LABELS[v]) if cols[c] == "state" and v in STATE_LABELS else str(v)
+                self.cell_table.setItem(r, c, QTableWidgetItem(text))
+    def _clear_results(self) -> None:
+        if self.edit_btn.isChecked():
+            self.edit_btn.setChecked(False)
+        self.edit_box.hide()
+        self.result = None
+        self._stale = False
+        self.view.clear_results()
+        self.volume_view.set_labels(None)
+        self._labels_in_3d = 0
+        self.summary_table.setRowCount(0)
+        self.cell_table.setRowCount(0)
+        self.cell_table.setColumnCount(0)
+        self.notes_label.setText("")
+        self.export_act.setEnabled(False)
+        if hasattr(self, 'export_html_act'):
+            self.export_html_act.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self._update_step_summaries()
+    def _export_dialog(self) -> None:
+        if self.result is None:
+            return
+        default = str(Path(self.path).with_suffix(".cells.csv")) if self.path else "cells.csv"
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出 CSV"), default, "CSV (*.csv)")
+        if path:
+            self.export_csv(path)
+    def export_csv(self, path: str | Path) -> Path:
+        """The per-cell table, plus ``<name>.summary.json`` with the summary, settings and corrections."""
+        assert self.result is not None
+        p = Path(path)
+        self.result.cells.to_csv(p, index=False)
+        if self.result.dims == 3:  # the 3D objects, for Fiji, napari or another program
+            import tifffile
+
+            seg = self.result.segmentation
+            lab = seg.cells if seg.cells is not None else seg.nuclei
+            dt = np.uint16 if lab.max() < 65536 else np.uint32
+            tifffile.imwrite(p.with_suffix(".labels.tif"), lab.astype(dt), imagej=dt == np.uint16, metadata={"axes": "ZYX"})
+        meta = {"image": self.path, "workflow": self.workflow, "summary": self.result.summary, "settings": self.result.settings.to_dict(),
+                "adjusted": [c.text() for c in self.changes], "corrections": self.result.prep_log}  # fmt: skip
+        p.with_suffix(".summary.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, default=float), encoding="utf-8")
+        self.statusBar().showMessage(tr(f"已导出 {p.name}"))
+        return p
+
+    def _export_html_dialog(self) -> None:
+        if self.result is None or self.img is None:
+            return
+        default = str(Path(self.path).with_suffix(".report.html")) if self.path else "fluo_report.html"
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出 HTML 报告"), default, "HTML (*.html)")
+        if path:
+            self.export_html_report(path)
+
+    def export_html_report(self, path: str | Path) -> Path:
+        """Write a self-contained HTML report with channel preview, QC warnings, summary, and Audit Trail badge."""
+        from vexel.packs.fluo import report as fluo_report
+
+        assert self.result is not None and self.img is not None
+        trail = self.audit_trail()
+        out = fluo_report.write_report(
+            self.img,
+            self.result,
+            path,
+            path=self.path or "",
+            workflow=self.workflow or "",
+            audit_path=trail.path if trail is not None else None,
+            changes=self.changes,
+        )
+        self._audit("export_html_report", after={"path": str(out)})
+        self.statusBar().showMessage(tr(f"已导出报告 {out.name}"))
+        return out
+
