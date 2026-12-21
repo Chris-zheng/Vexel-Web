@@ -90,6 +90,7 @@ from vexel.ui.sem.common import (
     plan_preview,
 )
 from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView
+from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.shared.command_stack import CommandStack
 from vexel.ui.toast import WheelGuardFilter
 from vexel.ui.workflow import (
@@ -109,6 +110,7 @@ from vexel.ui.workflow import (
 
 
 class SemWindow(
+    AuditQcMixin,
     SemPanelBuildersMixin,
     SemCalibrationMixin,
     SemTrainMixin,
@@ -354,40 +356,38 @@ class SemWindow(
         if hist is not None and img is not None:
             hist.set_image(img, saturation=saturation, auto=True)
             self._display_lut = None
-    def audit_trail(self) -> Any:
-        """Per-image tamper-evident hash-chained AuditTrail keyed by file SHA-256."""
-        from vexel.engine.audit import AuditTrail
-        from vexel.packs.sem import measure_io
-
+    def _audit_identity(self) -> tuple[str, str, str] | None:
         sha = (self.ms.image.get("sha256") if self.ms is not None else None) or (self.cal.sha256 if self.cal is not None else None)
         if not sha:
             return None
-        return AuditTrail(measure_io.audit_path(str(sha)))
-    def _audit(
-        self,
-        action: str,
-        *,
-        reason: str = "",
-        before: Any = None,
-        after: Any = None,
-        extra: dict[str, Any] | None = None,
-    ) -> Any:
-        trail = self.audit_trail()
-        if trail is None:
-            return None
         target = Path(self.path).name if self.path else (self.ms.image.get("file", "image") if self.ms is not None else "image")
-        try:
-            return trail.append(action, target, reason=reason, before=before, after=after, extra=extra)
-        except OSError:
-            return None
-    def verify_audit(self) -> Any:
-        """Verify integrity of the current image's hash-chained audit log."""
-        from vexel.engine.audit import verify_audit_log
+        return ("sem", str(sha), target)
 
-        trail = self.audit_trail()
-        if trail is None:
+    def _active_sem_labels(self) -> np.ndarray | None:
+        """Build a 2D integer instance label image from the active SEM segmentation result for interop export."""
+        if self.image is None or not self.analyses:
             return None
-        return verify_audit_log(trail.path)
+        an = self._shown_result() if hasattr(self, "_shown_result") else None
+        if an is None:
+            an = next((a for a in reversed(self.analyses) if not getattr(a, "error", None)), None)
+        if an is None:
+            return None
+        if isinstance(getattr(an, "extra", None), dict) and an.extra.get("labels") is not None:
+            return np.asarray(an.extra["labels"], dtype=np.int32)
+        h, w = self.image.shape[:2]
+        lab = np.zeros((h, w), dtype=np.int32)
+        from skimage.draw import polygon as fill_poly
+
+        idx = 1
+        for sh in getattr(an, "shapes", []) or []:
+            kind = sh[0]
+            if kind in ("polygon", "classed") and len(sh) >= 2 and len(sh[1]) >= 3:
+                pts = np.asarray(sh[1], dtype=np.float64)
+                rr, cc = fill_poly(pts[:, 1], pts[:, 0], shape=(h, w))
+                if rr.size:
+                    lab[rr, cc] = idx
+                    idx += 1
+        return lab if idx > 1 else None
     def _sync_layer_rows(self) -> None:
         """The eyes follow the layers however they were changed (H, the button on the image, menus)."""
         for key, on in self.view.layers.items():
@@ -719,7 +719,7 @@ class SemWindow(
             raise RuntimeError("No active pyramid loaded")
         return src.read_roi(y0, y1, x0, x1)
 
-    def open_sync_compare(self) -> Any:
+    def open_sync_compare(self, *, show: bool = False) -> Any:
         """Open a side-by-side raw vs processed comparison dialog linked by CanvasSyncGroup."""
         from qtpy.QtWidgets import QDialog, QGraphicsScene, QGraphicsView
 
@@ -746,15 +746,9 @@ class SemWindow(
         dlg._sync_group = group  # type: ignore[attr-defined]
         dlg._views = (v_raw, v_proc)  # type: ignore[attr-defined]
         self._sync_compare_dialog = dlg
-        return dlg
-
-    def open_qc_audit(self) -> Any:
-        """Open the interactive Audit Trail / MSA / SPC compliance dialog for the current image."""
-        from vexel.ui.shared.qc_audit_dialog import QcAuditDialog
-
-        trail = self.audit_trail()
-        dlg = QcAuditDialog(self, audit_path=trail.path if trail is not None else None)
-        self._qc_audit_dialog = dlg
+        if show:
+            dlg.show()
+            dlg.raise_()
         return dlg
 
 

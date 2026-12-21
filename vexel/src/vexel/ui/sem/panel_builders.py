@@ -270,6 +270,20 @@ class SemPanelBuildersMixin:
         self.outlines_out_act = m.addAction(tr("保存颗粒轮廓为标准答案…"))
         self.outlines_out_act.setToolTip(tr("把核对好的颗粒存成标注图（labels/ 下同名 PNG），用于 vexel sem benchmark 给方法打分"))
         self.outlines_out_act.triggered.connect(lambda: self.save_outlines())
+        from vexel.ui.shared.interop_actions import add_interop_menu_actions
+
+        self.interop_actions = add_interop_menu_actions(
+            m,
+            self,
+            get_labels=self._active_sem_labels,
+            get_image=lambda: self.image,
+            get_default_stem=lambda: str(self.path.with_suffix("")) if self.path else "sem_labels",
+            classification_name="Particle",
+            on_exported=lambda p, fmt: (
+                self._audit("export_interop", after={"format": fmt, "path": str(p)}),
+                self.say(tr(f"已导出标注：{p.name}")),
+            ),
+        )
         self.models_act = m.addAction(tr("模型（导入、删除）…"))
         self.models_act.triggered.connect(self.open_models)
         m = menus.addMenu(tr("编辑"))
@@ -290,9 +304,13 @@ class SemPanelBuildersMixin:
 
         self.scale_bar_act = add_scale_bar_action(m, self, lambda: [self.view])
         m.addAction(self.split_act)
+        self.sync_compare_act = m.addAction(tr("并排同步对比（原图 / 处理后）…"))
+        self.sync_compare_act.triggered.connect(lambda: self.open_sync_compare(show=True))
         m.addAction(self.style_act)
         m.addAction(self.wheel_mode_act)
         m.addSeparator()
+        self.qc_audit_act = m.addAction(tr("质控与审计（SPC / MSA / Audit）…"))
+        self.qc_audit_act.triggered.connect(lambda: self.open_qc_audit(show=True))
         m.addAction(self.processing_act)
         m = menus.addMenu(tr("帮助"))
         m.addAction(self.shortcuts_act)

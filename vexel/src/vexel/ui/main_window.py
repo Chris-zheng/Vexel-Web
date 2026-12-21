@@ -45,6 +45,7 @@ from qtpy.QtWidgets import (
 from vexel.engine import Recipe
 from vexel.readers import open_volume
 from vexel.report.notes import pick_summaries, run_notes
+from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.widgets import Card, CountChart, FlagStrip, Histogram, ReviewViewer, ScatterChart, heading, muted
 from vexel.ui.worker import RunWorker
 
@@ -134,7 +135,15 @@ def _open_error(e: Exception) -> str:
     return re.sub(r"(?:[A-Za-z]:)?[\\/](?:[^\\/\s'\"]+[\\/])+", "", f"{type(e).__name__}: {text}")[:400]
 
 
-class MainWindow(QMainWindow):
+class MainWindow(AuditQcMixin, QMainWindow):
+    def _audit_identity(self) -> tuple[str, str, str] | None:
+        if self.path is None:
+            return None
+        import hashlib
+
+        key = hashlib.sha256(str(self.path).encode("utf-8")).hexdigest()[:16]
+        return ("droplet", key, self.path.name)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Vexel · 液滴分析")
@@ -179,7 +188,10 @@ class MainWindow(QMainWindow):
         file_menu.addAction("模型（导入、删除）…", self.open_models)
         from vexel.ui.theme import add_appearance_menu
 
-        add_appearance_menu(self.menuBar().addMenu("视图"), self)  # the same 外观 choice as the SEM and 荧光 windows
+        view_menu = self.menuBar().addMenu("视图")
+        add_appearance_menu(view_menu, self)  # the same 外观 choice as the SEM and 荧光 windows
+        view_menu.addSeparator()
+        self.qc_audit_act = view_menu.addAction("质控与审计（SPC / MSA / Audit）…", lambda: self.open_qc_audit(show=True))
         help_menu = self.menuBar().addMenu("帮助")
         help_menu.addAction("显示引导", self.show_guide)
         help_menu.addAction("打开示例数据", self.open_sample)
@@ -544,6 +556,7 @@ class MainWindow(QMainWindow):
         self.empty_sub.setText("核对左侧标定后，点“快速预览”检查设置，或直接“开始分析”。")
         self._set_ready(True)
         self._previewed = self._has_results = False
+        self._audit("open_recording", after={"file": path.name, "shape": list(volume.data.shape)})
         self.update_guide()
         return True
 
@@ -792,6 +805,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, out_dir: str) -> None:
         self._stop_thread()
         self.status.setText("预览完成。" if self._preview else "分析完成，结果已保存。")
+        self._audit("run_recipe", after={"recipe": self.recipe_name(), "preview": self._preview, "out_dir": str(out_dir)})
         self.load_results(Path(out_dir), preview=self._preview)
 
     def _on_failed(self, message: str, out_dir: str) -> None:

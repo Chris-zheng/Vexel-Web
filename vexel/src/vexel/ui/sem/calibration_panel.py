@@ -61,6 +61,33 @@ class SemCalibrationMixin:
             self.example_btn.setChecked(False)
 
         path = Path(path)
+        from vexel.ui.shared.pyramid_canvas import PYRAMID_PIXEL_THRESHOLD
+
+        # Auto-route OME-Zarr directories or ultra-large (>40 MP) TIFFs into lazy pyramid viewport mode
+        use_pyramid = path.is_dir() and (path.name.endswith(".zarr") or (path / "zarr.json").is_file() or (path / ".zgroup").is_file())
+        if not use_pyramid and path.is_file() and path.suffix.lower() in (".tif", ".tiff"):
+            try:
+                import tifffile
+
+                with tifffile.TiffFile(path) as tf:
+                    if tf.series and len(tf.series[0].shape) >= 2:
+                        s_shape = tf.series[0].shape
+                        if int(s_shape[-2]) * int(s_shape[-1]) > PYRAMID_PIXEL_THRESHOLD:
+                            use_pyramid = True
+            except Exception:  # noqa: BLE001 - fall back to normal loader
+                pass
+        if use_pyramid:
+            try:
+                ctrl = self.open_pyramid(path)
+                h0, w0 = ctrl.source.base_shape
+                self.file_label.setText(tr(f"{path.name}：{w0}×{h0} 像素（金字塔模式）"))
+                self.say(tr(f"已以多分辨率金字塔模式打开 {path.name}"))
+                return True
+            except Exception as e:  # noqa: BLE001
+                self.file_label.setText(tr(f"无法读取：{e}"))
+                QMessageBox.warning(self, tr("无法打开"), tr(f"无法读取这个文件：\n{e}"))
+                return False
+
         try:
             img = load_image(path)
         except Exception as e:  # noqa: BLE001 - shown to the person
