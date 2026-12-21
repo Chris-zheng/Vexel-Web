@@ -102,9 +102,10 @@ def measure_cells(channels: np.ndarray, cells: np.ndarray, names: list[str], *, 
         "perimeter_px": props["perimeter"], "eccentricity": props["eccentricity"],
         "major_px": props["axis_major_length"], "minor_px": props["axis_minor_length"],
     })  # fmt: skip
-    df["circularity"] = np.clip(4 * np.pi * df["area_px"] / np.maximum(df["perimeter_px"], 1e-6) ** 2, 0, 1)
-    border_ids = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
-    border_ids = border_ids[border_ids > 0]
+    from vexel.core.morphometry import border_label_ids, circularity
+
+    df["circularity"] = circularity(df["area_px"], df["perimeter_px"])
+    border_ids = np.array(sorted(border_label_ids(lab)), dtype=int)
     df["at_border"] = np.isin(df["cell"].to_numpy(), border_ids)
     if pixel_size:
         df["area_um2"] = df["area_px"] * pixel_size**2

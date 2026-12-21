@@ -696,6 +696,11 @@ def build_report(run_dir: str | Path) -> str:
         + "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in pk.items())
         + "</table>"
     )
+    from vexel.report.common import render_audit_section_html
+
+    audit_html = render_audit_section_html(run_dir / "audit_log.jsonl")
+    if audit_html:
+        body.append(audit_html)
     body.append(f'<footer>由 Vexel 生成于 {datetime.now().strftime("%Y-%m-%d %H:%M")}。完整数据见同一文件夹下的 tables/、summary.json 与 provenance.json。</footer>')
 
     title = f"液滴分析报告 · {source_name}"

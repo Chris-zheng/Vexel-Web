@@ -187,3 +187,18 @@ def read_audit_log(path: str | Path) -> list[AuditEntry]:
         except Exception:  # noqa: BLE001
             continue
     return out
+
+
+def audit_path_for(module: str, key: str) -> Path:
+    """Canonical per-module audit log location under ``$VEXEL_HOME``.
+
+    Keeps SEM's existing ``$VEXEL_HOME/sem/measurements/<sha>.audit.jsonl`` path for backward
+    compatibility while providing uniform paths for ``fluo`` and ``droplet``.
+    """
+    from vexel.core.config import vexel_home
+
+    mod = module.strip().lower()
+    clean_key = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(key))[:64] or "session"
+    if mod == "sem":
+        return vexel_home() / "sem" / "measurements" / f"{clean_key}.audit.jsonl"
+    return vexel_home() / mod / "audit" / f"{clean_key}.audit.jsonl"

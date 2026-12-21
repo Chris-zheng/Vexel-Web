@@ -418,7 +418,9 @@ def _stats(a: list[float]) -> dict[str, float]:
 
 def _circularity(area: float, perimeter: float) -> float:
     """4πA/P²: 1 for a circle, smaller for elongated or ragged outlines."""
-    return float(min(1.0, 4 * math.pi * area / perimeter**2)) if perimeter > 0 else 0.0
+    from vexel.core.morphometry import circularity
+
+    return float(circularity(area, perimeter))
 
 
 def compute(item: Item, scale: Scale, image: np.ndarray | None = None, mask: np.ndarray | None = None) -> dict[str, Any]:

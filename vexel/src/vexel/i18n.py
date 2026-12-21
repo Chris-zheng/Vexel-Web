@@ -27,7 +27,9 @@ _missing: set[str] = set()
 
 
 def _config_path() -> Path:
-    return Path(os.environ.get("VEXEL_HOME", Path.home() / ".vexel")) / "config.json"
+    from vexel.core.config import config_path
+
+    return config_path()
 
 
 @functools.lru_cache(maxsize=1)

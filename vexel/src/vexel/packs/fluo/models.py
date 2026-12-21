@@ -75,16 +75,15 @@ TOKEN_ENV = "DEEPCELL_ACCESS_TOKEN"
 
 
 def _config_path() -> Path:
-    from vexel.i18n import _config_path as p
+    from vexel.core.config import config_path
 
-    return p()
+    return config_path()
 
 
 def _config() -> dict[str, Any]:
-    try:
-        return json.loads(_config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    from vexel.core.config import load_config
+
+    return load_config()
 
 
 def terms_accepted() -> str | None:

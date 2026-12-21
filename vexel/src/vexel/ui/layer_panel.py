@@ -34,18 +34,17 @@ EYE_ON, EYE_OFF = "◉", "○"
 
 
 def _config() -> dict[str, Any]:
-    try:
-        return json.loads(_config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    from vexel.core.config import load_config
+
+    return load_config()
 
 
 def _remember(window_key: str, on: bool) -> None:
-    p = _config_path()
-    cfg = _config()
-    cfg.setdefault("layers_open", {})[window_key] = bool(on)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    from vexel.core.config import load_config, set_config
+
+    layers = dict(load_config().get("layers_open") or {})
+    layers[window_key] = bool(on)
+    set_config("layers_open", layers)
 
 
 class LayerRow(QFrame):

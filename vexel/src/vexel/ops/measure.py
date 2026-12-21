@@ -49,21 +49,23 @@ def regionprops(params: Params, ctx: Context, *, labels: np.ndarray, intensity: 
     # Length-like shape descriptors are scaled with the mean in-plane spacing; exact for
     # square pixels, an approximation otherwise.
     s = float(np.sqrt(sy * sx))
+    from vexel.core.morphometry import circularity, equivalent_diameter
+
     table = pd.DataFrame(
         {
             "label": raw["label"].astype(np.int64),
             "centroid_y_px": raw["centroid-0"],
             "centroid_x_px": raw["centroid-1"],
             "area_px": area_px,
-            "diameter_px": np.sqrt(4.0 * area_px / np.pi),
+            "diameter_px": equivalent_diameter(area_px),
             "centroid_y": raw["centroid-0"] * sy,
             "centroid_x": raw["centroid-1"] * sx,
             "area": area_px * sy * sx,
-            "diameter": np.sqrt(4.0 * area_px * sy * sx / np.pi),
+            "diameter": equivalent_diameter(area_px * sy * sx),
             "axis_major": raw["axis_major_length"] * s,
             "axis_minor": raw["axis_minor_length"] * s,
             "eccentricity": raw["eccentricity"],
-            "circularity": np.minimum(1.0, 4.0 * np.pi * area_px / perimeter**2),
+            "circularity": circularity(area_px, perimeter),
             "touches_border": (raw["bbox-0"] == 0) | (raw["bbox-1"] == 0) | (raw["bbox-2"] == h) | (raw["bbox-3"] == w),
             "mean_intensity": raw["intensity_mean"] if intensity is not None else np.nan,
         },

@@ -375,22 +375,15 @@ def _slow(chain: Any) -> bool:
 
 
 def _config() -> dict[str, Any]:
-    from vexel.i18n import _config_path
+    from vexel.core.config import load_config
 
-    try:
-        return json.loads(_config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return load_config()
 
 
 def _set_config(key: str, value: Any) -> None:
-    from vexel.i18n import _config_path
+    from vexel.core.config import set_config
 
-    cfg = _config()
-    cfg[key] = value
-    p = _config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    set_config(key, value)
 
 
 class _PanelScroll(QScrollArea):

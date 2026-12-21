@@ -248,25 +248,12 @@ def build_report(ms: Any, image: np.ndarray, *, tilt: Any = None, result: Any = 
             parts.append(f"<p>{_e(tr(f'台阶 {i}：'))}{_e(txt)}</p>")
         for w in tilt.warnings:
             parts.append(f'<div class="warn">{_e(tr(w))}</div>')
-    # audit trail verification badge (P2 M2.2)
+    # audit trail verification badge (shared report primitive)
     sha = ms.image.get("sha256")
     if sha:
-        from vexel.engine.audit import verify_audit_log
+        from vexel.report.common import render_audit_section_html
 
-        ap = measure_io.audit_path(str(sha))
-        if ap.is_file():
-            av = verify_audit_log(ap)
-            parts.append(f"<h2>{_e(tr('审计追踪校验'))}</h2>")
-            if av.ok:
-                parts.append(
-                    f"<p>{_e(tr('审计链完整'))} · {av.n_entries} {_e(tr('条记录'))} · "
-                    f"<code>{_e((av.head_hash or '')[:16])}</code></p>"
-                )
-            else:
-                parts.append(
-                    f'<div class="warn">{_e(tr("审计链校验失败（可能已被篡改）"))}：'
-                    f"{_e(av.error or '')} (line {av.failed_line})</div>"
-                )
+        parts.append(render_audit_section_html(measure_io.audit_path(str(sha))))
     parts.append(f'<p class="muted" style="margin-top:32px">{_e(tr("由 Vexel 生成。数值来自记录中的标定、图像处理和测量设置，重新打开同一图像可以复现。"))}</p>')
     parts.append("</body></html>")
     return "".join(parts)
