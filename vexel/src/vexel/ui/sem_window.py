@@ -217,7 +217,7 @@ class SemWindow(
         root.setContentsMargins(0, 0, 0, 0)
         from vexel.ui.task_bar import TaskBar
 
-        canvas = QWidget()  # the image, and under it what is being computed (TaskBar)
+        canvas = QWidget()  # the image (what is being computed is shown in the panel, under the current step)
         cv = QVBoxLayout(canvas)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(0)
@@ -230,8 +230,7 @@ class SemWindow(
         self.surface_view = SurfaceView()
         self.image_stack.addWidget(self.surface_view)
         cv.addWidget(self.image_stack, 1)
-        self.task_bar = TaskBar()
-        cv.addWidget(self.task_bar)
+        self.task_bar = TaskBar(compact=True)
         root.addWidget(canvas, 1)
         self.tabs = QTabWidget()
         from vexel.i18n import language
@@ -277,6 +276,7 @@ class SemWindow(
             self.tabs.addTab(scroll, title)
         self.tabs.tabBar().hide()  # the step rows choose the page
         self.workflow_bar.set_body(self.tabs)
+        self.workflow_bar.set_footer(self.task_bar)
         self.nav_bar = self._build_nav()
         sv.addWidget(self.nav_bar)
         self.tabs.currentChanged.connect(self._step_shown)

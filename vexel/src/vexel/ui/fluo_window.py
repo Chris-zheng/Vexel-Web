@@ -127,8 +127,9 @@ _COLUMN_LABELS = {
     "nucleus_area_px": "核面积（像素）", "nucleus_area_um2": "核面积（µm²）", "nucleus_fraction": "核占细胞比例",
     "saturated": "含饱和像素", "z": "z（层）", "volume_vox": "体积（体素）", "volume_um3": "体积（µm³）", "z_planes": "跨层数",
     "sphericity": "球度", "surface_um2": "表面积（µm²）", "surface_px2": "表面积（像素²）", "nucleus_volume_um3": "核体积（µm³）",
-    "nucleus_volume_vox": "核体积（体素）",
+    "nucleus_volume_vox": "核体积（体素）", "state": "活/死", "live_stain": "活细胞染料", "dead_stain": "死细胞染料",
 }
+STATE_LABELS = {"live": "活", "dead": "死", "double": "濒死（两种都有）", "unstained": "未染色"}
 _CHANNEL_SUFFIXES = (  # longest first
     ("_cytoplasm_mean", "胞质平均"), ("_nucleus_mean", "核平均"), ("_saturated_px", "饱和像素"), ("_integrated", "积分强度"),
     ("_positive_fraction", "阳性像素比例"), ("_mean_corrected", "扣背景平均"), ("_nuc_ring_ratio", "核 / 核周环"),
@@ -172,6 +173,7 @@ class FluoWindow(QMainWindow):
         self.ranges: list[tuple[float, float]] = []
         self.spot_choice: str | None = None  # channels the person chose for this workflow (None: guessed)
         self.coloc_choice: tuple[str, str] | None = None
+        self.viability_choice: tuple[str, str] | None = None  # (live stain, dead stain)
         from vexel.ui.shared.command_stack import CommandStack
 
         self._cmd_stack: CommandStack[dict[str, Any]] = CommandStack(max_depth=50)
@@ -191,6 +193,9 @@ class FluoWindow(QMainWindow):
         self.export_act = fm.addAction(tr("导出每个细胞的结果（CSV）…"))
         self.export_act.triggered.connect(self._export_dialog)
         self.export_act.setEnabled(False)
+        self.export_view_act = fm.addAction(tr("导出当前显示的图（PNG）…"))
+        self.export_view_act.setToolTip(tr("按图像原始像素保存现在显示的图：通道、轮廓、并排的每一格和它的名字"))
+        self.export_view_act.triggered.connect(self._export_view_dialog)
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
         vm = self.view_menu = mb.addMenu(tr("视图"))
@@ -213,6 +218,11 @@ class FluoWindow(QMainWindow):
         self.spots_act.setChecked(True)
         self.spots_act.toggled.connect(lambda on: self.view.set_layers(spots=on))
         self._layers_anchor = vm.addSeparator()
+        self.side_by_side_act = vm.addAction(tr("通道并排显示"))
+        self.side_by_side_act.setCheckable(True)
+        self.side_by_side_act.setShortcut("Ctrl+T")
+        self.side_by_side_act.setToolTip(tr("每个显示的通道单独一格（用它的颜色），最后一格是合并图；轮廓画在每一格上"))
+        self.side_by_side_act.toggled.connect(lambda _on: (self._refresh_display(), self.view.fit()))
         fit = vm.addAction(tr("适合窗口"))
         fit.setShortcut("Ctrl+0")
         fit.triggered.connect(lambda: self.view.fit())
@@ -322,8 +332,7 @@ class FluoWindow(QMainWindow):
         ll.addWidget(self.image_stack, 1)
         ll.addWidget(self._build_z_bar())
         ll.addWidget(self._build_ts_bar())
-        self.task_bar = TaskBar()
-        ll.addWidget(self.task_bar)
+        self.task_bar = TaskBar(compact=True)  # in the panel, under the open step (see self.steps)
         split.addWidget(left)
 
         panel = QWidget()
@@ -377,6 +386,18 @@ class FluoWindow(QMainWindow):
         set_tone(self.bit_hint, "warn")
         self.bit_hint.hide()
         pl.addWidget(self.bit_hint)
+        self.mixing_row = QWidget()  # bleed-through between channels, from single-stain controls (P10)
+        mrow_ = QHBoxLayout(self.mixing_row)
+        mrow_.setContentsMargins(0, 0, 0, 0)
+        mrow_.addWidget(QLabel(tr("串扰校正")))
+        self.mixing_status = muted(tr("未校正"))
+        mrow_.addWidget(self.mixing_status, 1)
+        self.mixing_btn = QPushButton(tr("用单染对照计算…"))
+        self.mixing_btn.setToolTip(tr("一种染料的光会漏进别的通道（光谱串扰）。选每种染料单独染色的对照图，自动算出漏进的比例，测量前扣除"))
+        self.mixing_btn.clicked.connect(lambda: self.open_mixing_dialog())
+        mrow_.addWidget(self.mixing_btn)
+        self.mixing_row.hide()
+        pl.addWidget(self.mixing_row)
         self._file_saturation: float | None = None
 
         self._build_layer_dock()
@@ -418,6 +439,20 @@ class FluoWindow(QMainWindow):
         cf.addRow(tr("共定位通道"), self.coloc_row)
         self.spot_combo = QComboBox()
         cf.addRow(tr("斑点通道"), self.spot_combo)
+        self.live_combo, self.dead_combo = QComboBox(), QComboBox()
+        self.live_combo.setToolTip(tr("活细胞染料：Calcein-AM、FDA 等，活细胞的酯酶把它变成荧光"))
+        self.dead_combo.setToolTip(tr("死细胞染料：PI、EthD-1、7-AAD、SYTOX 等，只进入膜破损的细胞、染细胞核"))
+        vr = QHBoxLayout()
+        vr.setContentsMargins(0, 0, 0, 0)
+        vr.addWidget(QLabel(tr("活")))
+        vr.addWidget(self.live_combo, 1)
+        vr.addWidget(QLabel(tr("死")))
+        vr.addWidget(self.dead_combo, 1)
+        self.viability_row = QWidget()
+        self.viability_row.setLayout(vr)
+        cf.addRow(tr("活/死染料"), self.viability_row)
+        self.live_combo.currentTextChanged.connect(lambda _t: self._channel_choice_changed("viability"))
+        self.dead_combo.currentTextChanged.connect(lambda _t: self._channel_choice_changed("viability"))
         self.coloc_a.currentTextChanged.connect(lambda _t: self._channel_choice_changed("coloc"))
         self.coloc_b.currentTextChanged.connect(lambda _t: self._channel_choice_changed("coloc"))
         self.spot_combo.currentTextChanged.connect(lambda _t: self._channel_choice_changed("spots"))
@@ -474,6 +509,7 @@ class FluoWindow(QMainWindow):
         self.mixing_table.setMaximumHeight(150)
         self.mixing_table.setToolTip(tr("串扰系数：第 i 行第 j 列是染料 j 的光进入通道 i 的比例（对角线为 1）。用单染对照测得，或 vexel fluo 命令行计算"))
         ef.addRow(tr("串扰校正"), self.mixing_table)
+        self.mixing_table.itemChanged.connect(lambda _it: self._show_mixing_status())
         pl.addWidget(self.expert_box)
 
         # model
@@ -500,6 +536,7 @@ class FluoWindow(QMainWindow):
         self.notes_label.setWordWrap(True)
         set_tone(self.notes_label, "warn")
         pl.addWidget(self.notes_label)
+        pl.addWidget(self._build_edit_box())
         self.summary_table = QTableWidget(0, 2)
         self.summary_table.setHorizontalHeaderLabels([tr("项目"), tr("数值")])
         self.summary_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -515,6 +552,7 @@ class FluoWindow(QMainWindow):
         self.export_button.clicked.connect(self._export_dialog)
         pl.addWidget(self.export_button)
         outer.addStretch(1)
+        self.steps.set_footer(self.task_bar)
 
         scroll = QScrollArea()
         scroll.setWidget(panel)
@@ -528,6 +566,200 @@ class FluoWindow(QMainWindow):
         split.setCollapsible(0, False)
         split.setSizes([900, 560])
         self.setCentralWidget(split)
+
+    # -- editing the labels on the picture (U6) ------------------------------------------------------
+
+    EDIT_TOOLS = (("delete", "删除", "点击一个细胞把它删掉（连同它的核）"), ("merge", "合并", "先点要保留的细胞，再点要并进来的细胞"),
+                  ("split", "切开", "在细胞上拖一条线，沿这条线切成两个"), ("add", "添加", "逐点点击新细胞的轮廓，双击或回车闭合"))  # fmt: skip
+
+    def _build_edit_box(self) -> QWidget:
+        from qtpy.QtWidgets import QButtonGroup
+
+        self.edit_box = QWidget()
+        v = QVBoxLayout(self.edit_box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        row = QHBoxLayout()
+        self.edit_btn = QPushButton(tr("在图上修改轮廓"))
+        self.edit_btn.setCheckable(True)
+        self.edit_btn.setToolTip(tr("删除、合并、切开或添加细胞；改完点“应用”，只重新测量，不重新分割"))
+        self.edit_btn.toggled.connect(self.start_editing)
+        row.addWidget(self.edit_btn)
+        self.edit_status = muted("")
+        row.addWidget(self.edit_status, 1)
+        v.addLayout(row)
+        self.edit_tools = QWidget()
+        tv = QVBoxLayout(self.edit_tools)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tr_ = QHBoxLayout()
+        self.edit_group = QButtonGroup(self)
+        self.edit_group.setExclusive(True)
+        self.edit_tool_buttons: dict[str, QPushButton] = {}
+        for key, label, tip in self.EDIT_TOOLS:
+            b = QPushButton(tr(label))
+            b.setCheckable(True)
+            b.setToolTip(tr(tip))
+            b.clicked.connect(lambda _c=False, k=key: self.set_edit_tool(k))
+            self.edit_group.addButton(b)
+            self.edit_tool_buttons[key] = b
+            tr_.addWidget(b)
+        tv.addLayout(tr_)
+        self.edit_hint = muted("")
+        self.edit_hint.setWordWrap(True)
+        tv.addWidget(self.edit_hint)
+        ar = QHBoxLayout()
+        self.edit_undo = QPushButton(tr("撤销"))
+        self.edit_undo.clicked.connect(self.undo_edit)
+        self.edit_apply = QPushButton(tr("应用并重新测量"))
+        self.edit_apply.setObjectName("primary")
+        self.edit_apply.clicked.connect(self.apply_edits)
+        self.edit_cancel = QPushButton(tr("放弃修改"))
+        self.edit_cancel.clicked.connect(lambda: self.edit_btn.setChecked(False))
+        for b in (self.edit_undo, self.edit_apply, self.edit_cancel):
+            ar.addWidget(b)
+        tv.addLayout(ar)
+        self.edit_tools.hide()
+        v.addWidget(self.edit_tools)
+        self.edit_box.hide()
+        self._edit: dict[str, Any] | None = None
+        self.view.clicked.connect(self._edit_click)
+        self.view.line_drawn.connect(self._edit_split)
+        self.view.polygon_drawn.connect(self._edit_add)
+        return self.edit_box
+
+    def _result_labels(self) -> tuple[np.ndarray, np.ndarray | None]:
+        assert self.result is not None
+        seg = self.result.segmentation
+        return (seg.cells, seg.nuclei) if seg.cells is not None else (seg.nuclei, None)
+
+    def start_editing(self, on: bool) -> None:
+        """修改轮廓 on: a copy of the result's labels to edit; off without applying: the edits are dropped."""
+        if on and (self.result is None or self.result.dims != 2):
+            self.edit_btn.setChecked(False)
+            return
+        if on:
+            if self.side_by_side_act.isChecked():
+                self.side_by_side_act.setChecked(False)
+            cells, nuclei = self._result_labels()
+            self._edit = {"cells": np.array(cells), "nuclei": None if nuclei is None else np.array(nuclei), "history": [], "first": 0}
+            self.side_by_side_act.setEnabled(False)  # tools work on the single picture
+            self.edit_tools.show()
+            self.set_edit_tool("delete")
+        else:
+            self._edit = None
+            self.side_by_side_act.setEnabled(True)
+            self.edit_tools.hide()
+            self.view.set_edit_tool(None)
+            self.view.set_selection(None)
+            self._show_result_labels()
+        self._edit_status()
+
+    def set_edit_tool(self, tool: str) -> None:
+        if self._edit is None:
+            return
+        self._edit["first"] = 0
+        self.view.set_selection(None)
+        self.edit_tool_buttons[tool].setChecked(True)
+        self.view.set_edit_tool(tool)
+        self.edit_hint.setText(tr(dict((k, t) for k, _l, t in self.EDIT_TOOLS)[tool]))
+
+    def _edit_status(self) -> None:
+        n = len(self._edit["history"]) if self._edit else 0
+        self.edit_status.setText(tr(f"{n} 处修改，未应用") if n else "")
+        set_tone(self.edit_status, "warn" if n else None)
+        self.edit_undo.setEnabled(n > 0)
+        self.edit_apply.setEnabled(n > 0)
+
+    def _edit_push(self, cells: np.ndarray, nuclei: np.ndarray | None) -> None:
+        assert self._edit is not None
+        self._edit["history"].append((self._edit["cells"], self._edit["nuclei"]))
+        self._edit["cells"], self._edit["nuclei"] = cells, nuclei
+        self.view.set_outlines(cells, nuclei)
+        self._edit_status()
+
+    def undo_edit(self) -> None:
+        if self._edit and self._edit["history"]:
+            self._edit["cells"], self._edit["nuclei"] = self._edit["history"].pop()
+            self._edit["first"] = 0
+            self.view.set_selection(None)
+            self.view.set_outlines(self._edit["cells"], self._edit["nuclei"])
+            self._edit_status()
+
+    def _edit_click(self, y: int, x: int) -> None:
+        from vexel.packs.fluo import edit
+
+        if self._edit is None:
+            return
+        cells, nuclei = self._edit["cells"], self._edit["nuclei"]
+        k = edit.cell_at(cells, y, x)
+        tool = self.view.edit_tool
+        if not k:
+            return
+        if tool == "delete":
+            self._edit_push(*edit.delete(cells, nuclei, [k]))
+        elif tool == "merge":
+            first = self._edit["first"]
+            if not first or first == k:
+                self._edit["first"] = k
+                self.view.set_selection(cells == k)
+                self.edit_hint.setText(tr(f"已选细胞 {k}：再点要并进来的细胞"))
+                return
+            self._edit["first"] = 0
+            self.view.set_selection(None)
+            self._edit_push(*edit.merge(cells, nuclei, first, k))
+            self.edit_hint.setText(tr(f"细胞 {k} 已并入细胞 {first}"))
+
+    def _edit_split(self, y0: float, x0: float, y1: float, x1: float) -> None:
+        from vexel.packs.fluo import edit
+
+        if self._edit is None:
+            return
+        cells, nuclei = self._edit["cells"], self._edit["nuclei"]
+        t = np.linspace(0, 1, 64)
+        ys = np.clip(np.round(y0 + t * (y1 - y0)).astype(int), 0, cells.shape[0] - 1)
+        xs = np.clip(np.round(x0 + t * (x1 - x0)).astype(int), 0, cells.shape[1] - 1)
+        under = cells[ys, xs]
+        under = under[under > 0]
+        if not under.size:
+            self.edit_hint.setText(tr("这条线没有经过细胞"))
+            return
+        k = int(np.bincount(under).argmax())
+        c2, n2, new = edit.split(cells, nuclei, k, (y0, x0), (y1, x1))
+        if not new:
+            self.edit_hint.setText(tr("这条线没有把细胞切成两块：从细胞外拖到细胞外"))
+            return
+        self._edit_push(c2, n2)
+        self.edit_hint.setText(tr(f"细胞 {k} 已切开"))
+
+    def _edit_add(self, pts: list) -> None:
+        from vexel.packs.fluo import edit
+
+        if self._edit is None:
+            return
+        c2, n2, new = edit.add(self._edit["cells"], self._edit["nuclei"], pts)
+        if not new:
+            self.edit_hint.setText(tr("轮廓里没有空白处：新细胞不能盖住已有的细胞"))
+            return
+        self._edit_push(c2, n2)
+        self.edit_hint.setText(tr(f"已添加细胞 {new}"))
+
+    def apply_edits(self) -> bool:
+        """The edited labels measured again (same image, settings and corrections)."""
+        if self._edit is None or not self._edit["history"] or self.result is None:
+            return False
+        before = int(self.result.summary.get("cells") or 0)
+        n = len(self._edit["history"])
+        res = an.remeasure(self.result, self._edit["cells"], self._edit["nuclei"], note=f"labels edited by hand: {n} changes")
+        self.result = res
+        self._result_serial += 1
+        self._stale = False
+        self.edit_btn.setChecked(False)  # leaves editing and shows the new labels
+        self._show_summary(res)
+        self._show_cells(res)
+        self._audit("edit_labels", reason=f"{n} changes", before={"cells": before}, after={"cells": res.summary.get("cells")})
+        self.statusBar().showMessage(tr(f"已应用 {n} 处修改：{res.summary['cells']} 个细胞"))
+        self._update_step_summaries()
+        return True
 
     def _build_layer_dock(self) -> None:
         """The 图层 panel: outlines and spots, then one layer per channel (added when an image opens)."""
@@ -591,6 +823,7 @@ class FluoWindow(QMainWindow):
         self._setup_ts(img)
         self.spot_choice = None
         self.coloc_choice = None
+        self.viability_choice = None
         self._unchoose_workflow()
         self._clear_results()
         self.ranges = [auto_range(ch) for ch in img.channels]
@@ -646,6 +879,9 @@ class FluoWindow(QMainWindow):
             sm = res.summary
             n, cut = int(sm.get("cells") or 0), int(sm.get("at_border") or 0)
             text = tr(f"{n} 个细胞 · {n - cut} 个完整 · {cut} 个被边缘截断") if cut else tr(f"{n} 个细胞")
+            via = sm.get("viability")
+            if via and via["viability"] == via["viability"]:
+                text += " · " + tr(f"存活率 {via['viability']:.0%}")
             if self._stale:
                 text += " · " + tr("设置已改，需重新运行")
         self.steps.set_summary("fluo_results", text)
@@ -769,7 +1005,7 @@ class FluoWindow(QMainWindow):
 
     def _fill_channel_combos(self) -> None:
         assert self.img is not None
-        for combo in (self.coloc_a, self.coloc_b, self.spot_combo):
+        for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
             combo.blockSignals(True)
             combo.clear()
             combo.addItems(self.img.names)
@@ -782,6 +1018,9 @@ class FluoWindow(QMainWindow):
         for r in range(n):
             for c in range(n):
                 self.mixing_table.setItem(r, c, QTableWidgetItem("1" if r == c else "0"))
+        self._mixing_source = ""
+        self.mixing_row.setVisible(n > 1)
+        self._show_mixing_status()
 
     # -- display ---------------------------------------------------------------------------------------
 
@@ -879,12 +1118,49 @@ class FluoWindow(QMainWindow):
             for sl in (np.s_[y, :nx], np.s_[: ny, x], np.s_[ny + 4 + zr, :nx], np.s_[ny + 4 :, x], np.s_[y, nx + 4 :], np.s_[:ny, nx + 4 + zr]):
                 rgb[sl] = (rgb[sl] * 0.45 + mark * 0.55).astype(np.uint8)
             self._shown = xy  # the readout over the XY part
+            self.view.set_tiles(None)
             self.view.set_composite(rgb)
             return
         self._shown = self._display_channels(mode)
-        self.view.set_composite(self._compose(self._shown))
+        if self.side_by_side_act.isChecked():
+            self._show_side_by_side(self._shown)
+        else:
+            self.view.set_tiles(None)
+            self.view.set_composite(self._compose(self._shown))
         if self.result is not None and self.result.dims == 3:
             self._show_result_labels()
+
+    def _show_side_by_side(self, channels: np.ndarray) -> None:
+        """Each visible channel alone in its colour, then the merge (the eyes choose the channels)."""
+        from vexel.ui.fluo_canvas import montage
+
+        assert self.img is not None
+        vis = self.visible_channels()
+        gammas = [r["gamma"].value() / 100 for r in self.channel_rows] if self.channel_rows else None
+        c = np.nan_to_num(channels, nan=-1e30)
+        tiles, labels = [], []
+        for i, on in enumerate(vis):
+            if on:
+                only = [k == i for k in range(len(vis))]
+                tiles.append(composite(c, self.img.colours, self.ranges, only, gammas))
+                labels.append(self.img.names[i])
+        if len(tiles) > 1:
+            tiles.append(composite(c, self.img.colours, self.ranges, vis, gammas))
+            labels.append(tr("合并"))
+        if not tiles:
+            tiles, labels = [composite(c, self.img.colours, self.ranges, vis, gammas)], [""]
+        pic, corners = montage(tiles)
+        self.view.set_composite(pic)
+        self.view.set_tiles(tiles[0].shape[:2], corners, labels)
+
+    def _export_view_dialog(self) -> None:
+        if self.img is None:
+            return
+        stem = Path(self.img.source).stem if self.img.source else "vexel"
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出当前显示的图"), f"{stem}_view.png", "PNG (*.png)")
+        if path:
+            ok = self.view.render_png(path)
+            self.statusBar().showMessage(tr(f"已保存 {Path(path).name}") if ok else tr("保存失败"))
 
     def _display_channels(self, mode: str) -> np.ndarray:
         assert self.img is not None
@@ -1113,7 +1389,8 @@ class FluoWindow(QMainWindow):
             self._refresh_workflow()
         except ValueError as e:  # e.g. colocalisation with one marker channel
             msg = str(e)
-            self._tell(tr("共定位需要细胞核以外的两个通道") if "colocalisation" in msg else tr("斑点计数需要细胞核以外的标记通道") if "spot" in msg else msg)
+            self._tell(tr("共定位需要细胞核以外的两个通道") if "colocalisation" in msg else tr("斑点计数需要细胞核以外的标记通道") if "spot" in msg
+                       else tr("活/死染色需要细胞核以外的活细胞染料和死细胞染料两个通道") if "live/dead" in msg else msg)  # fmt: skip
             self._unchoose_workflow()
             return False
         return True
@@ -1127,6 +1404,8 @@ class FluoWindow(QMainWindow):
             s.spots = {self.spot_choice: 1.5}
         if self.workflow == "coloc" and self.coloc_choice and all(c in self.img.names for c in self.coloc_choice):
             s.coloc = [self.coloc_choice]  # kept even when both are the same channel: Run says why it cannot
+        if self.workflow == "viability" and self.viability_choice and all(c in self.img.names for c in self.viability_choice):
+            s.viability = {"live": self.viability_choice[0], "dead": self.viability_choice[1]}
         self.changes = []
         if self.adapt_act.isChecked():
             s, self.changes = an.adapt(s, self.img)
@@ -1140,7 +1419,9 @@ class FluoWindow(QMainWindow):
         if nuc is None and cyto is None:
             info += "\n\n" + tr("没有细胞核或胞质通道：请在“通道”里指定用途")
         self.workflow_info.set_text(info)
-        self.choice_box.setVisible(self.workflow in ("spots", "coloc"))
+        self.choice_box.setVisible(self.workflow in ("spots", "coloc", "viability"))
+        self.viability_row.setVisible(self.workflow == "viability")
+        self.choice_box.layout().labelForField(self.viability_row).setVisible(self.workflow == "viability")
         self.coloc_row.setVisible(self.workflow == "coloc")
         self.choice_box.layout().labelForField(self.coloc_row).setVisible(self.workflow == "coloc")
         self.spot_combo.setVisible(self.workflow == "spots")
@@ -1155,8 +1436,11 @@ class FluoWindow(QMainWindow):
         self.bg_spin.setValue(s.background_radius or 0)
         self.offset_box.setChecked(s.offset_auto)
         self.gate_edit.setText(", ".join(k if v == "otsu" else f"{k}={v}" for k, v in s.gates.items()))
-        for combo in (self.coloc_a, self.coloc_b, self.spot_combo):
+        for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
             combo.blockSignals(True)
+        if s.viability:
+            self.live_combo.setCurrentText(s.viability["live"])
+            self.dead_combo.setCurrentText(s.viability["dead"])
         if s.coloc:
             self.coloc_a.setCurrentText(s.coloc[0][0])
             self.coloc_b.setCurrentText(s.coloc[0][1])
@@ -1171,12 +1455,14 @@ class FluoWindow(QMainWindow):
             self.spot_spin.setValue(sigma)
         else:
             self.spot_spin.setValue(1.5)
-        for combo in (self.coloc_a, self.coloc_b, self.spot_combo):
+        for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
             combo.blockSignals(False)
 
     def _channel_choice_changed(self, what: str) -> None:
         if what == "spots":
             self.spot_choice = self.spot_combo.currentText() or None
+        elif what == "viability":
+            self.viability_choice = (self.live_combo.currentText(), self.dead_combo.currentText())
         else:
             self.coloc_choice = (self.coloc_a.currentText(), self.coloc_b.currentText())
         if self.workflow is not None:
@@ -1206,6 +1492,12 @@ class FluoWindow(QMainWindow):
             s.gates = gates
         if self.workflow == "coloc":
             s.coloc = [(self.coloc_a.currentText(), self.coloc_b.currentText())]
+        if self.workflow == "viability":
+            s.viability = {**(s.viability or {}), "live": self.live_combo.currentText(), "dead": self.dead_combo.currentText()}
+            stains = {self.img.index(s.viability["live"]), self.img.index(s.viability["dead"])}
+            if s.nuclear in stains or (self.settings.nuclear is None and s.nuclear is not None and self.img.n_channels == 2):
+                s.nuclear = None  # a two-colour kit: cells from the live stain, dead cells from the dead stain's nuclei
+                s.cytoplasm = self.img.index(s.viability["live"])
         s.coloc_random = self.random_spin.value()
         s.ring_um = self.ring_spin.value() or None
         s.mad_k = self.mad_spin.value()
@@ -1215,6 +1507,55 @@ class FluoWindow(QMainWindow):
         m = self._mixing()
         s.mixing = None if np.allclose(m, np.eye(len(m))) else m.tolist()
         return s
+
+    def open_mixing_dialog(self, controls: dict[int, str] | None = None, *, accept: bool | None = None) -> Any:
+        """串扰校正 → 用单染对照计算…. For tests and scripts: ``controls`` pre-fills the images;
+        ``accept=True`` computes and applies without showing the dialog, ``accept=False`` returns
+        the dialog without showing it; None (the menu) shows it and waits."""
+        from vexel.ui.fluo_mixing import MixingDialog
+
+        if self.img is None:
+            return None
+        dlg = MixingDialog(self.img.names, self)
+        for i, p in (controls or {}).items():
+            dlg.set_control(i, p)
+        if accept:
+            if dlg.compute() is not None:
+                self.set_mixing(dlg.matrix, tr("单染对照"))
+            return dlg
+        if accept is False:
+            return dlg
+        if dlg.exec() and dlg.matrix is not None:
+            self.set_mixing(dlg.matrix, tr("单染对照"))
+        return dlg
+
+    def set_mixing(self, m: Any, source: str = "") -> None:
+        """Put a mixing matrix (channels × dyes) into the settings; the identity means none."""
+        m = np.asarray(m, np.float64)
+        n = self.mixing_table.rowCount()
+        if m.shape != (n, n):
+            return
+        for r in range(n):
+            for c in range(n):
+                self.mixing_table.setItem(r, c, QTableWidgetItem(f"{m[r, c]:.4g}"))
+        self._mixing_source = source
+        self._show_mixing_status()
+        if self.result is not None:
+            self._stale = True
+            self.notes_label.setText(tr("串扰校正已改变：点“运行”更新结果"))
+        self._update_step_summaries()
+
+    def _show_mixing_status(self) -> None:
+        if self.img is None:
+            return
+        m = self._mixing()
+        if np.allclose(m, np.eye(len(m))):
+            self.mixing_status.setText(tr("未校正"))
+            return
+        off = m - np.eye(len(m))
+        r, c = np.unravel_index(int(np.argmax(off)), off.shape)
+        src = getattr(self, "_mixing_source", "") or tr("手填")
+        self.mixing_status.setText(tr(f"已校正（{src}）：最大 {self.img.names[c]} → {self.img.names[r]} {off[r, c]:.1%}"))
 
     def _mixing(self) -> np.ndarray:
         n = self.mixing_table.rowCount()
@@ -1335,6 +1676,9 @@ class FluoWindow(QMainWindow):
             after={"cells": res.summary.get("cells"), "dims": res.dims, "segmentation": seg.used},
         )
         self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞（{self._method_name(seg.used)}）"))
+        if self.edit_btn.isChecked():
+            self.edit_btn.setChecked(False)
+        self.edit_box.setVisible(res.dims == 2)
         self._update_step_summaries()
         self.steps.open("fluo_results")
 
@@ -1358,6 +1702,14 @@ class FluoWindow(QMainWindow):
             rows.append((tr("细胞面积中位数"), f"{res.summary['median_area_um2']:.1f} µm²"))
         else:
             rows.append((tr("细胞面积中位数"), tr(f"{res.summary.get('median_area_px', 0):.0f} 像素")))
+        via = res.summary.get("viability")
+        if via:
+            rows.append((tr("存活率"), f"{via['viability']:.1%}" if via["viability"] == via["viability"] else "—"))
+            rows += [(tr("活细胞"), f"{via['live']:.0f}"), (tr("死细胞"), f"{via['dead']:.0f}")]
+            if via["double"]:
+                rows.append((tr("两种染料都有（濒死，算死）"), f"{via['double']:.0f}"))
+            if via["unstained"]:
+                rows.append((tr("两种染料都没有（不计入）"), f"{via['unstained']:.0f}"))
         pos = res.summary.get("positivity", {})
         for k, v in pos.items():
             if k.endswith("fraction"):
@@ -1403,10 +1755,13 @@ class FluoWindow(QMainWindow):
         values = df[cols].head(n).to_numpy()
         for r in range(n):
             for c, v in enumerate(values[r]):
-                text = f"{v:.4g}" if isinstance(v, (float, np.floating)) else str(v)
+                text = f"{v:.4g}" if isinstance(v, (float, np.floating)) else tr(STATE_LABELS[v]) if cols[c] == "state" and v in STATE_LABELS else str(v)
                 self.cell_table.setItem(r, c, QTableWidgetItem(text))
 
     def _clear_results(self) -> None:
+        if self.edit_btn.isChecked():
+            self.edit_btn.setChecked(False)
+        self.edit_box.hide()
         self.result = None
         self._stale = False
         self.view.clear_results()

@@ -1,9 +1,9 @@
 """Reading multichannel fluorescence images.
 
 TIFF, OME-TIFF and ImageJ TIFF go through Vexel's own reader (``vexel.readers``); PNG and JPEG
-through the image reader. Zeiss CZI, Nikon ND2 and Leica LIF need the ``bioio`` readers
-(``bioio``, ``bioio-czi``, ``bioio-nd2``, ``bioio-lif``); without them reading says how to
-install them.
+through the image reader. Zeiss CZI, Nikon ND2 and Leica LIF need the ``bioio`` readers, the
+``fluo-formats`` extra (``bioio``, ``bioio-czi``, ``bioio-nd2``, ``bioio-lif``, locked in
+``uv.lock``); without them reading says how to install them.
 
 Every image becomes a :class:`FluoImage`: channels as float32 ``(C, Y, X)`` in the camera's
 own units (not rescaled, so intensities stay comparable between images), the channel names
@@ -272,9 +272,9 @@ def _read_bioio(path: Path, projection: str, *, scene: int | str | None = None, 
         from bioio import BioImage  # type: ignore[import-not-found]
     except ImportError as e:
         raise ImportError(
-            f"{path.suffix} files need the bioio readers (bioio, bioio-czi, bioio-nd2, bioio-lif). Installed as a tool, add "
-            "them with: uv tool install --force <the Vexel wheel> --with bioio --with bioio-czi --with bioio-nd2 --with bioio-lif; "
-            "from a checkout: uv pip install bioio bioio-czi bioio-nd2 bioio-lif. "
+            f"{path.suffix} files need the microscope-file readers (the fluo-formats extra: bioio, bioio-czi, bioio-nd2, "
+            "bioio-lif). Installed as a tool: uv tool install --force \"<the Vexel wheel>[sem,fluo-formats]\" -c <the constraints file>; "
+            "from a checkout: uv sync --extra fluo-formats. "
             "Or save the image as OME-TIFF in the microscope software."
         ) from e
     img = BioImage(path)

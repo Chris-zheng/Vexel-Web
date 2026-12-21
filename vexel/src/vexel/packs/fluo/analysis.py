@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import numpy as np
+from scipy import ndimage as ndi
 
 from vexel.packs.fluo import measure as ms
 from vexel.packs.fluo import prep as pp
@@ -25,6 +26,8 @@ from vexel.packs.fluo.io import FluoImage
 
 _NUCLEAR = re.compile(r"dapi|hoechst|draq|nuc|h2b|405", re.I)
 _CYTO = re.compile(r"actin|phalloidin|tubulin|cellmask|wga|membrane|memb|cyto|cfse|calcein|cell\s*tracker|vimentin", re.I)
+_LIVE = re.compile(r"calcein|\bfda\b|fluorescein\s*diacetate|cfda|live", re.I)
+_DEAD = re.compile(r"propidium|\bpi\b|ethd|ethidium|7-?aad|sytox|dead|draq\s*7|to-?pro", re.I)
 
 
 COSTES_NOTE = ("没有找到 Costes 阈值：两个通道在任何阈值以下仍然相关，M1/M2 改用 Otsu 阈值。"
@@ -54,6 +57,7 @@ class Settings:
     ring_um: float | None = None  # perinuclear ring width in µm (pixels when the image has no scale); None: no ring
     exclude_border: bool = True  # exclude border-truncated cells from summary statistics (ISO 13322-1)
     bit_depth_override: int | None = None  # override detector bit depth (e.g. 12 for 12-bit camera stored in uint16)
+    viability: dict[str, Any] | None = None  # live/dead stain: {"live": channel, "dead": channel, "live_gate", "dead_gate"}
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -82,6 +86,7 @@ WORKFLOWS: dict[str, Workflow] = {
     "positivity": Workflow("positivity", "阳性判读", "按每个细胞的强度把各标记通道分为阳性、阴性（对数强度上的 Otsu，或手动阈值），给出单阳、双阳比例。", ("nuclear", "marker")),
     "translocation": Workflow("translocation", "核质转位", "标记在细胞核与胞质中的平均强度之比（扣除背景），用于 NF-κB、YAP、TFEB 等的入核分析。", ("nuclear", "marker")),
     "spots": Workflow("spots", "斑点计数", "在标记通道上找亮斑（FISH、γH2AX 焦点、囊泡），按细胞计数并测亮度。", ("nuclear", "marker")),
+    "viability": Workflow("viability", "活/死染色", "活细胞染料（Calcein-AM 等）和死细胞染料（PI、EthD-1 等）判断每个细胞是活是死，给出存活率；没有核染色时，死细胞按死细胞染料的核单独计数。", ("live", "dead")),
     "coloc": Workflow("coloc", "共定位", "两个通道的 Pearson 相关、Manders M1/M2（Costes 自动阈值）与随机化检验；整幅图一次，每个细胞一次。", ("two markers",)),
 }  # fmt: skip
 
@@ -98,6 +103,27 @@ def guess_roles(img: FluoImage) -> tuple[int | None, int | None, list[int]]:
     if img.n_channels == 1:
         return 0, None, []
     return nuc, cyto, markers
+
+
+def viability_channels(img: FluoImage, nuclear: int | None) -> tuple[int | None, int | None]:
+    """(live-stain channel, dead-stain channel) from the names (Calcein, FDA / PI, EthD-1,
+    7-AAD, SYTOX ...), else from the colours (green live, red dead), else the first two
+    channels besides the nuclear stain."""
+    others = [i for i in range(img.n_channels) if i != nuclear]
+    live = next((i for i in others if _LIVE.search(img.names[i])), None)
+    dead = next((i for i in others if _DEAD.search(img.names[i]) and i != live), None)
+    green = {"#22c55e", "#10b981", "#4ade80"}
+    red = {"#ef4444", "#f97316", "#dc2626", "#e11d48"}
+    if live is None:
+        live = next((i for i in others if img.colours[i].lower() in green and i != dead), None)
+    if dead is None:
+        dead = next((i for i in others if img.colours[i].lower() in red and i != live), None)
+    rest = [i for i in others if i not in (live, dead)]
+    if live is None and rest:
+        live = rest.pop(0)
+    if dead is None and rest:
+        dead = rest.pop(0)
+    return live, dead
 
 
 def workflow_settings(key: str, img: FluoImage, *, nuclear: int | None = -1, cytoplasm: int | None = -1,
@@ -122,6 +148,18 @@ def workflow_settings(key: str, img: FluoImage, *, nuclear: int | None = -1, cyt
         if not mk:
             raise ValueError("spot counting needs a marker channel besides the nuclear stain")
         s.spots = {names[mk[0]]: 1.5}
+    elif key == "viability":
+        if nuc is not None and not _NUCLEAR.search(names[nuc]) and (
+            _LIVE.search(names[nuc]) or _DEAD.search(names[nuc]) or (nuclear == -1 and img.n_channels == 2)
+        ):
+            nuc = None  # a two-colour kit (Calcein + PI): no nuclear stain
+            s.nuclear = None
+        live, dead = viability_channels(img, nuc)
+        if live is None or dead is None:
+            raise ValueError("live/dead needs a live-cell and a dead-cell stain channel besides the nuclear stain")
+        s.viability = {"live": names[live], "dead": names[dead]}
+        if nuc is None:
+            s.cytoplasm = live  # cells from the live stain; dead cells from the dead stain's nuclei
     elif key == "coloc":
         pair = mk[:2] if len(mk) >= 2 else [i for i in range(img.n_channels) if i != nuc][:2]
         if len(pair) < 2:
@@ -185,6 +223,107 @@ def adapt(settings: Settings, img: FluoImage, seg_channels: np.ndarray | None = 
     return s, changes
 
 
+# -- live / dead -------------------------------------------------------------------------------------
+
+LIVE, DEAD, DOUBLE, UNSTAINED = "live", "dead", "double", "unstained"
+_STATE_ORDER = (LIVE, DEAD, DOUBLE, UNSTAINED)
+
+
+def _noise_floor(channel: np.ndarray, objects: np.ndarray, k: float = 5.0) -> float:
+    """The background median + ``k`` robust SDs of the pixels outside ``objects``."""
+    between = channel[objects == 0]
+    if between.size < 100:
+        between = channel.ravel()
+    med = float(np.median(between))
+    return med + k * max(1.4826 * float(np.median(np.abs(between - med))), 1e-6)
+
+
+def drop_faint(labels: np.ndarray, channel: np.ndarray) -> np.ndarray:
+    """Objects whose mean is not clearly above the background noise removed (a stain that is
+    absent from the field still gives "objects" in its noise). Labels renumbered 1..n."""
+    from skimage.segmentation import relabel_sequential
+
+    lab = np.asarray(labels)
+    c = np.asarray(channel, np.float32)
+    n = int(lab.max())
+    if n == 0:
+        return lab
+    floor = _noise_floor(c, lab)
+    means = np.asarray(ndi.mean(c, lab, np.arange(1, n + 1)))
+    keep = np.zeros(n + 1, bool)
+    keep[1:] = means > floor
+    return relabel_sequential(np.where(keep[lab], lab, 0))[0]
+
+
+def add_dead_cells(cells: np.ndarray, dead_channel: np.ndarray, *, diameter: float | None = None) -> tuple[np.ndarray, int]:
+    """Without a nuclear stain the cells come from the live stain, so dead cells (no live stain)
+    are missing: the dead stain's nuclei that lie mostly outside the live cells, and are clearly
+    brighter than the background noise between cells, are added as cells of their own. Returns
+    the labels and how many were added."""
+    d = np.asarray(dead_channel, np.float32)
+    nuc = sg.nuclei_classical(d, diameter=diameter)
+    out = np.asarray(cells).copy()
+    floor = _noise_floor(d, (out > 0) | (nuc > 0))  # an empty dead channel: Otsu still finds "nuclei" in the noise
+    nxt = int(out.max()) + 1
+    added = 0
+    for k in range(1, int(nuc.max()) + 1):
+        m = nuc == k
+        n = int(m.sum())
+        if n == 0 or (out[m] > 0).sum() > 0.5 * n:
+            continue  # inside a live cell: that cell is measured as double-stained
+        if float(d[m].mean()) <= floor:
+            continue
+        out[m & (out == 0)] = nxt
+        nxt += 1
+        added += 1
+    return out, added
+
+
+def _stained(df, channel: str, column: str, method: Any) -> tuple[np.ndarray, float]:
+    """Which cells carry a stain: brighter than a threshold (Otsu on log intensities when the cells
+    form two groups at least 3x apart, else no population threshold) and, as a floor, a mean above
+    the pixel noise of the background (median + k x MAD between cells). The floor keeps an
+    all-live or all-dead field from being split in two by Otsu."""
+    bg = df.attrs.get("background", {}).get(channel, 0.0)
+    v = df[f"{channel}_{column}"].to_numpy(np.float64) - bg
+    floor = float(df.attrs.get("positive_threshold", {}).get(channel, bg)) - bg
+    if isinstance(method, str) and method == "otsu":
+        t = ms.gate_threshold(v, "otsu")
+        lo, hi = v[v <= t], v[v > t]
+        if not (len(lo) and len(hi) and np.isfinite(t) and np.median(hi) >= 3 * max(float(np.median(lo)), floor, 1e-6)):
+            t = floor
+        t = max(t, floor)
+        return v > t, t
+    t = ms.gate_threshold(v, method)
+    return v > t, t
+
+
+def classify_viability(df, v: dict[str, Any]) -> dict[str, float]:
+    """Adds ``live_stain``, ``dead_stain`` and ``state`` (live, dead, double, unstained) to ``df``.
+    A cell with the dead stain has a broken membrane and counts as dead even with some live stain
+    left (``double``: dying, reported apart). The dead stain is read in the nucleus when nuclei
+    exist (PI, EthD-1 stain DNA). Returns the two thresholds."""
+    live, dead = v["live"], v["dead"]
+    dcol = "nucleus_mean" if f"{dead}_nucleus_mean" in df else "mean"
+    is_live, t_live = _stained(df, live, "mean", v.get("live_gate", "otsu"))
+    is_dead, t_dead = _stained(df, dead, dcol, v.get("dead_gate", "otsu"))
+    df["live_stain"] = is_live
+    df["dead_stain"] = is_dead
+    state = np.where(is_dead & is_live, DOUBLE, np.where(is_dead, DEAD, np.where(is_live, LIVE, UNSTAINED)))
+    df["state"] = state
+    return {live: t_live, dead: t_dead}
+
+
+def viability_summary(df) -> dict[str, float]:
+    """Counts per state and the viability: live / (live + dead + double). Unstained cells (neither
+    stain) are left out of the ratio and counted apart."""
+    st = df["state"].to_numpy()
+    out: dict[str, float] = {k: float((st == k).sum()) for k in _STATE_ORDER}
+    stained = out[LIVE] + out[DEAD] + out[DOUBLE]
+    out["viability"] = out[LIVE] / stained if stained else float("nan")
+    return out
+
+
 # -- running ---------------------------------------------------------------------------------------
 
 
@@ -231,6 +370,42 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     seg = sg.segment(seg_c, s.nuclear, s.cytoplasm, method=s.method, diameter=s.diameter, expand=s.expand,
                      pixel_size=img.pixel_size, run_model=run_model)  # fmt: skip
     cells = seg.cells if seg.cells is not None else seg.nuclei
+    if s.viability and s.nuclear is None:
+        say("死细胞")
+        cells = drop_faint(cells, seg_c[img.index(s.viability["live"])])
+        cells, added = add_dead_cells(cells, seg_c[img.index(s.viability["dead"])], diameter=s.diameter)
+        seg = sg.Segmentation(seg.nuclei, cells, seg.used, seg.note, seg.details)
+        log.append(f"live/dead without a nuclear stain: {added} dead-stain nuclei outside live cells added as cells")
+    return _measure(img, s, seg_c, meas_c, seg, qc, log, changes, eff_sat, say)
+
+
+def remeasure(res: Result, cells: np.ndarray, nuclei: np.ndarray | None, *, note: str = "") -> Result:
+    """The measurements again on labels edited by hand (cells deleted, merged, split or drawn),
+    without segmenting again: same image, settings and corrections. ``nuclei`` must keep
+    nucleus i inside cell i (``fluo.edit`` does). 2D results only."""
+    if res.dims != 2:
+        raise ValueError("editing labels works on 2D results")
+    img, s = res.image, res.settings
+    p = make_prep(s)
+    meas_c = p.apply(img.channels, measurement=True)
+    eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
+    old = res.segmentation
+    used = old.used if old.used.endswith("edited") else f"{old.used} + edited"
+    if old.cells is None:  # nuclei only: the edited labels are the nuclei
+        seg = sg.Segmentation(cells, None, used, old.note, dict(old.details))
+    else:
+        seg = sg.Segmentation(nuclei, cells, used, old.note, dict(old.details))
+    log = [line for line in res.prep_log if not line.startswith("measurement background")]
+    if note:
+        log.append(note)
+    return _measure(img, s, res.seg_channels, meas_c, seg, list(res.qc), log, list(res.changes), eff_sat, lambda _t: None)
+
+
+def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray, seg: sg.Segmentation, qc: list, log: list[str],
+             changes: list[Change], eff_sat: float, say) -> Result:  # fmt: skip
+    """Everything after segmentation: background between the cells, per-cell measurements,
+    gates, live/dead, spots, colocalisation and the summary."""
+    cells = seg.cells if seg.cells is not None else seg.nuclei
     if s.background_radius:  # the measurement version: background surface between the cells
         from skimage.segmentation import expand_labels
 
@@ -247,6 +422,8 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     for name, method in s.gates.items():
         if len(df):
             gates[name] = ms.gate(df, name, method)
+    if s.viability and len(df):
+        gates.update(classify_viability(df, s.viability))
     spots: dict[str, np.ndarray] = {}
     for name, sigma in s.spots.items():
         say(f"斑点：{name}")
@@ -284,6 +461,8 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
             summary["saturated_cells"] = int(df["saturated"].sum())
         if s.gates:
             summary["positivity"] = ms.positivity(stat_df, list(s.gates)[:2] if len(s.gates) >= 2 else list(s.gates))
+        if s.viability and "state" in stat_df:
+            summary["viability"] = viability_summary(stat_df)
         for name in img.names:
             col = f"{name}_nc_ratio"
             if col in stat_df:
@@ -303,6 +482,7 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
 
 
 NOT_IN_3D = "三维分析暂不支持斑点计数和共定位：请在“分析用”里选投影或单层"
+VIABILITY_NOT_IN_3D = "三维分析暂不支持活/死染色：请在“分析用”里选投影或单层"
 
 
 def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, progress=None, run_model=None) -> Result:
@@ -313,6 +493,8 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     from vexel.packs.fluo import seg3d
     from vexel.packs.fluo.volume import z_ratio
 
+    if settings.viability:
+        raise ValueError(VIABILITY_NOT_IN_3D)
     if img.stack is None:
         raise ValueError("this image has no z-stack")
     if settings.spots or settings.coloc:
@@ -385,4 +567,6 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     return Result(flat, s, seg_c, meas_c, seg, df, summary, {}, {}, qc, log, changes, gates, dims=3)
 
 
-__all__ = ["NOT_IN_3D", "WORKFLOWS", "Change", "Result", "Settings", "Workflow", "adapt", "guess_roles", "make_prep", "run", "run_3d", "workflow_settings"]
+__all__ = ["DEAD", "DOUBLE", "LIVE", "NOT_IN_3D", "UNSTAINED", "VIABILITY_NOT_IN_3D", "WORKFLOWS", "Change", "Result", "Settings", "Workflow",
+           "add_dead_cells", "adapt", "classify_viability", "guess_roles", "make_prep", "remeasure", "run", "run_3d", "viability_channels", "viability_summary",
+           "workflow_settings"]  # fmt: skip

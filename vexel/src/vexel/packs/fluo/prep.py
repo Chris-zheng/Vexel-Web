@@ -131,6 +131,70 @@ def mixing_matrix(coefficients: dict[int, np.ndarray] | list[np.ndarray], n_chan
     return m
 
 
+@dataclass
+class ControlFit:
+    """What one single-stain control gave: the dye's channel, its coefficient in every channel
+    (``coefficients[dye]`` = 1), how many pixels were used and, for each channel the dye reaches
+    (coefficient ≥ 2 %), how consistent the coefficient is: fitted separately on the moderately
+    bright and the brightest dye pixels, the relative difference of the two (0 = the same; above
+    about 0.25 the control is probably not clean: another dye, autofluorescence, saturation).
+    None for the other channels."""
+
+    dye: int
+    coefficients: list[float]
+    pixels: int
+    spread: list[float | None]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"dye": self.dye, "coefficients": [round(v, 5) for v in self.coefficients], "pixels": self.pixels,
+                "spread": [None if v is None else round(v, 4) for v in self.spread]}  # fmt: skip
+
+    def worst_spread(self) -> float | None:
+        vals = [v for v in self.spread if v is not None]
+        return max(vals) if vals else None
+
+
+def mixing_from_controls(controls: dict[int, np.ndarray], n_channels: int | None = None, *,
+                         offset: float | list[float] | None = None, background_radius: float = 40.0
+                         ) -> tuple[np.ndarray, list[ControlFit]]:  # fmt: skip
+    """The mixing matrix from single-stain controls ``{dye channel: image (C, Y, X)}``: each image
+    shows cells stained with that dye only, taken with the same settings as the samples.
+
+    Per control: the camera offset is taken off (estimated per channel when ``offset`` is None),
+    then the background (rolling ball, ``background_radius`` pixels), then the bleed-through is
+    fitted (``bleedthrough_from_control``). Channels without a control keep their identity
+    column. Raises ``ValueError`` with a plain message when a control does not fit."""
+    if not controls:
+        raise ValueError("no single-stain control given")
+    n = int(n_channels or next(iter(controls.values())).shape[0])
+    ks: dict[int, np.ndarray] = {}
+    fits: list[ControlFit] = []
+    for dye, raw in sorted(controls.items()):
+        c = np.asarray(raw, np.float32)
+        if c.ndim != 3 or c.shape[0] != n:
+            raise ValueError(f"the control for channel {dye + 1} has {c.shape[0] if c.ndim == 3 else 1} channels, the image has {n}")
+        if not 0 <= dye < n:
+            raise ValueError(f"channel {dye + 1} does not exist")
+        off = [estimate_offset(ch) for ch in c] if offset is None else offset
+        c = subtract_background(subtract_offset(c, np.asarray(off, np.float32) if np.ndim(off) else float(off)), background_radius)
+        k = bleedthrough_from_control(c, dye)
+        d = c[dye]
+        m = d > float(np.percentile(d, 90))
+        hi = d > float(np.percentile(d, 97))
+        mid = m & ~hi
+        spread: list[float | None] = []
+        for i in range(n):
+            if i == dye or k[i] < 0.02 or mid.sum() < 20 or hi.sum() < 20:
+                spread.append(None)
+                continue
+            k_mid = float(np.dot(c[i][mid], d[mid]) / np.dot(d[mid], d[mid]))
+            k_hi = float(np.dot(c[i][hi], d[hi]) / np.dot(d[hi], d[hi]))
+            spread.append(abs(k_hi - k_mid) / max(float(k[i]), 1e-9))
+        ks[dye] = k
+        fits.append(ControlFit(dye, [float(v) for v in k], int(m.sum()), spread))
+    return mixing_matrix(ks, n), fits
+
+
 def unmix(channels: np.ndarray, mixing: np.ndarray, *, clip: bool = True) -> np.ndarray:
     """Remove bleed-through: solve ``observed = M @ true`` for every pixel (least squares when
     there are more channels than dyes)."""
@@ -343,6 +407,6 @@ class Prep:
 
 
 __all__ = [
-    "ChannelQC", "Prep", "Shift", "apply_flatfield", "apply_shifts", "background", "background_surface", "bleedthrough_from_control", "channel_qc",
-    "estimate_flatfield", "estimate_offset", "mixing_matrix", "register_channels", "subtract_background", "subtract_offset", "unmix",
+    "ChannelQC", "ControlFit", "Prep", "Shift", "apply_flatfield", "apply_shifts", "background", "background_surface", "bleedthrough_from_control", "channel_qc",
+    "estimate_flatfield", "estimate_offset", "mixing_from_controls", "mixing_matrix", "register_channels", "subtract_background", "subtract_offset", "unmix",
 ]  # fmt: skip

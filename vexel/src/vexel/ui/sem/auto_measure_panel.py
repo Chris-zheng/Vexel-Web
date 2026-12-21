@@ -46,6 +46,7 @@ from vexel.ui.info import InfoButton, with_info
 from vexel.ui.quick_prep import PreprocessSummaryBar, QuickPrepStrip
 from vexel.ui.sem.common import (
     BACKGROUND_PIXELS,
+    param_label,
     BRUSH_STEP,
     CORE_TOOLS,
     EDGE_METHODS,
@@ -84,7 +85,7 @@ from vexel.ui.sem.common import (
     background_pixels,
     plan_preview,
 )
-from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS
+from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, TRAIN_GROUP
 from vexel.ui.widgets import heading, muted
 from vexel.ui.workflow import (
     PREP_SUBTABS,
@@ -268,29 +269,58 @@ class SemAutoMeasureMixin:
         on 分割 everything else."""
         train = self.seg_page_name == "train"
         sel = self._selected_roi() if train else None
-        out = []
+        out: list[Any] = []
+        groups: list[str] = []  # per shape: its run ("A1" ...) or the training regions (TRAIN_GROUP), for the 图层 panel
         src = self._finetune_spec() if train else None
         if src is not None:  # 微调: the automatic result stays on the image outside the training regions
             boxes = [r.region for r in self._rois() if r.region]
             inside = lambda pt: any(b[0] <= pt[0] <= b[2] and b[1] <= pt[1] <= b[3] for b in boxes)  # noqa: E731
             an = next((a for a in self.analyses if a.spec.id == src.id and not a.error), None)
             if an is not None:
-                out += [sh for sh in _framed(an) if sh[0] != "polygon" or not inside(sh[3])]
+                kept = [sh for sh in _framed(an) if sh[0] != "polygon" or not inside(sh[3])]
+                out += kept
+                groups += [f"A{an.spec.id}"] * len(kept)
         for an in self.analyses:
             if an.error or (an.spec.purpose == "train") != train:
                 continue
             shapes = _framed(an)
-            if sel is None:
-                out += shapes
-            else:  # the selected region: its frame and its particles stand out (in their class colours); the others step back
+            if sel is not None:  # the selected region: its frame and its particles stand out (in their class colours); the others step back
                 mine = an.spec.id == sel.id
                 colour = ROI_SELECTED if mine else ROI_OTHER
-                out += [(kind, geom, c if mine and kind in ("classed", "polyline") else colour, anchor, label)
-                        for kind, geom, c, anchor, label in shapes]  # fmt: skip
+                shapes = [(kind, geom, c if mine and kind in ("classed", "polyline") else colour, anchor, label)
+                          for kind, geom, c, anchor, label in shapes]  # fmt: skip
+            out += shapes
+            groups += [TRAIN_GROUP if an.spec.purpose == "train" else f"A{an.spec.id}"] * len(shapes)
+        self._auto_shape_groups = groups
         return out
 
+    def _show_auto(self, extra: list[Any] | None = None) -> None:
+        """The automatic shapes (and ``extra``: a preview, a tilt picture) on the image, each run
+        a layer of its own in the 图层 panel."""
+        shapes = self._auto_shapes()
+        groups = list(self._auto_shape_groups) + ["preview"] * len(extra or [])
+        self.view.show_analysis(shapes + list(extra or []), groups)
+        self._sync_run_layers()
+
+    def _sync_run_layers(self) -> None:
+        """One row per segmentation run under 分割结果 in the 图层 panel, with its own eye."""
+        dock = getattr(self, "layer_dock", None)
+        if dock is None:
+            return
+        runs = {f"A{an.spec.id}": _spec_name(an.spec) for an in self.analyses if not an.error and an.spec.purpose != "train"}
+        for key in [k for k in dock.rows if k.startswith("run:") and k[4:] not in runs]:
+            dock.remove(key)
+            self.view.hidden_groups.discard(key[4:])
+        for gid, name in runs.items():
+            key = f"run:{gid}"
+            if key in dock.rows:
+                dock.rows[key].name.setText(name)
+            else:
+                dock.add(key, name, visible=gid not in self.view.hidden_groups, under="auto",
+                         on_visible=lambda on, g=gid: self.view.set_group_visible(g, on))  # fmt: skip
+
     def _redraw_auto(self) -> None:
-        self.view.show_analysis(self._auto_shapes() + (self._preview_shapes if self.seg_page_name == "segment" else []))
+        self._show_auto(self._preview_shapes if self.seg_page_name == "segment" else [])
 
     def _sync_seg_model(self) -> None:
         """② shows the method's ``model`` setting (no model = the classical method); hidden for
@@ -718,7 +748,7 @@ class SemAutoMeasureMixin:
         for prm in rec.params:
             w = _param_widget(prm, pr.params.get(prm.name, prm.default))
             self._auto_widgets[prm.name] = (prm, w)
-            lab = QLabel(tr(prm.label))
+            lab = QLabel(param_label(prm)[0])
             lab.setWordWrap(True)
             self._auto_labels[prm.name] = lab
             self.auto_form.addRow(with_info(lab, prm.help)[0] if prm.help else lab, w)
@@ -809,7 +839,7 @@ class SemAutoMeasureMixin:
             vals = op.resolve(st.params)
             for prm in op.params:
                 w = _param_widget(prm, vals[prm.name])
-                lab = QLabel(tr(prm.label))
+                lab = QLabel(param_label(prm)[0])
                 lab.setWordWrap(True)
                 form.addRow(with_info(lab, prm.help)[0] if prm.help else lab, w)
                 widgets[prm.name] = (prm, w)
@@ -891,7 +921,7 @@ class SemAutoMeasureMixin:
         for name, (prm, _w) in self._auto_widgets.items():
             lab = self._auto_labels[name]
             on = name in changed
-            lab.setText(("● " if on else "") + tr(prm.label))
+            lab.setText(("● " if on else "") + param_label(prm)[0])
             lab.setStyleSheet("font-weight: 600;" if on else "")
             set_tone(lab, "accent" if on else None)
             lab.setToolTip(tr(f"默认：{self._default_text(prm, pr.params.get(name, prm.default))}"))
@@ -989,7 +1019,7 @@ class SemAutoMeasureMixin:
 
         self.live_result = None if error else res
         self._preview_shapes = list(res.shapes) if res is not None and not error else []
-        self.view.show_analysis(self._auto_shapes() + self._preview_shapes)
+        self._show_auto(self._preview_shapes)
         if error:
             self.preview_info.setText(tr("预览：") + tr(error))
         elif res is not None:
@@ -1009,7 +1039,7 @@ class SemAutoMeasureMixin:
             self.preview_info.setText("")
         if self._preview_shapes:
             self._preview_shapes = []
-            self.view.show_analysis(self._auto_shapes())
+            self._show_auto()
 
     def _live_apply(self, refresh: bool = True) -> bool:
         """Changed settings apply at once to the automatic measurement shown in the panel (the
@@ -1194,7 +1224,7 @@ class SemAutoMeasureMixin:
         reasons = [tr(r) for r in plan.reasons if not r.startswith("试运行通过")]
         self.plan_card.set_plan(title, plan.status, numbers, checks, reasons, usable)
         if preview is not None and not preview.error:
-            self.view.show_analysis(self._auto_shapes() + preview.shapes)
+            self._show_auto(preview.shapes)
         self.tabs.setCurrentIndex(TAB_AUTO)
         accept = self._plan_accept
         self._plan_accept = None
@@ -1239,7 +1269,7 @@ class SemAutoMeasureMixin:
         if self._train_hint:
             self.say(tr("运行后结果不满意，可以在“标注与训练”里标注颗粒、训练模型"))
             self._update_train_section()
-        self.view.show_analysis(self._auto_shapes())
+        self._show_auto()
         return plan
 
     def add_example(self, point: list[float], positive: bool) -> None:
@@ -1423,7 +1453,7 @@ class SemAutoMeasureMixin:
             if pending:
                 key = None  # computed again when the job is done
             self._auto_key = key
-            self.view.show_analysis(self._auto_shapes())
+            self._show_auto()
         want = self._auto_select
         row = self.auto_list.currentRow()
         self.auto_list.blockSignals(True)

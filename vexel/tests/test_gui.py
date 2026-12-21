@@ -2648,6 +2648,7 @@ def test_sem_side_panel_is_an_accordion_with_counts(app, tmp_path, monkeypatch):
     def order() -> list[str]:
         names = {id(r): s.name for s, r in bar.rows.items()}
         names[id(w.tabs)] = "PAGE"
+        names[id(w.task_bar)] = "PROGRESS"  # what is running: right under the current step's page
         return [names[id(lay.itemAt(i).widget())] for i in range(lay.count()) if lay.itemAt(i).widget() is not None]
 
     assert order()[:3] == ["IMPORT", "PREPROCESS", "PAGE"]
@@ -2655,7 +2656,7 @@ def test_sem_side_panel_is_an_accordion_with_counts(app, tmp_path, monkeypatch):
     assert not bar.summaries[WorkflowStep.PREPROCESS].isVisible()  # the open step shows its page, not a line
     w.tabs.setCurrentIndex(TAB_AUTO)
     w._update_steps()
-    assert order() == ["IMPORT", "PREPROCESS", "MEASURE", "SEGMENT", "PAGE", "REPORT"]
+    assert order() == ["IMPORT", "PREPROCESS", "MEASURE", "SEGMENT", "PAGE", "PROGRESS", "REPORT"]
     assert "nm/" in bar.summaries[WorkflowStep.PREPROCESS].text() and bar.summaries[WorkflowStep.PREPROCESS].isVisible()
     assert w.choose_method("particles")
     w.run_analysis()
@@ -2666,5 +2667,85 @@ def test_sem_side_panel_is_an_accordion_with_counts(app, tmp_path, monkeypatch):
     w.tabs.setCurrentIndex(TAB_REPORT)
     w._update_steps()
     seg = bar.summaries[WorkflowStep.SEGMENT].toolTip()
-    assert seg.startswith("检测到 ") and order()[-1] == "PAGE"
+    assert seg.startswith("检测到 ") and order()[-2:] == ["PAGE", "PROGRESS"]
+    _dispose(w)
+
+
+def test_number_boxes_have_units_inside_and_minus_plus(app, tmp_path, monkeypatch):
+    """U4: a parameter's unit is written in its box, not in its label ("最小直径" with "4 像素");
+    every number box has − on the left and + on the right (style sheet)."""
+    from qtpy.QtWidgets import QStyle, QStyleOptionSpinBox
+
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui import theme
+    from vexel.ui.sem.common import param_label
+    from vexel.ui.sem_window import SemWindow
+    from vexel.ui.workflow import TAB_AUTO
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.show()
+    assert w.open_path(p, wait=True)
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    assert w.choose_method("particles")
+    prm, box = w._auto_widgets["min_diameter"]
+    assert param_label(prm) == ("最小直径", " 像素") and box.suffix() == " 像素"
+    assert w._auto_labels["min_diameter"].text() == "最小直径"
+    prm, box = w._auto_widgets["solidity_min"]  # no plain unit: the label stays whole
+    assert param_label(prm)[1] == "" and box.suffix() == ""
+    assert "subcontrol-position: top left" in theme.stylesheet()
+    opt = QStyleOptionSpinBox()
+    box.initStyleOption(opt)
+    st = box.style()
+    down = st.subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxDown, box)
+    up = st.subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxUp, box)
+    assert down.center().x() < box.width() / 3 < 2 * box.width() / 3 < up.center().x()  # − left, + right
+    assert down.height() == up.height() == box.height()  # full height, not two half buttons
+    _dispose(w)
+
+
+def test_each_segmentation_run_is_a_layer_of_its_own(app, tmp_path, monkeypatch):
+    """U6: every run (A1, A2 …) has its own row under 分割结果 in the 图层 panel with an eye that
+    hides only its shapes; training regions and 建议标哪里 are layers of their own."""
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.sem_canvas import LAYERS
+    from vexel.ui.sem_window import SemWindow
+    from vexel.ui.workflow import TAB_AUTO
+
+    assert {"train", "suggest"} <= {k for k, _ in LAYERS}
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    p = tmp_path / "a.tif"
+    write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
+    w = SemWindow()
+    w.show()
+    w._sync = True
+    assert w.open_path(p, wait=True)
+    w.tabs.setCurrentIndex(TAB_AUTO)
+    for _ in range(2):
+        assert w.choose_method("particles")
+        w.run_analysis()
+        for _ in range(300):
+            app.processEvents()
+            if len([a for a in w.analyses if not a.error]) >= _ + 1:
+                break
+    runs = [k for k in w.layer_dock.rows if k.startswith("run:")]
+    assert len(runs) >= 1 and all(w.layer_dock.rows[k].indent for k in runs)
+    order = [w.layer_dock.rows_box.indexOf(w.layer_dock.rows[k]) for k in ("auto", *runs, "train")]
+    assert order == sorted(order)  # the runs sit right under 分割结果
+    gid = runs[0][4:]
+    mine = [it for it in w.view._auto if it.data(1) == gid]
+    assert mine and all(it.isVisible() for it in mine)
+    w.layer_dock.rows[runs[0]].eye.setChecked(False)
+    assert not any(it.isVisible() for it in mine) and gid in w.view.hidden_groups
+    others = [it for it in w.view._auto if it.data(1) not in (gid, "train")]
+    assert all(it.isVisible() for it in others)
+    w.layer_dock.rows[runs[0]].eye.setChecked(True)
+    assert all(it.isVisible() for it in mine)
+    w.view.show_suggestions([[10, 10, 60, 60]])
+    w.view.set_layer("suggest", False)
+    assert not any(it.isVisible() for it in w.view._suggested)
+    w.view.set_layer("suggest", True)
+    assert all(it.isVisible() for it in w.view._suggested)
     _dispose(w)

@@ -1,4 +1,5 @@
-"""The strip under the main image: what is being computed right now and how far it is.
+"""The strip that says what is being computed right now and how far it is: in the side panel
+under the current step (``compact``), or under an image.
 
 Several things can run at once (image processing, a segmentation preview, measurements of a
 large image, training); each is a task with a key. The strip shows the newest running task -
@@ -21,25 +22,44 @@ from vexel.i18n import tr
 
 
 class TaskBar(QFrame):
-    def __init__(self, parent: Any = None) -> None:
+    def __init__(self, parent: Any = None, *, compact: bool = False) -> None:
+        """``compact``: for the side panel, under the current step: the text on one line, the bar
+        across the panel under it."""
         super().__init__(parent)
         self.setObjectName("taskBar")
-        self.setStyleSheet("#taskBar { border-top: 1px solid rgba(100,116,139,0.35); }")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 4)
-        lay.setSpacing(8)
+        self.compact = compact
         self.text = QLabel("")
         self.text.setTextFormat(Qt.TextFormat.PlainText)
         self.bar = QProgressBar()
-        self.bar.setFixedWidth(220)
         self.bar.setTextVisible(True)
         self.bar.setMaximumHeight(14)
         self.time = QLabel("")
         self.more = QLabel("")
-        lay.addWidget(self.text, 1)
-        lay.addWidget(self.more)
-        lay.addWidget(self.bar)
-        lay.addWidget(self.time)
+        if compact:
+            from qtpy.QtWidgets import QSizePolicy, QVBoxLayout
+
+            self.setStyleSheet("#taskBar { border-top: 1px solid rgba(100,116,139,0.35); border-bottom: 1px solid rgba(100,116,139,0.35); }")
+            self.text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # long texts do not widen the panel
+            v = QVBoxLayout(self)
+            v.setContentsMargins(10, 6, 10, 6)
+            v.setSpacing(4)
+            v.addWidget(self.text)
+            lay = QHBoxLayout()
+            lay.setSpacing(8)
+            lay.addWidget(self.bar, 1)
+            lay.addWidget(self.more)
+            lay.addWidget(self.time)
+            v.addLayout(lay)
+        else:
+            self.setStyleSheet("#taskBar { border-top: 1px solid rgba(100,116,139,0.35); }")
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(10, 4, 10, 4)
+            lay.setSpacing(8)
+            self.bar.setFixedWidth(220)
+            lay.addWidget(self.text, 1)
+            lay.addWidget(self.more)
+            lay.addWidget(self.bar)
+            lay.addWidget(self.time)
         self.tasks: dict[str, dict[str, Any]] = {}
         self._tick = QTimer(self)
         self._tick.setInterval(500)
@@ -89,6 +109,7 @@ class TaskBar(QFrame):
         key = next(reversed(self.tasks))
         t = self.tasks[key]
         self.text.setText(t["text"])
+        self.text.setToolTip(t["text"] if self.compact else "")
         if t["total"] > 0:
             self.bar.setRange(0, t["total"])
             self.bar.setValue(min(t["done"], t["total"]))

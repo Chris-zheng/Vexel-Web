@@ -53,14 +53,16 @@ class LayerRow(QFrame):
 
     clicked = Signal(str)
 
-    def __init__(self, key: str, name: str, *, visible: bool, on_visible: Callable[[bool], Any] | None, swatch: str | None, note: str) -> None:
+    def __init__(self, key: str, name: str, *, visible: bool, on_visible: Callable[[bool], Any] | None, swatch: str | None, note: str,
+                 indent: bool = False) -> None:  # fmt: skip
         super().__init__()
         self.key, self._on_visible = key, on_visible
+        self.indent = indent  # a layer inside another (one segmentation run under 分割结果)
         self.setObjectName("layerRow")
         self.setProperty("picked", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         h = QHBoxLayout(self)
-        h.setContentsMargins(6, 4, 8, 4)
+        h.setContentsMargins(24 if indent else 6, 4, 8, 4)
         h.setSpacing(6)
         self.eye = QToolButton()
         self.eye.setObjectName("layerEye")
@@ -174,13 +176,22 @@ class LayerDock(QDockWidget):
             _remember(self.window_key, on)
 
     def add(self, key: str, name: str, *, visible: bool = True, on_visible: Callable[[bool], Any] | None = None,
-            swatch: str | None = None, controls: QWidget | None = None, note: str = "") -> LayerRow:  # fmt: skip
-        """A layer at the bottom of the list (the list reads top to bottom: drawn last first)."""
+            swatch: str | None = None, controls: QWidget | None = None, note: str = "", under: str | None = None) -> LayerRow:  # fmt: skip
+        """A layer at the bottom of the list (the list reads top to bottom: drawn last first), or,
+        with ``under``, indented after that layer and the layers already under it."""
         if key in self.rows:
             self.remove(key)
-        row = LayerRow(key, name, visible=visible, on_visible=on_visible, swatch=swatch, note=note)
+        row = LayerRow(key, name, visible=visible, on_visible=on_visible, swatch=swatch, note=note, indent=under is not None)
         row.clicked.connect(self.pick)
-        self.rows_box.insertWidget(self.rows_box.count() - 1, row)
+        at = self.rows_box.count() - 1
+        if under is not None and under in self.rows:
+            at = self.rows_box.indexOf(self.rows[under]) + 1
+            while at < self.rows_box.count() - 1:
+                w = self.rows_box.itemAt(at).widget()
+                if not (isinstance(w, LayerRow) and w.indent):
+                    break
+                at += 1
+        self.rows_box.insertWidget(at, row)
         self.rows[key] = row
         if controls is not None:
             self.props.addWidget(controls)

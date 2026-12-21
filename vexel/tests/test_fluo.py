@@ -135,6 +135,29 @@ def test_bleedthrough_from_single_stain_controls_is_recovered():
     assert before > 0.1  # it was there before
 
 
+def test_mixing_from_raw_controls_and_the_consistency_check(tmp_path, capsys):
+    """P10: raw single-stain controls (offset and background still in) give the mixing matrix;
+    a control with a second dye in it is flagged by the dim/bright consistency check; the CLI
+    writes a matrix that analyze --mixing reads."""
+    from vexel.cli import main
+
+    m, fits = prep.mixing_from_controls({0: single_stain_control(0), 2: single_stain_control(2)})
+    assert m[1, 0] == pytest.approx(0.15, abs=0.015) and m[3, 2] == pytest.approx(0.15, abs=0.015)
+    assert np.allclose(np.diag(m), 1) and m[0, 1] == 0 and m[2, 3] == 0  # no control for Actin, Cy5: identity columns
+    assert all((f.worst_spread() or 0) < 0.15 for f in fits)
+    dirty = single_stain_control(0).astype(np.float32) + 0.6 * (single_stain_control(2, seed=3).astype(np.float32) - 100)
+    _, bad = prep.mixing_from_controls({0: dirty})
+    assert bad[0].worst_spread() > 0.25
+    with pytest.raises(ValueError, match="channels"):
+        prep.mixing_from_controls({0: single_stain_control(0)[:3]}, 4)
+    for d in (0, 2):
+        tifffile.imwrite(tmp_path / f"c{d}.tif", single_stain_control(d), imagej=True, metadata={"axes": "CYX"})
+    out = tmp_path / "m.json"
+    assert main(["fluo", "mixing", "--control", f"0={tmp_path / 'c0.tif'}", "--control", f"2={tmp_path / 'c2.tif'}", "-o", str(out)]) == 0
+    assert json.loads(out.read_text())[1][0] == pytest.approx(0.15, abs=0.015)
+    assert "spread" in capsys.readouterr().out
+
+
 def test_flatfield_estimate_and_correction():
     imgs = [cells_image(192, 12, seed=s, flat_depth=0.3, bleed=0.0)[0][1].astype(np.float32) - 100 for s in range(12)]
     _, t = cells_image(192, 12, seed=0, flat_depth=0.3)
@@ -236,6 +259,27 @@ def test_segment_uses_cellsam_when_accepted_with_token(scene, monkeypatch):
     s = sg.segment(c, 0, 1, method="auto", run_model=fake_run)
     assert calls == [("cellsam", 0, 1)] and s.used.startswith("cellsam") and s.n_cells == 30
     assert s.nuclei is not None and set(np.unique(s.nuclei)) <= set(np.unique(s.cells))  # nucleus i in cell i
+
+
+def test_auto_tries_stardist_first_for_nuclei_without_pixel_size(scene, monkeypatch):
+    img, t = scene
+    c = _true_prep(t).apply(img)
+    assert sg.auto_order(0, None, None)[0] == "stardist"
+    assert sg.auto_order(0, None, 0.33)[0] == "instanseg"  # pixel size known: InstanSeg can rescale
+    assert sg.auto_order(0, 1, None)[0] == "instanseg"  # whole cells: InstanSeg is the better model
+    monkeypatch.setattr(models, "installed", lambda mid: mid in ("stardist", "instanseg"))
+    monkeypatch.setattr(models, "_weights_cached", lambda mid: True)
+    calls = []
+
+    def fake_run(mid, channels, **kw):
+        calls.append(mid)
+        return {"nuclei": t.nuclei.copy()}
+
+    s = sg.segment(c, 0, None, method="auto", run_model=fake_run)
+    assert calls == ["stardist"] and s.used.startswith("stardist")
+    calls.clear()
+    sg.segment(c, 0, None, method="auto", pixel_size=0.33, run_model=fake_run)
+    assert calls == ["instanseg"]
 
 
 def test_cellsam_blocked_by_policy_or_missing_terms_or_token(tmp_path, monkeypatch):
@@ -510,3 +554,83 @@ def test_z_stack_is_kept_with_its_spacing_and_viewed_in_3d(tmp_path):
     flat = tmp_path / "f.tif"
     tifffile.imwrite(flat, st[:, 0], metadata={"axes": "CYX"})
     assert io.read(flat).stack is None
+
+
+@pytest.mark.parametrize("nuclear", [True, False])
+@pytest.mark.parametrize("dead_fraction", [0.0, 0.3, 1.0])
+def test_live_dead_viability(nuclear, dead_fraction, capsys, tmp_path):
+    """F5: Hoechst + Calcein + PI, or Calcein + PI without a nuclear stain: every complete cell is
+    live, dead or double (dying); all-live and all-dead fields are not split in two."""
+    from vexel.synthetic.fluo import VIABILITY_NAMES, viability_image
+
+    img, t = viability_image(256, 24, seed=1, dead_fraction=dead_fraction, dying=0 if dead_fraction in (0.0, 1.0) else 2, nuclear=nuclear)
+    names = VIABILITY_NAMES if nuclear else VIABILITY_NAMES[1:]
+    fi = io.from_array(img, names)
+    s = an.workflow_settings("viability", fi)
+    assert s.viability == {"live": "Calcein", "dead": "PI"} and (s.nuclear == 0 if nuclear else s.nuclear is None)
+    r = an.run(fi, s)
+    v = r.summary["viability"]
+    assert r.summary["cells"] == len(np.unique(t.cells[t.cells > 0]))
+    df = r.cells
+    complete = df[~df["at_border"]] if "at_border" in df else df
+    got = dict(zip(complete["cell"], complete["state"]))
+    # match each found cell to the true cell under its centre
+    truth_state = {}
+    for _, row in complete.iterrows():
+        k = int(t.cells[int(round(row["y"])), int(round(row["x"]))])
+        truth_state[row["cell"]] = "live" if k in t.live else "double" if k in t.dying else "dead"
+    wrong = [c for c in got if got[c] != truth_state[c]]
+    assert not wrong, (wrong, got, truth_state)
+    assert v["unstained"] == 0
+    if dead_fraction == 0.0:
+        assert v["viability"] == 1.0
+    if dead_fraction == 1.0:
+        assert v["viability"] == 0.0
+
+
+def test_live_dead_on_the_command_line(tmp_path, capsys):
+    from vexel.cli import main
+    from vexel.synthetic.fluo import VIABILITY_NAMES, viability_image
+
+    img, _ = viability_image(256, 24, seed=2)
+    f = tmp_path / "ld.ome.tif"
+    tifffile.imwrite(f, img, metadata={"axes": "CYX", "Channel": {"Name": VIABILITY_NAMES}}, photometric="minisblack")
+    assert main(["fluo", "analyze", str(f), "-w", "viability", "--live", "Calcein", "--dead", "PI"]) == 0
+    out = capsys.readouterr().out
+    assert "viability" in out and "live" in out and "dead" in out
+    with pytest.raises(SystemExit):
+        main(["fluo", "analyze", str(f), "-w", "cells", "--live", "Calcein"])
+    with pytest.raises(ValueError, match="3D|三维"):
+        an.run_3d(io.from_array(img, VIABILITY_NAMES), an.Settings(viability={"live": "Calcein", "dead": "PI"}))
+
+
+def test_editing_labels_by_hand_and_measuring_again():
+    """U6: delete, merge, split and add keep nucleus i in cell i; remeasure gives the measurements
+    of the edited labels without segmenting again (unchanged labels: the same numbers)."""
+    from vexel.packs.fluo import edit
+
+    img, _ = cells_image(192, 10, seed=3)
+    fi = io.from_array(img, list(NAMES))
+    r = an.run(fi, an.workflow_settings("cells", fi))
+    cells, nuc = r.segmentation.cells, r.segmentation.nuclei
+    same = an.remeasure(r, cells, nuc)
+    assert same.summary["cells"] == r.summary["cells"] and np.allclose(same.cells["DAPI_mean"], r.cells["DAPI_mean"])
+    ids = sorted(set(np.unique(cells)) - {0})
+    c, n = edit.delete(cells, nuc, [ids[0]])
+    assert ids[0] not in c and ids[0] not in n and (cells == ids[0]).any()  # the input is untouched
+    c, n = edit.merge(cells, nuc, ids[1], ids[2])
+    assert ids[2] not in c and ids[2] not in n and (c == ids[1]).sum() >= (cells == ids[1]).sum() + (cells == ids[2]).sum()
+    ys, xs = np.nonzero(cells == ids[3])
+    cy, cx = ys.mean(), xs.mean()
+    c, n, new = edit.split(cells, nuc, ids[3], (cy - 40, cx), (cy + 40, cx))  # a vertical cut through the middle
+    assert new and (c == new).any() and (c == ids[3]).any()
+    assert set(np.unique(n[n > 0])) <= set(np.unique(c[c > 0]))  # every nucleus has its cell
+    for k in np.unique(n[n > 0]):
+        assert (c[n == k] == k).mean() > 0.9  # nucleus k lies in cell k
+    assert edit.split(cells, nuc, ids[3], (0, 0), (0, 1))[2] == 0  # a line beside the cell cuts nothing
+    free = np.argwhere(cells == 0)
+    y, x = free[len(free) // 2]
+    c, n, new = edit.add(cells, nuc, [(y - 3, x - 3), (y - 3, x + 3), (y + 3, x + 3), (y + 3, x - 3)])
+    assert new and (c == new).sum() >= 9
+    r2 = an.remeasure(r, *edit.delete(cells, nuc, ids[:2]), note="2 deleted")
+    assert r2.summary["cells"] == r.summary["cells"] - 2 and "edited" in r2.segmentation.used and "2 deleted" in r2.prep_log

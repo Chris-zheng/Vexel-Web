@@ -162,6 +162,15 @@ def match_nuclei_to_cells(nuclei: np.ndarray, cells: np.ndarray) -> np.ndarray:
     return out
 
 
+def auto_order(nuclear: int | None, cytoplasm: int | None, pixel_size: float | None) -> list[str]:
+    """Models "auto" tries, in order (docs/f0_results.md). Nuclei only with no pixel size: StarDist
+    first, since InstanSeg rescales by pixel size and does poorly without the right one (BBBC039
+    AP50 0.906 vs 0.683). Whole cells, or a known pixel size: InstanSeg first."""
+    if nuclear is not None and cytoplasm is None and not pixel_size:
+        return ["stardist", "instanseg", "cellsam"]
+    return ["instanseg", "stardist", "cellsam"]
+
+
 def segment(channels: np.ndarray, nuclear: int | None, cytoplasm: int | None = None, *, method: str = "auto",
             diameter: float | None = None, expand: float = 10.0, pixel_size: float | None = None,
             run_model=None) -> Segmentation:  # fmt: skip
@@ -185,7 +194,7 @@ def segment(channels: np.ndarray, nuclear: int | None, cytoplasm: int | None = N
         cells = cells_from_nuclei(nuc, c[cytoplasm] if cytoplasm is not None else None, expand=expand)
         return Segmentation(nuc, cells, "classical", note)
 
-    order = {"auto": ["instanseg", "stardist", "cellsam"], "classical": []}.get(method, [method])
+    order = {"auto": auto_order(nuclear, cytoplasm, pixel_size), "classical": []}.get(method, [method])
     if method not in ("auto", "classical") and method not in models.MODELS:
         raise ValueError(f"unknown method {method!r}; choose auto, classical or {', '.join(models.MODELS)}")
     for mid in order:

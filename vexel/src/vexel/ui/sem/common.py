@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,21 @@ class _CalibrateJob(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
+_UNITS = {"像素": " 像素", "px": " px", "行": " 行", "lines": " lines", "倍": " ×", "times": " ×",
+          "标准差": " SD", "standard deviations": " SD"}  # fmt: skip
+_UNIT_RE = re.compile(r"^(.*?)\s*[（(]([^（）()]+)[）)]$")
+
+
+def param_label(prm: Any) -> tuple[str, str]:
+    """A parameter's label in the interface language and its unit for inside the box: "最小直径
+    （像素）" gives ("最小直径", " 像素"); labels without a plain unit come back whole."""
+    text = tr(prm.label)
+    m = _UNIT_RE.match(text)
+    if m and prm.kind in ("int", "float") and m.group(2).strip() in _UNITS:
+        return m.group(1), _UNITS[m.group(2).strip()]
+    return text, ""
+
+
 def _param_widget(prm: Any, value: Any) -> Any:
     """An input for one recipe or processing setting."""
     if prm.kind == "model":  # no model, then the imported models with the right output
@@ -154,6 +170,8 @@ def _param_widget(prm: Any, value: Any) -> Any:
         w.setRange(prm.lo, prm.hi)
         w.setSingleStep(prm.step)
         w.setValue(float(value))
+    if prm.kind in ("int", "float"):
+        w.setSuffix(param_label(prm)[1])
     if tr(prm.help):
         w.setToolTip(tr(prm.help))
     return w

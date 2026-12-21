@@ -429,3 +429,157 @@ def test_panel_is_an_accordion_with_one_line_per_folded_step(app):
     w.steps.open("fluo_image")
     assert w.step_results.badge.isVisibleTo(w) and f"{n} 个细胞" in w.step_results.badge.text()
     w.close()
+
+
+def test_bleed_through_from_single_stain_controls_in_the_window(app, tmp_path):
+    """P10: 串扰校正 → 用单染对照计算… fills the mixing matrix the run uses, says where the most
+    light goes, and marks a result as out of date."""
+    import tifffile
+
+    from vexel.packs.fluo.io import from_array
+    from vexel.synthetic.fluo import single_stain_control
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(128, 6, seed=2)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    assert not w.mixing_row.isHidden() and w.mixing_status.text() == "未校正"
+    w.choose_workflow("cells")
+    assert w.run(wait=True)
+    for d in (0, 2):
+        tifffile.imwrite(tmp_path / f"c{d}.tif", single_stain_control(d), imagej=True, metadata={"axes": "CYX"})
+    dlg = w.open_mixing_dialog({0: tmp_path / "c0.tif", 2: tmp_path / "c2.tif"}, accept=True)
+    assert dlg.matrix is not None and dlg.warn.isHidden()
+    m = np.array(w.current_settings().mixing)
+    assert m[1, 0] == pytest.approx(0.15, abs=0.015) and m[3, 2] == pytest.approx(0.15, abs=0.015)
+    assert "已校正（单染对照）" in w.mixing_status.text() and w._stale
+    bad = w.open_mixing_dialog({0: tmp_path / "c0.tif"}, accept=False)  # a control with three channels
+    tifffile.imwrite(tmp_path / "three.tif", single_stain_control(0)[:3], imagej=True, metadata={"axes": "CYX"})
+    bad.set_control(0, tmp_path / "three.tif")
+    assert bad.compute() is None and "通道" in bad.warn.text()
+    bad.close()
+    w.close()
+
+
+@pytest.mark.parametrize("nuclear", [True, False])
+def test_live_dead_workflow_in_the_window(app, nuclear):
+    """F5: 活/死染色 guesses the stains, gives the viability in the results and in the folded
+    ③ 结果 line; the cell table names each cell's state."""
+    from vexel.packs.fluo.io import from_array
+    from vexel.synthetic.fluo import VIABILITY_NAMES, viability_image
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, t = viability_image(256, 24, seed=1, dead_fraction=0.3, nuclear=nuclear)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, VIABILITY_NAMES if nuclear else VIABILITY_NAMES[1:]))
+    assert w.choose_workflow("viability")
+    assert not w.viability_row.isHidden()
+    assert (w.live_combo.currentText(), w.dead_combo.currentText()) == ("Calcein", "PI")
+    s = w.current_settings()
+    assert (s.nuclear is None) == (not nuclear)
+    assert w.run(wait=True)
+    rows = {w.summary_table.item(r, 0).text(): w.summary_table.item(r, 1).text() for r in range(w.summary_table.rowCount())}
+    assert rows["存活率"].endswith("%") and int(rows["死细胞"]) >= 5
+    assert "存活率" in w.steps._summaries["fluo_results"]
+    header = [w.cell_table.horizontalHeaderItem(c).text() for c in range(w.cell_table.columnCount())]
+    col = header.index("活/死")
+    assert {w.cell_table.item(r, col).text() for r in range(w.cell_table.rowCount())} <= {"活", "死", "濒死（两种都有）", "未染色"}
+    w.close()
+
+
+def test_channels_side_by_side_with_outlines_and_export(app, tmp_path):
+    """U5: 视图 → 通道并排显示 shows each visible channel alone plus the merge, repeats the
+    outlines on every tile, reports positions within a tile, and 导出当前显示的图 saves it."""
+    from qtpy.QtGui import QImage
+
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.fluo_canvas import TILE_GAP, tile_layout
+    from vexel.ui.fluo_window import FluoWindow
+
+    assert [tile_layout(n) for n in (1, 2, 4, 5, 6, 9)] == [1, 2, 4, 3, 3, 3]
+    img, _ = cells_image(128, 6, seed=2)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    w.choose_workflow("cells")
+    assert w.run(wait=True)
+    w.side_by_side_act.setChecked(True)
+    v = w.view
+    assert v.tile_size == (128, 128) and len(v.tile_corners) == 5  # 4 channels + merge, 3 x 2
+    assert v.shape == (2 * 128 + TILE_GAP, 3 * 128 + 2 * TILE_GAP)
+    labels = [it.text() for it in v._tile_items if hasattr(it, "text")]
+    assert labels == list(NAMES) + ["合并"]
+    assert sum(1 for it in v._tile_items if it.data(0) == "outline") >= 4  # outlines on the other tiles
+    x, y = v.tile_corners[4]
+    assert v.to_tile(y + 10, x + 20) == (10, 20) and v.to_tile(130, 5) is None  # in the gap
+    w.channel_rows[1]["visible"].setChecked(False)  # hide Actin: 3 channels + merge, one row
+    assert len(v.tile_corners) == 4 and v.shape == (128, 4 * 128 + 3 * TILE_GAP)
+    out = tmp_path / "view.png"
+    assert v.render_png(str(out)) and QImage(str(out)).width() == 4 * 128 + 3 * TILE_GAP
+    w.side_by_side_act.setChecked(False)
+    assert v.tile_size is None and v.shape == (128, 128) and not v._tile_items
+    w.close()
+
+
+def test_progress_is_shown_under_the_open_step(app):
+    """U4: what is running is shown in the panel, at the end of the open step, not under the image."""
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(128, 6, seed=2)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    w.choose_workflow("cells")
+    assert w.task_bar.compact and w.task_bar.parentWidget() is w.step_analysis.content
+    body = w.step_analysis.body
+    assert body.indexOf(w.task_bar) == body.count() - 1
+    w.steps.open("fluo_results")
+    assert w.task_bar.parentWidget() is w.step_results.content
+    w.task_bar.begin("x", "正在分割", 4)
+    w.task_bar.progress("x", 1)
+    assert w.task_bar.isVisible() and w.task_bar.bar.maximum() == 4
+    w.task_bar.end("x")
+    assert w.task_bar.isHidden()
+    w.close()
+
+
+def test_edit_cell_outlines_on_the_picture_then_apply(app):
+    """U6: 在图上修改轮廓: delete a cell by clicking it, merge two, cut one along a dragged line,
+    draw a new one; undo; 应用 measures again without segmenting."""
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(192, 10, seed=3)
+    w = FluoWindow()
+    w.show()
+    w.set_image(from_array(img, list(NAMES)))
+    w.choose_workflow("cells")
+    assert w.run(wait=True)
+    n0 = w.result.summary["cells"]
+    assert not w.edit_box.isHidden() and w.edit_tools.isHidden()
+    w.edit_btn.setChecked(True)
+    assert not w.edit_tools.isHidden() and w.view.edit_tool == "delete" and not w.side_by_side_act.isEnabled()
+    cells = w.result.segmentation.cells
+    ids = sorted(set(np.unique(cells)) - {0})
+    centre = lambda k: tuple(int(v) for v in np.argwhere(cells == k).mean(axis=0))  # noqa: E731
+    w._edit_click(*centre(ids[0]))  # 删除
+    assert w.edit_status.text() == "1 处修改，未应用" and ids[0] not in w._edit["cells"]
+    w.set_edit_tool("merge")
+    w._edit_click(*centre(ids[1]))
+    assert w._edit["first"] == ids[1]
+    w._edit_click(*centre(ids[2]))
+    assert ids[2] not in w._edit["cells"] and len(w._edit["history"]) == 2
+    w.undo_edit()
+    assert ids[2] in w._edit["cells"] and len(w._edit["history"]) == 1
+    y, x = centre(ids[3])
+    w.set_edit_tool("split")
+    w.view.line_drawn.emit(y - 40.0, float(x), y + 40.0, float(x))
+    assert len(w._edit["history"]) == 2
+    assert w.apply_edits()
+    assert w.result.summary["cells"] == n0 - 1 + 1  # one deleted, one cut in two
+    assert "edited" in w.result.segmentation.used and w.edit_tools.isHidden() and w.view.edit_tool is None
+    assert w.cell_table.rowCount() == w.result.summary["cells"]
+    w.close()

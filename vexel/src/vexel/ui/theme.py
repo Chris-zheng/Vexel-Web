@@ -98,6 +98,48 @@ def colors() -> dict[str, str]:
     return dict(_current)
 
 
+def _glyph(name: str, colour: str) -> str:
+    """The path of a small SVG "−" or "+" in ``colour`` for the number boxes' buttons (written once
+    per colour into a cache folder; style sheets can only take pictures from files)."""
+    import tempfile
+    from pathlib import Path
+
+    folder = Path(tempfile.gettempdir()) / "vexel-theme"
+    path = folder / f"{name}_{colour.lstrip('#')}.svg"
+    if not path.exists():
+        bar = '<rect x="1" y="4.25" width="8" height="1.5" rx="0.75"/>'
+        stem = '<rect x="4.25" y="1" width="1.5" height="8" rx="0.75"/>' if name == "plus" else ""
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" fill="{colour}">{bar}{stem}</svg>', encoding="utf-8")
+        except OSError:
+            return ""
+    return path.as_posix()
+
+
+def _spin_rules(c: dict[str, str]) -> str:
+    """Number boxes: "−" on the left, "+" on the right, the value and its unit in between."""
+    minus, plus = _glyph("minus", c["muted"]), _glyph("plus", c["muted"])
+    minus_off, plus_off = _glyph("minus", c["faint"]), _glyph("plus", c["faint"])
+    if not (minus and plus):
+        return ""
+    boxes = ("QSpinBox", "QDoubleSpinBox")
+    sel = lambda part: ", ".join(f"{b}::{part}" for b in boxes)  # noqa: E731
+    return f"""
+{', '.join(boxes)} {{ padding-left: 24px; padding-right: 24px; qproperty-alignment: 'AlignCenter'; }}
+{sel('down-button')} {{ subcontrol-origin: border; subcontrol-position: top left; position: absolute; left: 0px; top: 0px; bottom: 0px; width: 22px; border: none;
+    border-right: 1px solid {c['border']}; border-top-left-radius: 7px; border-bottom-left-radius: 7px; }}
+{sel('up-button')} {{ subcontrol-origin: border; subcontrol-position: top right; position: absolute; right: 0px; top: 0px; bottom: 0px; width: 22px; border: none;
+    border-left: 1px solid {c['border']}; border-top-right-radius: 7px; border-bottom-right-radius: 7px; }}
+{sel('down-button:hover')}, {sel('up-button:hover')} {{ background: {c['hover']}; }}
+{sel('down-button:pressed')}, {sel('up-button:pressed')} {{ background: {c['accent_soft2']}; }}
+{sel('down-arrow')} {{ image: url("{minus}"); width: 10px; height: 10px; }}
+{sel('up-arrow')} {{ image: url("{plus}"); width: 10px; height: 10px; }}
+{sel('down-arrow:disabled')}, {sel('down-arrow:off')} {{ image: url("{minus_off}"); }}
+{sel('up-arrow:disabled')}, {sel('up-arrow:off')} {{ image: url("{plus_off}"); }}
+"""
+
+
 def stylesheet(c: dict[str, str] | None = None) -> str:
     c = c or _current
     return f"""
@@ -207,7 +249,7 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 8px; padding: 4px;
     selection-background-color: {c['accent_soft2']}; selection-color: {c['text']}; }}
-QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ border: none; width: 16px; }}
+{_spin_rules(c)}
 
 QListWidget, QTableWidget, QTableView, QTreeView {{
     background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 10px; gridline-color: {c['border']};

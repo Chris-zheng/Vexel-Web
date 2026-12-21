@@ -31,7 +31,7 @@ from vexel.ui.preferences import (
     ShortcutCheatSheetDialog,
     resolved_shortcuts,
 )
-from vexel.ui.sem.common import _AutoJob, _inside, _ProcessJob, _set_config, _slow
+from vexel.ui.sem.common import _AutoJob, _inside, _ProcessJob, _set_config, _slow, param_label
 from vexel.ui.workflow import TAB_AUTO, TAB_PROCESSING, WorkflowStep
 
 
@@ -676,10 +676,13 @@ class SemProcessMixin:
                 w.setSingleStep(prm.step)
                 w.setValue(float(vals[prm.name]))
                 w.valueChanged.connect(lambda _x: self._param_timer.start())
+            label, unit = param_label(prm)
+            if unit:
+                w.setSuffix(unit)
             if tr(prm.help):
                 w.setToolTip(tr(prm.help))
             self._param_widgets[prm.name] = (prm, w)
-            self.params_form.addRow(tr(prm.label), w)
+            self.params_form.addRow(label, w)
         self.step_help.setText(tr(op.help))  # its caution is in the notes below
         self._set_buttons()
 

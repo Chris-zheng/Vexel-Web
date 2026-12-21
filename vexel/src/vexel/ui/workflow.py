@@ -163,6 +163,7 @@ class WorkflowBar(QFrame):
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._body: Any = None
+        self._footer: Any = None  # what is being computed (TaskBar): under the current step's page
         self._active = WorkflowStep.IMPORT
 
         # Step ① Import is a link (opening is the toolbar's 打开…; the link opens another image)
@@ -238,12 +239,21 @@ class WorkflowBar(QFrame):
         self._body = widget
         self._place_body()
 
+    def set_footer(self, widget: Any) -> None:
+        """A strip kept right under the current step's page (the progress of what is running)."""
+        self._footer = widget
+        self._place_body()
+
     def _place_body(self) -> None:
         if self._body is None:
             return
         self._lay.removeWidget(self._body)
+        if self._footer is not None:
+            self._lay.removeWidget(self._footer)
         at = self._lay.indexOf(self.rows[self._active]) + 1
         self._lay.insertWidget(at, self._body, 1)
+        if self._footer is not None:
+            self._lay.insertWidget(at + 1, self._footer)
 
     def set_summary(self, step: WorkflowStep, text: str) -> None:
         """One line of what ``step`` did, shown while its row is folded (full text on hover)."""

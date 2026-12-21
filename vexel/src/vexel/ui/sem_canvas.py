@@ -54,8 +54,9 @@ PROMPT_TOOLS = ("outline", "fix_outline", "wand")  # click-to-outline (Segment A
 DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outline, release
 BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase", "fix_background")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
 # the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
-LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("saturation", "过曝"), ("calibration", "标定线（信息栏、比例尺）"),
-          ("marks", "区域与示例")]  # fmt: skip
+LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("train", "训练区域"), ("suggest", "建议标哪里"), ("saturation", "过曝"),
+          ("calibration", "标定线（信息栏、比例尺）"), ("marks", "区域与示例")]  # fmt: skip
+TRAIN_GROUP = "train"  # the group of the training regions' frames among the automatic shapes
 TOOL_HINTS = {
     "pan": tr("拖动平移，滚轮缩放；点击测量可选中，拖动小圆点修改"),
     "line": tr("点击起点和终点"),
@@ -232,6 +233,8 @@ class ImageView(QGraphicsView):
         self.split: float | None = None  # 0..1 of the width, or None: no comparison
         self._auto: list[Any] = []  # automatic-measurement drawings (not selectable)
         self._auto_shapes: list[Any] = []
+        self._auto_groups: list[str] = []  # per shape: which run it belongs to ("A1" ...; TRAIN_GROUP; "" = none)
+        self.hidden_groups: set[str] = set()  # runs hidden in the 图层 panel
         self.show_auto = True
         self._region_item: Any = None
         self._region_extras: list[Any] = []
@@ -562,15 +565,18 @@ class ImageView(QGraphicsView):
         return self.overlays_on and self.layers.get(key, True)
 
     def _apply_overlays(self) -> None:
-        groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": list(self._auto),
-                  "saturation": [self._mask_item], "marks": list(self._examples) + list(self._suggested) + [self._region_item, *self._region_extras]}  # fmt: skip
+        auto = [it for it in self._auto if it.data(1) != TRAIN_GROUP]
+        train = [it for it in self._auto if it.data(1) == TRAIN_GROUP]
+        groups = {"measure": [it for its in self._drawn.values() for it in its] + list(self._handles), "auto": auto, "train": train,
+                  "suggest": list(self._suggested), "saturation": [self._mask_item],
+                  "marks": list(self._examples) + [self._region_item, *self._region_extras]}  # fmt: skip
         auto_alpha = self.overlay_opacity * (0.22 if self._spotlight_active else 1.0)
         for key, items in groups.items():
             vis = self.layer_shown(key)
-            op = auto_alpha if key == "auto" else self.overlay_opacity
+            op = auto_alpha if key in ("auto", "train") else self.overlay_opacity
             for it in items:
                 if it is not None:
-                    it.setVisible(vis)
+                    it.setVisible(vis and (key != "auto" or (it.data(1) or "") not in self.hidden_groups))
                     it.setOpacity(op)
         for it in self.overlay:
             it.setVisible(self.layer_shown("calibration") and self.crop_rows is None)
@@ -932,14 +938,20 @@ class ImageView(QGraphicsView):
             assigned[u] = best_c
         return {nodes[i][0]: QColor(cls.INSTANCE_PALETTE[assigned[i]]) for i in range(n)}
 
-    def show_analysis(self, shapes: list[tuple[str, Any, str, tuple[float, float], str]]) -> None:
-        """Draw automatic measurements (outlines, edges, fits): a layer apart from the manual ones."""
+    def show_analysis(self, shapes: list[tuple[str, Any, str, tuple[float, float], str]], groups: list[str] | None = None) -> None:
+        """Draw automatic measurements (outlines, edges, fits): a layer apart from the manual ones.
+        ``groups`` (one per shape) says which run each belongs to, so a run can be hidden on its
+        own (``set_group_visible``); the training regions' frames (``TRAIN_GROUP``) are the
+        训练区域 layer."""
         for it in self._auto:
             self.scene().removeItem(it)
         self._auto = []
         font = QFont()
         font.setPointSize(10)
+        if groups is None or len(groups) != len(shapes):
+            groups = self._auto_groups if len(self._auto_groups) == len(shapes) and shapes is self._auto_shapes else [""] * len(shapes)
         self._auto_shapes = shapes
+        self._auto_groups = list(groups)
         if not self.show_auto:
             return
         neighbor_colors = self._assign_neighbor_colors(shapes) if self.auto_style in ("pseudocolor", "fill") else {}
@@ -947,65 +959,82 @@ class ImageView(QGraphicsView):
         halo_pen.setCosmetic(True)
         fill_alpha = fill_opacity_to_alpha(self.mask_fill_opacity)
         for idx, (kind, geom, colour, anchor, label) in enumerate(shapes):
-            if kind == "classed":  # a particle of a person's class: its class colour in every style
-                qcol = QColor(colour)
-                pen = QPen(qcol, 1.9)
-                pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha)) if self.auto_style in ("pseudocolor", "fill") else QBrush(Qt.BrushStyle.NoBrush)
-            elif self.auto_style == "pseudocolor" and kind == "polygon":
-                qcol = neighbor_colors.get(idx) or self._instance_color(idx)
-                pen = QPen(qcol, 1.9)
-                pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
-            elif self.auto_style == "fill" and kind == "polygon":
-                qcol = neighbor_colors.get(idx) or QColor(colour)
-                pen = QPen(qcol, 1.8)
-                pen.setCosmetic(True)
-                fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
-            elif kind == "frame":  # a measurement's or training region's frame: a bold outline, never filled
-                qcol = QColor(colour)
-                pen = _pen(colour, FRAME_WIDTH)
-                fill = QBrush(Qt.BrushStyle.NoBrush)
-            else:
-                qcol = QColor(colour)
-                pen = _pen(colour, 1.6)
-                fill = QBrush(Qt.BrushStyle.NoBrush)
-            if kind == "points":
-                for x, y in geom:
-                    self._auto.append(self.scene().addEllipse(QRectF(x - 5, y - 5, 10, 10), pen))
-            elif kind in ("polygon", "classed", "polyline", "frame") and len(geom) >= 2:
-                path = QPainterPath(QPointF(*geom[0]))
-                for x, y in geom[1:]:
-                    path.lineTo(x, y)
-                if kind == "frame":
-                    path.closeSubpath()
-                    frame_halo = QPen(QColor(2, 6, 23, 200), FRAME_WIDTH + 2.5)
-                    frame_halo.setCosmetic(True)
-                    self._auto.append(self.scene().addPath(path, frame_halo, QBrush(Qt.BrushStyle.NoBrush)))
-                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
-                elif kind in ("polygon", "classed"):
-                    path.closeSubpath()
-                    if self.auto_style in ("pseudocolor", "fill"):
-                        self._auto.append(self.scene().addPath(path, halo_pen, fill))
-                        self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
-                    else:
-                        self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
-                else:
-                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
-            if label:
-                text = QGraphicsSimpleTextItem(label)
-                text.setFont(font)
-                text.setBrush(QBrush(qcol))
-                text.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-                text.setPos(self._label_pos(text, anchor, 3, 2))
-                back = self.scene().addRect(QRectF(text.boundingRect()).adjusted(-2, -1, 2, 1), QPen(Qt.PenStyle.NoPen), QBrush(QColor(0, 0, 0, 160)))
-                back.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-                back.setPos(text.pos())
-                self.scene().addItem(text)
-                self._auto += [back, text]
+            first = len(self._auto)
+            self._draw_auto_shape(idx, kind, geom, colour, anchor, label, neighbor_colors, halo_pen, fill_alpha, font)
+            for it in self._auto[first:]:
+                it.setData(1, groups[idx])
         for it in self._auto:
             it.setZValue(-5)
         self._apply_overlays()
+
+    def _draw_auto_shape(self, idx: int, kind: str, geom: Any, colour: str, anchor: Any, label: str, neighbor_colors: dict,
+                         halo_pen: Any, fill_alpha: int, font: Any) -> None:  # fmt: skip
+        """One automatic shape into ``self._auto`` (see ``show_analysis``)."""
+        if kind == "classed":  # a particle of a person's class: its class colour in every style
+            qcol = QColor(colour)
+            pen = QPen(qcol, 1.9)
+            pen.setCosmetic(True)
+            fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha)) if self.auto_style in ("pseudocolor", "fill") else QBrush(Qt.BrushStyle.NoBrush)
+        elif self.auto_style == "pseudocolor" and kind == "polygon":
+            qcol = neighbor_colors.get(idx) or self._instance_color(idx)
+            pen = QPen(qcol, 1.9)
+            pen.setCosmetic(True)
+            fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
+        elif self.auto_style == "fill" and kind == "polygon":
+            qcol = neighbor_colors.get(idx) or QColor(colour)
+            pen = QPen(qcol, 1.8)
+            pen.setCosmetic(True)
+            fill = QBrush(QColor(qcol.red(), qcol.green(), qcol.blue(), fill_alpha))
+        elif kind == "frame":  # a measurement's or training region's frame: a bold outline, never filled
+            qcol = QColor(colour)
+            pen = _pen(colour, FRAME_WIDTH)
+            fill = QBrush(Qt.BrushStyle.NoBrush)
+        else:
+            qcol = QColor(colour)
+            pen = _pen(colour, 1.6)
+            fill = QBrush(Qt.BrushStyle.NoBrush)
+        if kind == "points":
+            for x, y in geom:
+                self._auto.append(self.scene().addEllipse(QRectF(x - 5, y - 5, 10, 10), pen))
+        elif kind in ("polygon", "classed", "polyline", "frame") and len(geom) >= 2:
+            path = QPainterPath(QPointF(*geom[0]))
+            for x, y in geom[1:]:
+                path.lineTo(x, y)
+            if kind == "frame":
+                path.closeSubpath()
+                frame_halo = QPen(QColor(2, 6, 23, 200), FRAME_WIDTH + 2.5)
+                frame_halo.setCosmetic(True)
+                self._auto.append(self.scene().addPath(path, frame_halo, QBrush(Qt.BrushStyle.NoBrush)))
+                self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+            elif kind in ("polygon", "classed"):
+                path.closeSubpath()
+                if self.auto_style in ("pseudocolor", "fill"):
+                    self._auto.append(self.scene().addPath(path, halo_pen, fill))
+                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+                else:
+                    self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+            else:
+                self._auto.append(self.scene().addPath(path, pen, QBrush(Qt.BrushStyle.NoBrush)))
+        if label:
+            text = QGraphicsSimpleTextItem(label)
+            text.setFont(font)
+            text.setBrush(QBrush(qcol))
+            text.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            text.setPos(self._label_pos(text, anchor, 3, 2))
+            back = self.scene().addRect(QRectF(text.boundingRect()).adjusted(-2, -1, 2, 1), QPen(Qt.PenStyle.NoPen), QBrush(QColor(0, 0, 0, 160)))
+            back.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            back.setPos(text.pos())
+            self.scene().addItem(text)
+            self._auto += [back, text]
+
+    def set_group_visible(self, group: str, on: bool) -> None:
+        """Show or hide one run's shapes (a row under 分割结果 in the 图层 panel)."""
+        (self.hidden_groups.discard if on else self.hidden_groups.add)(group)
+        self._apply_overlays()
+
+    def auto_group_ids(self) -> list[str]:
+        """The runs drawn now, in order (not the training regions)."""
+        return list(dict.fromkeys(g for g in self._auto_groups if g and g != TRAIN_GROUP))
 
     def show_examples(self, positives: list[list[float]], negatives: list[list[float]], unreviewed: list[list[float]] | None = None) -> None:
         """Markers of the clicked examples: a green ring for "this one", a red cross for "not this";

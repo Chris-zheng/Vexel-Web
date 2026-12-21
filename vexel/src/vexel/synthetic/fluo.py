@@ -166,6 +166,56 @@ def single_stain_control(dye: int, size: int = 256, *, seed: int = 1, bleed: flo
     return np.clip(np.round(noisy + offset), 0, 4095).astype(np.uint16)
 
 
+VIABILITY_NAMES = ["Hoechst", "Calcein", "PI"]
+
+
+@dataclass
+class ViabilityTruth:
+    cells: np.ndarray
+    nuclei: np.ndarray
+    dead: set[int]  # PI-stained, no Calcein
+    dying: set[int]  # PI-stained with Calcein left (double)
+    live: set[int]
+
+
+def viability_image(size: int = 256, n_cells: int = 24, *, dead_fraction: float = 0.3, dying: int = 0, seed: int = 0,
+                    offset: float = 100.0, nuclear: bool = True) -> tuple[np.ndarray, ViabilityTruth]:  # fmt: skip
+    """A live/dead stain: ``Hoechst`` (all nuclei), ``Calcein`` (cytoplasm and nucleus of live
+    cells; esterase activity), ``PI`` (nuclei of dead cells; broken membrane). ``dying`` cells
+    have PI and some Calcein. Without ``nuclear`` the Hoechst channel is left out (a two-colour
+    kit). Returns ``(image (C, Y, X) uint16, truth)``."""
+    _, t = cells_image(size, n_cells, seed=seed, bleed=0.0, flat_depth=0.0, spots_max=0)
+    rng = np.random.default_rng(seed + 11)
+    ids = [int(k) for k in np.unique(t.cells) if k]
+    rng.shuffle(ids)
+    n_dead = int(round(dead_fraction * len(ids)))
+    dead = set(ids[:n_dead])
+    dying_set = set(ids[n_dead:n_dead + dying])
+    live = set(ids) - dead - dying_set
+    h = w = size
+    hoechst = np.where(t.nuclei > 0, 900.0, 0.0)
+    calcein = np.zeros((h, w))
+    pi = np.zeros((h, w))
+    for k in ids:
+        cell, nuc = t.cells == k, t.nuclei == k
+        b = rng.uniform(0.7, 1.3)
+        if k in live:
+            calcein[cell] = 800.0 * b
+        elif k in dying_set:
+            calcein[cell] = 250.0 * b
+            pi[nuc] = 700.0 * b
+        else:
+            pi[nuc] = 1000.0 * b
+            hoechst[nuc] *= 1.4  # condensed chromatin
+    chans = [hoechst, calcein, pi] if nuclear else [calcein, pi]
+    dyes = np.stack([ndi.gaussian_filter(c, 1.2) for c in chans])
+    bg = np.array([20.0, 40.0, 15.0] if nuclear else [40.0, 15.0])
+    obs = dyes + bg[:, None, None]
+    noisy = rng.poisson(np.maximum(obs, 0)) + rng.normal(0, 3.0, obs.shape)
+    img = np.clip(np.round(noisy + offset), 0, 4095).astype(np.uint16)
+    return img, ViabilityTruth(t.cells, t.nuclei, dead, dying_set, live)
+
+
 def cells_stack(size: int = 256, n_cells: int = 20, *, planes: int = 24, depth_sigma: float = 2.0, seed: int = 0,
                 **kw: object) -> tuple[np.ndarray, Truth, np.ndarray]:  # fmt: skip
     """A z-stack ``(4, Z, Y, X)`` uint16 of the cells of ``cells_image`` lying on a tilted layer: each

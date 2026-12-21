@@ -315,7 +315,7 @@ class SemTilt3DMixin:
             for key, colour in (("lower", "#22d3ee"), ("upper", "#facc15")):
                 x0, y0, x1, y1 = st[key]
                 shapes.append(("polygon", [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], colour, (x0, y0), f"S{i}{'↓' if key == 'lower' else '↑'}"))
-        self.view.show_analysis(self._auto_shapes() + shapes)
+        self._show_auto(shapes)
 
     def _show_tilt_picture(self: Any) -> None:
         from vexel.packs.sem.tilt3d import colour

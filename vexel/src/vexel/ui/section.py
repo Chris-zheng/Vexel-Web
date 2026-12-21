@@ -122,6 +122,7 @@ class Accordion:
     def __init__(self, sections: list[Section]) -> None:
         self.sections = sections
         self._summaries: dict[str, str] = {}
+        self._footer: Any = None
         for sec in sections:
             sec.toggled.connect(lambda on, sec=sec: self._toggled(sec, on))
         self._refresh()
@@ -149,9 +150,20 @@ class Accordion:
         self._summaries[key] = text
         self._refresh()
 
+    def set_footer(self, widget: Any) -> None:
+        """A strip kept at the end of the open step (the progress of what is running)."""
+        self._footer = widget
+        self._refresh()
+
     def _refresh(self) -> None:
         for sec in self.sections:
             sec.set_badge("" if sec.is_open() else self._summaries.get(sec.key, ""))
+        if self._footer is not None:
+            sec = next((s for s in self.sections if s.is_open()), self.sections[-1])
+            if self._footer.parentWidget() is not sec.content or sec.body.indexOf(self._footer) != sec.body.count() - 1:
+                if self._footer.parentWidget() is not None and self._footer.parentWidget().layout() is not None:
+                    self._footer.parentWidget().layout().removeWidget(self._footer)
+                sec.body.addWidget(self._footer)
 
 
 __all__ = ["Accordion", "Section"]

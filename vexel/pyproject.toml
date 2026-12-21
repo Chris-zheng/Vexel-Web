@@ -60,9 +60,13 @@ train = [
 cloud = [
     "modal>=1.0",
 ]
-# Proprietary microscopy containers (Zeiss CZI, Nikon ND2, Leica LIF) are loaded via optional
-# bioio plugins installed out-of-lockfile to keep cross-platform uv.lock resolution lean:
-#   uv pip install bioio bioio-czi bioio-nd2 bioio-lif
+# Microscope files: Zeiss CZI, Nikon ND2, Leica LIF (channels, wavelengths, pixel size, z-stacks)
+fluo-formats = [
+    "bioio>=1.1",
+    "bioio-czi>=1.0",
+    "bioio-nd2>=1.0",
+    "bioio-lif>=1.0",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]  # httpx: FastAPI's test client

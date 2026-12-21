@@ -7,6 +7,19 @@
 - 荧光细胞: the right panel has three steps, ① 图像, ② 分析 and ③ 结果, one open at a time. Opening an image opens ① when the bit depth must be chosen, otherwise ②; a run opens ③. Folded steps give one line (size and channels, workflow and method, cell counts).
 - Both windows: a scale bar in the image's bottom-left corner that follows the zoom (视图 → 显示比例尺), and a 回到原始视图 button once the view is zoomed or moved. The SEM status bar also gives the grey value under the pointer.
 - 视图 → 外观 now also re-colours toolbar icons, coloured status text and the calibration banner at once.
+- Number boxes carry their unit inside the box (the label no longer says "(nm)"), with − on the left and + on the right. The progress bar sits under the open step in both windows.
+- SEM 图层: every segmentation run has its own row under 分割结果, with an eye that hides only that run. 训练区域 and 建议标哪里 are layers of their own.
+- 荧光细胞:
+  - 串扰校正 · 用单染对照计算…: pick one single-stain control per dye and the bleed-through matrix is computed and applied. A control that does not look clean gets a warning (the same coefficient fitted on mid-bright and on the brightest pixels differs by more than 25%). Command line: `vexel fluo mixing --control CHANNEL=IMAGE …`.
+  - A 活/死染色 workflow (e.g. Calcein-AM + PI, with or without a nuclear stain): each cell is live, dead, both dyes (dying, counted as dead) or neither (not counted), with viability = live / (live + dead + both). Command line: `--workflow viability --live … --dead …`. 2D only.
+  - 视图 → 通道并排显示 (Ctrl+T): each shown channel in its own tile plus the merge, outlines on every tile. 文件 → 导出当前显示的图（PNG）.
+  - 自动 segmentation now tries StarDist before InstanSeg when only a nuclear channel is chosen and the pixel size is unknown: on public nucleus sets StarDist scored AP50 0.906 against InstanSeg's 0.683, which needs the right pixel size. Whole cells, or a known pixel size, still start with InstanSeg.
+  - ③ 结果 → 在图上修改轮廓: delete, merge, cut (drag a line) or add (draw an outline) cells, undo, then 应用并重新测量. Only the measurements run again, not the segmentation. 2D only.
+- Zeiss CZI, Nikon ND2 and Leica LIF: the readers are now an optional extra, `fluo-formats`, locked in `uv.lock` (`uv sync --extra fluo-formats`, or add `fluo-formats` to the extras when installing the wheel).
+
+**Development**
+- `scripts/eval_fluo_f0.py` scores fluorescence segmentation (classical, StarDist, InstanSeg) on the public CC0 sets BBBC039, BBBC038, S-BIAD634 and BBBC007; results in `docs/f0_results.md`. The data stays outside the repository.
+- CI: the tests job may run 60 minutes (Windows took about 42 and hit the 45-minute limit on 270caa9 after every step had passed).
 
 ## 0.8.0b3 — third 0.8 tester build (2026-12-20)
 
