@@ -190,11 +190,17 @@ class ModelRow(QWidget):
         if manage is not None:
             self.manage_btn.clicked.connect(lambda: manage())
         row.addWidget(self.manage_btn)
+        self.row = row
         v.addLayout(row)
         self.note = _muted("")
         self.note.setWordWrap(False)
         self.note.hide()
         v.addWidget(self.note)
+
+    def add(self, w: QWidget) -> QWidget:
+        """A module button between the drop-down and 管理… (液滴: 训练…)."""
+        self.row.insertWidget(self.row.indexOf(self.manage_btn), w)
+        return w
 
     def set_note(self, text: str, tip: str = "") -> None:
         self.note.setText(text)

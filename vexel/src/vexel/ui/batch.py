@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
 
 from vexel.batch.design import Design, DesignError, format_settings, scan_folder
 from vexel.engine import Recipe
+from vexel.i18n import tr
 from vexel.ui.widgets import heading, muted
 
 COLUMNS = ["文件", "组", "重复", "像素尺寸 (µm)", "帧间隔 (ms)", "状态"]
@@ -70,7 +71,7 @@ class BatchWorker(QObject):
 class BatchWindow(QWidget):
     def __init__(self, recipe: Recipe, recipe_label: str, pixel_um: float | None = None, interval_s: float | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Vexel 批量分析")
+        self.setWindowTitle(tr("Vexel 批量分析"))
         self.resize(900, 640)
         self.recipe, self.pixel_um, self.interval_s = recipe, pixel_um, interval_s
         self.base: Path | None = None  # folder that relative file names refer to
@@ -80,35 +81,35 @@ class BatchWindow(QWidget):
         self._worker: BatchWorker | None = None
 
         v = QVBoxLayout(self)
-        v.addWidget(heading("批量分析与分组统计"))
-        v.addWidget(muted(f"所有文件使用同一套设置：{recipe_label}。在表里填写每个文件属于哪个组（实验条件）和哪个重复"
-                          "（独立的芯片、批次或日期；同组同一重复的多个文件先取平均）。统计以重复为单位，不以液滴为单位。"))  # fmt: skip
+        v.addWidget(heading(tr("批量分析与分组统计")))
+        v.addWidget(muted(tr(f"所有文件使用同一套设置：{recipe_label}。在表里填写每个文件属于哪个组（实验条件）和哪个重复"
+                          "（独立的芯片、批次或日期；同组同一重复的多个文件先取平均）。统计以重复为单位，不以液滴为单位。")))  # fmt: skip
         row = QHBoxLayout()
-        self.folder_btn = QPushButton("选择文件夹…")
-        self.folder_btn.setToolTip("找出文件夹（含子文件夹）里所有录像；第一层子文件夹名作为组，第二层作为重复")
+        self.folder_btn = QPushButton(tr("选择文件夹…"))
+        self.folder_btn.setToolTip(tr("找出文件夹（含子文件夹）里所有录像；第一层子文件夹名作为组，第二层作为重复"))
         self.folder_btn.clicked.connect(self._choose_folder)
-        self.load_btn = QPushButton("打开设计表…")
+        self.load_btn = QPushButton(tr("打开设计表…"))
         self.load_btn.clicked.connect(self._choose_design)
-        self.save_btn = QPushButton("保存设计表…")
+        self.save_btn = QPushButton(tr("保存设计表…"))
         self.save_btn.clicked.connect(self._save_design)
         for b in (self.folder_btn, self.load_btn, self.save_btn):
             row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
         self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.setHorizontalHeaderLabels([tr(c) for c in COLUMNS])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         v.addWidget(self.table, 1)
         calib = []
         if pixel_um:
-            calib.append(f"像素尺寸 {pixel_um:g} µm")
+            calib.append(tr(f"像素尺寸 {pixel_um:g} µm"))
         if interval_s:
-            calib.append(f"帧间隔 {interval_s * 1000:g} ms")
-        v.addWidget(muted("表里空着的标定用主窗口的值（" + "，".join(calib) + "）。" if calib else
-                          "表里空着的标定按文件自带的元数据；没有时结果以像素和帧为单位。"))  # fmt: skip
+            calib.append(tr(f"帧间隔 {interval_s * 1000:g} ms"))
+        v.addWidget(muted(tr("表里空着的标定用主窗口的值（{}）。".replace("{}", "，".join(calib))) if calib else
+                          tr("表里空着的标定按文件自带的元数据；没有时结果以像素和帧为单位。")))  # fmt: skip
         out_row = QHBoxLayout()
-        out_row.addWidget(QLabel("输出文件夹"))
+        out_row.addWidget(QLabel(tr("输出文件夹")))
         self.out_edit = QLineEdit()
         out_row.addWidget(self.out_edit, 1)
         browse = QPushButton("…")
@@ -118,15 +119,15 @@ class BatchWindow(QWidget):
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         v.addWidget(self.progress)
-        self.status = muted("选择一个文件夹，或打开设计表。")
+        self.status = muted(tr("选择一个文件夹，或打开设计表。"))
         v.addWidget(self.status)
         actions = QHBoxLayout()
-        self.run_btn = QPushButton("开始批量分析")
+        self.run_btn = QPushButton(tr("开始批量分析"))
         self.run_btn.clicked.connect(self.start)
-        self.cancel_btn = QPushButton("停止")
+        self.cancel_btn = QPushButton(tr("停止"))
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel)
-        self.report_btn = QPushButton("打开报告")
+        self.report_btn = QPushButton(tr("打开报告"))
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self.open_report)
         actions.addStretch(1)
@@ -141,12 +142,12 @@ class BatchWindow(QWidget):
         QMessageBox.warning(self, title, text)
 
     def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择包含录像的文件夹")
+        folder = QFileDialog.getExistingDirectory(self, tr("选择包含录像的文件夹"))
         if folder:
             self.load_folder(folder)
 
     def _choose_design(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "打开设计表", "", "CSV (*.csv *.txt)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("打开设计表"), "", "CSV (*.csv *.txt)")
         if path:
             self.load_design(path)
 
@@ -154,19 +155,19 @@ class BatchWindow(QWidget):
         folder = Path(folder)
         table = scan_folder(folder)
         if table.empty:
-            self.warn("没有找到录像", f"{folder} 里没有找到视频、TIFF 或图像序列。")
+            self.warn(tr("没有找到录像"), tr(f"{folder} 里没有找到视频、TIFF 或图像序列。"))
             return 0
         self.base, self.design_path = folder, None
         self._fill([(f, g, r, "", "") for f, g, r in table[["file", "group", "replicate"]].itertuples(index=False)])
         self._suggest_out(folder)
-        self.status.setText(f"找到 {len(table)} 个录像。请检查“组”和“重复”两列，然后开始。")
+        self.status.setText(tr(f"找到 {len(table)} 个录像。请检查“组”和“重复”两列，然后开始。"))
         return len(table)
 
     def load_design(self, path: str | Path) -> int:
         try:
             d = Design.load(path)
         except DesignError as e:
-            self.warn("设计表有误", str(e))
+            self.warn(tr("设计表有误"), str(e))
             return 0
         self.base, self.design_path = Path(path).parent, Path(path)
         self._extra = {r.index: (r.settings, r.meta) for r in d.rows}
@@ -180,7 +181,7 @@ class BatchWindow(QWidget):
                          f"{r.frame_interval_s * 1000:g}" if r.frame_interval_s else ""))  # fmt: skip
         self._fill(rows)
         self._suggest_out(self.base)
-        self.status.setText(f"设计表：{len(rows)} 个文件，{len(d.groups)} 组。")
+        self.status.setText(tr(f"设计表：{len(rows)} 个文件，{len(d.groups)} 组。"))
         return len(rows)
 
     def _fill(self, rows: list[tuple[str, str, str, str, str]]) -> None:
@@ -218,7 +219,7 @@ class BatchWindow(QWidget):
         return d
 
     def _save_design(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "保存设计表", str((self.base or Path.home()) / "design.csv"), "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("保存设计表"), str((self.base or Path.home()) / "design.csv"), "CSV (*.csv)")
         if path:
             self.save_design(path)
 
@@ -228,7 +229,7 @@ class BatchWindow(QWidget):
         if self.base is not None:
             frame["file"] = [Path(os.path.relpath(f, Path(path).parent)).as_posix() for f in frame["file"]]
         frame.to_csv(path, index=False, encoding="utf-8-sig")
-        self.status.setText(f"设计表已保存：{path}（可以用 Excel 编辑，或用命令 vexel batch run 运行）")
+        self.status.setText(tr(f"设计表已保存：{path}（可以用 Excel 编辑，或用命令 vexel batch run 运行）"))
         return Path(path)
 
     def _suggest_out(self, folder: Path) -> None:
@@ -237,7 +238,7 @@ class BatchWindow(QWidget):
         self.out_edit.setText(str(base / f"vexel_batch_{stamp}"))
 
     def _choose_out(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择输出文件夹（新的空文件夹，或要继续的批量结果）")
+        folder = QFileDialog.getExistingDirectory(self, tr("选择输出文件夹（新的空文件夹，或要继续的批量结果）"))
         if folder:
             self.out_edit.setText(folder)
 
@@ -260,13 +261,13 @@ class BatchWindow(QWidget):
         try:
             design = self.design()
         except DesignError as e:
-            self.warn("表格有误", str(e))
+            self.warn(tr("表格有误"), str(e))
             return False
         if not self.out_edit.text().strip():
-            self.warn("没有输出文件夹", "请选择保存结果的文件夹。")
+            self.warn(tr("没有输出文件夹"), tr("请选择保存结果的文件夹。"))
             return False
         for i in range(self.table.rowCount()):
-            self.table.item(i, 5).setText("等待")
+            self.table.item(i, 5).setText(tr("等待"))
         self.progress.setRange(0, len(design.rows))
         self.progress.setValue(0)
         self.progress.setVisible(True)
@@ -285,18 +286,18 @@ class BatchWindow(QWidget):
     def cancel(self) -> None:
         if self._worker is not None:
             self._worker.cancel()
-            self.status.setText("当前文件分析完后停止；之后用同一个输出文件夹再点“开始”会从停下的地方继续。")
+            self.status.setText(tr("当前文件分析完后停止；之后用同一个输出文件夹再点“开始”会从停下的地方继续。"))
             self.cancel_btn.setEnabled(False)
 
     def _on_message(self, text: str) -> None:
         if text.startswith("["):
-            self.status.setText("正在分析 " + text)
+            self.status.setText(tr("正在分析 ") + text)
 
     def _on_progress(self, done: int, total: int, row: int, status: str, error: str) -> None:
         self.progress.setValue(done)
         item = self.table.item(row, 5)
         if item is not None:
-            item.setText(STATUS.get(status, status) + (f"：{error[:80]}" if error else ""))
+            item.setText(tr(STATUS.get(status, status)) + (f": {error[:80]}" if error else ""))
             item.setToolTip(error)
 
     def _release(self) -> None:
@@ -316,16 +317,16 @@ class BatchWindow(QWidget):
         self.result = result
         bad = len(result.failed)
         if result.stats is None:
-            self.status.setText(f"已停止：完成 {result.n_ok} 个文件。用同一个输出文件夹再点“开始”可以继续。")
+            self.status.setText(tr(f"已停止：完成 {result.n_ok} 个文件。用同一个输出文件夹再点“开始”可以继续。"))
             return
         self.report_btn.setEnabled((result.out_dir / "report.html").exists())
-        self.status.setText(f"完成：{result.n_ok} / {len(result.outcomes)} 个文件" + (f"，{bad} 个没有完成（见状态列）" if bad else "") +
-                            f"。结果在 {result.out_dir}。")  # fmt: skip
+        self.status.setText(tr(f"完成：{result.n_ok} / {len(result.outcomes)} 个文件") + (tr(f"，{bad} 个没有完成（见状态列）") if bad else "") +
+                            tr(f"。结果在 {result.out_dir}。"))  # fmt: skip
 
     def _on_failed(self, message: str) -> None:
         self._release()
-        self.status.setText("批量分析没有完成。")
-        self.warn("批量分析出错", message)
+        self.status.setText(tr("批量分析没有完成。"))
+        self.warn(tr("批量分析出错"), message)
 
     def open_report(self) -> None:
         if self.result is not None:
@@ -340,7 +341,7 @@ class BatchWindow(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.is_running():  # the batch keeps its place; stop it first, it can be resumed later
-            self.status.setText("批量分析正在进行：先点“停止”，当前文件分析完后再关闭窗口。")
+            self.status.setText(tr("批量分析正在进行：先点“停止”，当前文件分析完后再关闭窗口。"))
             event.ignore()
             return
         super().closeEvent(event)

@@ -6,10 +6,8 @@ import re
 from pathlib import Path
 
 import numpy as np
-from qtpy.QtCore import QPointF, QRectF, Qt, QUrl
-from qtpy.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
-from qtpy.QtCore import QSize
-from qtpy.QtGui import QIcon
+from qtpy.QtCore import QPointF, QRectF, QSize, Qt, QUrl
+from qtpy.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -22,6 +20,8 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from vexel.i18n import tr
 
 ACCENT = "#2563eb"
 MUTED = "#8a8f98"
@@ -49,7 +49,7 @@ class Card(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 12)
         layout.setSpacing(2)
-        self.title = muted(title)
+        self.title = muted(tr(title))
         self.value = QLabel("–")
         self.value.setObjectName("cardValue")
         self.detail = muted("")
@@ -85,7 +85,7 @@ class Histogram(QWidget):
         v = self.values
         if v.size == 0:
             p.setPen(muted_color)
-            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "没有可显示的粒径")
+            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, tr("没有可显示的粒径"))
             return
         lo, hi = float(v.min()), float(v.max())
         if hi - lo < 1e-9:
@@ -105,7 +105,7 @@ class Histogram(QWidget):
         pen.setStyle(Qt.PenStyle.DashLine)
         p.setPen(pen)
         p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
-        label = f"均值 {mean:.4g} {self.unit}"
+        label = tr(f"均值 {mean:.4g} {self.unit}")
         if x + 150 < area.right():
             p.drawText(QRectF(x + 6, 0, 150, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
         else:
@@ -141,12 +141,12 @@ class ReviewViewer(QWidget):
         # Ignored: the label must not grow to fit its pixmap, or rescaling would loop.
         self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.image.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.image.setToolTip("点击用系统看图软件打开原图")
+        self.image.setToolTip(tr("点击用系统看图软件打开原图"))
         layout.addWidget(self.image, 1)
 
         nav = QHBoxLayout()
-        self.prev_btn = QPushButton("‹ 上一张")
-        self.next_btn = QPushButton("下一张 ›")
+        self.prev_btn = QPushButton(tr("‹ 上一张"))
+        self.next_btn = QPushButton(tr("下一张 ›"))
         self.caption = muted("")
         self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.prev_btn.clicked.connect(lambda: self.show_index(self.index - 1))
@@ -176,15 +176,15 @@ class ReviewViewer(QWidget):
         if n == 0:
             self._pixmap = None
             self.image.clear()
-            self.image.setText("没有复核图")
+            self.image.setText(tr("没有复核图"))
             self.caption.setText("")
             return
         self.index = max(0, min(index, n - 1))
         path = self.paths[self.index]
         self._pixmap = QPixmap(str(path))
         match = re.search(r"(\d+)", path.stem)
-        frame = f" · 第 {int(match.group(1))} 帧" if match else ""
-        self.caption.setText(f"{self.index + 1} / {n}{frame} · {self.legend}")
+        frame = " · " + tr(f"第 {int(match.group(1))} 帧") if match else ""
+        self.caption.setText(f"{self.index + 1} / {n}{frame} · {tr(self.legend)}")
         self._rescale()
 
     def show_image(self, path: Path, caption: str) -> None:
@@ -245,7 +245,7 @@ class CountChart(QWidget):
         text_color = self.palette().windowText().color()
         if self.k.size == 0:
             p.setPen(muted_color)
-            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "没有包裹数据")
+            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, tr("没有包裹数据"))
             return
         area = QRectF(self.rect()).adjusted(4, 40, -4, -22)  # room for the legend and bar labels
         top = max(float(self.observed.max()), float(self.expected.max()), 1e-9)
@@ -270,16 +270,20 @@ class CountChart(QWidget):
             label = f"≥{k}" if (self._folded and i == self.k.size - 1) else str(k)
             p.drawText(QRectF(cx - 30, area.bottom() + 4, 60, 16), Qt.AlignmentFlag.AlignHCenter, label)
         # legend
+        measured, expected = tr("实测"), tr("泊松预期")
+        w1, w2 = p.fontMetrics().horizontalAdvance(measured) + 4, p.fontMetrics().horizontalAdvance(expected) + 4  # English is wider
+        x2 = area.left() + 14 + w1 + 10
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(ACCENT))
         p.drawRoundedRect(QRectF(area.left(), 4, 10, 10), 2, 2)
         p.setBrush(poisson_color)
-        p.drawRoundedRect(QRectF(area.left() + 60, 4, 10, 10), 2, 2)
+        p.drawRoundedRect(QRectF(x2, 4, 10, 10), 2, 2)
         p.setPen(text_color)
-        p.drawText(QRectF(area.left() + 14, 0, 44, 18), Qt.AlignmentFlag.AlignVCenter, "实测")
-        p.drawText(QRectF(area.left() + 74, 0, 80, 18), Qt.AlignmentFlag.AlignVCenter, "泊松预期")
+        p.drawText(QRectF(area.left() + 14, 0, w1, 18), Qt.AlignmentFlag.AlignVCenter, measured)
+        p.drawText(QRectF(x2 + 14, 0, w2, 18), Qt.AlignmentFlag.AlignVCenter, expected)
         p.setPen(muted_color)
-        p.drawText(QRectF(area.right() - 160, 0, 160, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "横轴：每滴细胞数")
+        axis_left = x2 + 14 + w2 + 10
+        p.drawText(QRectF(axis_left, 0, max(0.0, area.right() - axis_left), 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tr("横轴：每滴细胞数"))
 
 
 class ScatterChart(QWidget):
@@ -311,7 +315,7 @@ class ScatterChart(QWidget):
         text_color = self.palette().windowText().color()
         if self.x.size == 0:
             p.setPen(muted_color)
-            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "没有荧光数据")
+            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, tr("没有荧光数据"))
             return
         area = QRectF(self.rect()).adjusted(40, 22, -8, -22)
         ys = self.y if self.threshold is None else np.append(self.y, self.threshold)
@@ -340,14 +344,14 @@ class ScatterChart(QWidget):
             p.setPen(pen)
             a, b = to_px(x0, self.threshold), to_px(x1, self.threshold)
             p.drawLine(a, b)
-            p.drawText(QRectF(b.x() - 150, b.y() - 18, 150, 16), Qt.AlignmentFlag.AlignRight, f"阈值 {self.threshold:.4g}")
+            p.drawText(QRectF(b.x() - 150, b.y() - 18, 150, 16), Qt.AlignmentFlag.AlignRight, tr(f"阈值 {self.threshold:.4g}"))
         p.setPen(muted_color)
-        p.drawText(QRectF(0, 0, 200, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "纵轴：荧光强度")
+        p.drawText(QRectF(0, 0, 200, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr("纵轴：荧光强度"))
         p.drawText(QRectF(0, area.top() - 2, 36, 16), Qt.AlignmentFlag.AlignRight, f"{y1:.3g}")
         p.drawText(QRectF(0, area.bottom() - 14, 36, 16), Qt.AlignmentFlag.AlignRight, f"{y0:.3g}")
         bottom = QRectF(area.left(), area.bottom() + 4, area.width(), 18)
         p.drawText(bottom, Qt.AlignmentFlag.AlignLeft, f"{x0:.4g}")
-        p.drawText(bottom, Qt.AlignmentFlag.AlignHCenter, "横轴：粒径")
+        p.drawText(bottom, Qt.AlignmentFlag.AlignHCenter, tr("横轴：粒径"))
         p.drawText(bottom, Qt.AlignmentFlag.AlignRight, f"{x1:.4g} {self.x_unit}")
 
 

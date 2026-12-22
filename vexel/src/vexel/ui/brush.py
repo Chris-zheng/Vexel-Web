@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.i18n import tr
 from vexel.ui.review import Canvas
 from vexel.ui.widgets import heading, muted
 
@@ -79,7 +80,7 @@ class BrushWindow(QMainWindow):
         self.model: Any = None
         self.frame = 0
         self.warn = lambda title, text: QMessageBox.warning(self, title, text)
-        self.setWindowTitle(f"Vexel · 画笔训练 · {self.path.name}")
+        self.setWindowTitle(tr(f"Vexel · 画笔训练 · {self.path.name}"))
         self.resize(1180, 760)
         self._build()
         self.show_frame(0)
@@ -88,30 +89,30 @@ class BrushWindow(QMainWindow):
         central = QWidget()
         v = QVBoxLayout(central)
         v.setContentsMargins(16, 12, 16, 12)
-        v.addWidget(heading("用画笔告诉 Vexel 哪里是液滴、哪里是背景"))
-        v.addWidget(muted("在液滴内部画几笔（蓝），在背景、流道壁、液滴之间的空隙画几笔（橙）。每画一笔，当前帧马上显示识别效果："
-                          "蓝色深浅是“是液滴”的把握，红线是由此得到的轮廓。哪里错了就在哪里补一笔；可以在几帧上画。"))  # fmt: skip
+        v.addWidget(heading(tr("用画笔告诉 Vexel 哪里是液滴、哪里是背景")))
+        v.addWidget(muted(tr("在液滴内部画几笔（蓝），在背景、流道壁、液滴之间的空隙画几笔（橙）。每画一笔，当前帧马上显示识别效果："
+                          "蓝色深浅是“是液滴”的把握，红线是由此得到的轮廓。哪里错了就在哪里补一笔；可以在几帧上画。")))  # fmt: skip
         tools = QHBoxLayout()
         self.group = QButtonGroup(self)
         self.brush_buttons = {}
         for cls, name in ((1, "液滴画笔"), (2, "背景画笔"), (0, "橡皮")):
-            b = QPushButton(name)
+            b = QPushButton(tr(name))
             b.setCheckable(True)
             self.group.addButton(b)
             self.brush_buttons[cls] = b
             tools.addWidget(b)
         self.brush_buttons[1].setChecked(True)
-        tools.addWidget(QLabel("笔刷"))
+        tools.addWidget(QLabel(tr("笔刷")))
         self.size_spin = QSpinBox()
         self.size_spin.setRange(1, 40)
         self.size_spin.setValue(4)
         self.size_spin.setSuffix(" px")
         tools.addWidget(self.size_spin)
-        self.preview_check = QCheckBox("显示识别效果")
+        self.preview_check = QCheckBox(tr("显示识别效果"))
         self.preview_check.setChecked(True)
         self.preview_check.toggled.connect(lambda _on: self.render())
         tools.addWidget(self.preview_check)
-        clear = QPushButton("清除本帧笔画")
+        clear = QPushButton(tr("清除本帧笔画"))
         clear.clicked.connect(self.clear_frame)
         tools.addWidget(clear)
         tools.addStretch(1)
@@ -125,14 +126,14 @@ class BrushWindow(QMainWindow):
         self.slider.setRange(0, self.n_frames - 1)
         self.slider.valueChanged.connect(self.show_frame)
         self.frame_label = muted("")
-        nav.addWidget(QLabel("帧"))
+        nav.addWidget(QLabel(tr("帧")))
         nav.addWidget(self.slider, 1)
         nav.addWidget(self.frame_label)
         v.addLayout(nav)
         bottom = QHBoxLayout()
-        self.status = muted("先在一个液滴里画一笔，再在背景上画一笔。")
+        self.status = muted(tr("先在一个液滴里画一笔，再在背景上画一笔。"))
         bottom.addWidget(self.status, 1)
-        self.done_btn = QPushButton("完成，用于分析")
+        self.done_btn = QPushButton(tr("完成，用于分析"))
         self.done_btn.setObjectName("primary")
         self.done_btn.clicked.connect(self.finish)
         bottom.addWidget(self.done_btn)
@@ -211,9 +212,9 @@ class BrushWindow(QMainWindow):
             except ValueError as e:
                 self.status.setText(str(e))
         if self.model is None:
-            self.status.setText("液滴和背景都至少画一笔。" if not (c[1] and c[2]) else self.status.text())
+            self.status.setText(tr("液滴和背景都至少画一笔。") if not (c[1] and c[2]) else self.status.text())
         else:
-            self.status.setText(f"已用 {len(arrays['frames'])} 帧上的 {c[1] + c[2]} 个像素训练。检查红线是否套准每个液滴；不对的地方补一笔。")
+            self.status.setText(tr(f"已用 {len(arrays['frames'])} 帧上的 {c[1] + c[2]} 个像素训练。检查红线是否套准每个液滴；不对的地方补一笔。"))
         self._update_buttons()
         self._frame_text()
         self.render()
@@ -257,7 +258,7 @@ class BrushWindow(QMainWindow):
 
     def _frame_text(self) -> None:
         painted = sum(1 for s in self.strokes.values() if (s > 0).any())
-        self.frame_label.setText(f"第 {self.frame} 帧 / {self.n_frames}（已在 {painted} 帧上画）")
+        self.frame_label.setText(tr(f"第 {self.frame} 帧 / {self.n_frames}（已在 {painted} 帧上画）"))
 
     def _update_buttons(self) -> None:
         self.done_btn.setEnabled(self.model is not None)
@@ -274,7 +275,7 @@ class BrushWindow(QMainWindow):
         sha = save_training(path, frames, {t: self.strokes[t] for t in frames}, CLASSES)
         self.training = (str(path), sha)
         self.trained.emit(str(path), sha, len(frames))
-        self.status.setText(f"已保存训练文件 {path}")
+        self.status.setText(tr(f"已保存训练文件 {path}"))
         self.close()
         return self.training
 

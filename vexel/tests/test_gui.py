@@ -488,9 +488,11 @@ def test_review_window_edits_cell_positions_and_their_count(app, hard_run, tmp_p
 def test_review_button_on_results(window, hard_run):
     window.load_results(hard_run)
     assert window.review_btn.isVisibleTo(window)
-    window.open_review()
-    assert window.review_window.isVisible()
-    window.review_window.close()
+    window.open_review()  # UI4: a page of the image area (图像 | 图表 | 复核), not a window of its own
+    assert window.stack.currentWidget() is window.review_page and window.review_window.isVisibleTo(window)
+    assert window.page_buttons["review"].isChecked()
+    window.show_page("charts")
+    assert window.stack.currentIndex() == 1 and not window.page_buttons["review"].isChecked()
 
 
 # -- brush training and the guide ---------------------------------------------------------------
@@ -551,30 +553,38 @@ def test_main_window_uses_brush_training(window, droplet_dataset, tmp_path):
     window.seg_combo.setCurrentIndex(0)
 
 
-def test_guide_leads_a_new_user_through_an_analysis(app, tmp_path):
+def test_steps_lead_a_new_user_through_an_analysis(app, tmp_path, monkeypatch):
+    """UI4: the guide bar is gone; the five steps lead instead. Empty window → 示例数据 → ② 预处理 →
+    ③ 分析 (下一步 waits for a tile, then runs every frame) → ④ 结果 → ⑤ 报告."""
     from vexel.ui.main_window import MainWindow
 
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
     w = MainWindow()
     w.warn = lambda *a: pytest.fail(f"unexpected warning {a}")
-    w.sample_dir = tmp_path / "sample"
-    w.settings.setValue("guide_hidden", "false")
-    w.show_guide()
-    steps = [w.guide.step]
-    w.guide.buttons[0].click()  # 试用示例数据
-    steps.append(w.guide.step)
-    assert (tmp_path / "sample" / "droplets.ome.tif").exists()
-    w.guide.buttons[0].click()  # 快速预览
+    w.show()
+    app.processEvents()
+    assert w.empty_state.isVisible() and not w.nav_bar.isVisible()
+    assert w.steps.is_locked("analysis") and "先打开" in w.steps.button("analysis").toolTip()
+    assert w.open_sample()
+    assert w.path is not None and w.path.exists() and w.path.parent == tmp_path / "home" / "samples"
+    assert w.steps.current() == "prep" and w.nav_bar.isVisible() and w.frame_view.n_frames == 40
+    w.go_step(1)
+    assert w.steps.current() == "analysis"
+    assert not w.next_btn.isEnabled() and "图标" in w.next_btn.toolTip()  # nothing chosen yet
+    w.workflow_tiles.tiles["size"].click()
+    assert w.next_btn.isEnabled() and w.next_btn.text() == "运行 ›"
+    assert w.steps.is_locked("results") and w.steps.is_locked("report")
+    w.go_step(1)  # runs every frame
+    assert w.is_running() and w.steps.is_locked("prep")
     wait_until_idle(w)
-    steps.append(w.guide.step)
-    w.guide.buttons[0].click()  # 开始分析
-    steps.append(w.guide.step)
-    wait_until_idle(w)
-    steps.append(w.guide.step)
-    assert steps[:4] == ["data", "preview", "check", "running"] and steps[4] in ("done", "review")
-    w.hide_guide()
-    assert not w.guide.isVisible() and w.settings.value("guide_hidden") == "true"
-    w.show_guide()
-    assert w.guide.isVisibleTo(w)
+    assert w.steps.current() == "results" and w.run_dir is not None and not w._preview
+    assert not w.steps.is_locked("report") and w.stack.currentIndex() == 1  # 图表
+    assert w.frame_view.outlines_in_frame() >= 0
+    w.go_step(1)
+    assert w.steps.current() == "report" and w.report_step.preview_btn.isEnabled()
+    out = w.export_table(tmp_path / "droplets.csv")
+    assert out is not None and out.read_text().startswith("track_id")
+    assert w._reported and w._step_status()["report"] == "done"
     _dispose(w)
 
 
@@ -1380,6 +1390,21 @@ def test_sem_window_in_english(tmp_path):
     assert not left, "\n".join(left[:30])
 
 
+def test_droplet_window_in_english(tmp_path):
+    """Every visible text of the droplet window — preview and run, charts, the review page, the
+    live monitor, batch analysis and brush training — is English (UI4)."""
+    import os
+    import subprocess
+    import sys
+
+    helper = Path(__file__).parent / "helpers" / "droplet_english_ui.py"
+    env = dict(os.environ, VEXEL_HOME=str(tmp_path / "home"))
+    r = subprocess.run([sys.executable, "-W", "ignore", str(helper), str(tmp_path)], capture_output=True, text=True, timeout=900, env=env)
+    left = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert not left, "\n".join(left[:30])
+
+
 def test_language_setting(tmp_path, monkeypatch):
     from vexel import i18n
 
@@ -1507,18 +1532,22 @@ def test_sem_saturation_is_a_warning_not_a_red_overlay(app, tmp_path, monkeypatc
 
 
 def test_droplet_window_asks_only_for_data_first(window, droplet_dataset, app):
+    """Before data only the empty image area (打开… · 示例数据) and the greyed steps show (UI4)."""
     window.show()
     app.processEvents()
-    assert not window.settings_box.isVisible() and not window.analyse_box.isVisible() and not window.plan_box.isVisible()
-    assert not window.live_btn.isVisible() and not window.batch_btn.isVisible()
+    assert window.empty_state.isVisible() and not window.step_pages.isVisible() and not window.nav_bar.isVisible()
+    assert all(window.steps.is_locked(k) for k in ("prep", "analysis", "results", "report"))
     from qtpy.QtWidgets import QMenu
 
     menu_items = [a.text() for m in window.menuBar().findChildren(QMenu) for a in m.actions()]
     assert any(t.startswith("在线监控") for t in menu_items) and any(t.startswith("批量分析") for t in menu_items)
-    assert _visible_controls(window) <= 6
+    assert _visible_controls(window) <= 8  # the shell's toolbar, 打开… and the four greyed step rows (荧光: 13)
     assert window.open_path(droplet_dataset / "droplets.ome.tif")
     app.processEvents()
-    assert window.settings_box.isVisible() and window.analyse_box.isVisible() and window.plan_box.isVisible()
+    assert window.step_pages.isVisible() and window.steps.current() == "prep" and window.pixel_edit.isVisible()
+    window.open_step("analysis")
+    app.processEvents()
+    assert window.workflow_tiles.isVisible() and window.run_btn.isVisible() and window.seg_combo.isVisible()
 
 
 def test_sem_large_image_measures_in_the_background_and_reuses_results(app, tmp_path, monkeypatch):
@@ -1576,10 +1605,12 @@ def test_feature_audit_previews_are_hidden(app, tmp_path, monkeypatch):
     w._set_ready(True)
     w.show()
     app.processEvents()
-    assert not w.fluo_check.isVisible()
+    fluo_tiles = [b for k, b in w.workflow_tiles.tiles.items() if k.startswith("fluo")]
+    assert fluo_tiles and all(b.isHidden() for b in fluo_tiles)  # 阴阳性判读 is a preview
     w.fluo_check.setChecked(True)  # e.g. a plan for two-channel data
     app.processEvents()
-    assert w.fluo_check.isVisible() and "预览" in w.fluo_check.text()
+    tile = w.workflow_tiles.tiles["fluo"]
+    assert not tile.isHidden() and "预览" in tile.toolTip() and "预览" in w.fluo_check.text()
     _dispose(w)
     s = SemWindow()
     listed = [s.recipe.itemData(i) for i in range(s.recipe.count())]

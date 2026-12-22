@@ -3,9 +3,9 @@ five steps, 上一步 / 跳过此步 / 下一步, the layer panel open by defaul
 start, the same side-panel width. What only the analysis or the preset workflows change is left to
 each module.
 
-What is not unified yet is marked ``xfail`` with the step (UI2 … UI6) that does it; each step turns
+What is not unified yet is marked ``xfail`` with the step that does it (``_params``); each step turns
 its marks into passes. ``strict=True``: a mark that starts passing fails the run, so it is removed
-when its step lands.
+when its step lands. Since UI4 every module passes every column.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def window(app, request):
     w.close()
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_five_steps_with_the_same_names(window):
     from vexel.ui.shell.steps import STEP_KEYS, step_name
 
@@ -87,13 +87,13 @@ def test_five_steps_with_the_same_names(window):
         assert STEP_NAMES[i] in text and "①②③④⑤"[i] in text
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_back_skip_next_under_the_steps(window):
     for name, text in (("prev_btn", "上一步"), ("skip_btn", "跳过"), ("next_btn", "下一步")):
         assert text in getattr(window, name).text()
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_layer_panel_open_by_default(window):
     from vexel.ui.layer_panel import LayerDock
 
@@ -101,7 +101,7 @@ def test_layer_panel_open_by_default(window):
     assert docks and docks[0].isVisible()
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_side_panel_width_is_the_same(window):
     panel = _step_panel(window)
     assert panel is not None
@@ -109,18 +109,18 @@ def test_side_panel_width_is_the_same(window):
     assert side.minimumWidth() == side.maximumWidth() == 390  # zh; 450 in English
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_same_menus_in_the_same_order(window):
     assert [a.text() for a in window.menuBar().actions()] == ["文件", "编辑", "视图", "帮助"]
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_file_menu_starts_with_open(window):
     first = next(a for a in window.menuBar().actions()[0].menu().actions() if not a.isSeparator())
     assert first.text() == "打开…" and first.shortcut().toString() == "Ctrl+O"
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_toolbar_starts_with_open(window):
     from qtpy.QtWidgets import QToolBar
 
@@ -136,7 +136,7 @@ def _menu(window, title: str):
     return next(a.menu() for a in window.menuBar().actions() if a.text() == title)
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_shared_menu_items_in_their_places(window):
     file_items, edit_items = _items(_menu(window, "文件")), _items(_menu(window, "编辑"))
     assert file_items[0] == "打开…" and file_items[-1] == "关闭窗口"
@@ -148,7 +148,7 @@ def test_shared_menu_items_in_their_places(window):
     assert _items(_menu(window, "帮助")) == ["快捷键速查…", "示例数据", "AI 规划服务…", "诊断包…", "English"]
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_same_shortcuts(window):
     from qtpy.QtGui import QKeySequence
 
@@ -161,14 +161,14 @@ def test_same_shortcuts(window):
     assert keys("视图", "适应窗口") == ["Ctrl+0"]
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_empty_window_offers_open_and_sample(window):
     empty = window.empty_state
     assert empty.isVisible() and empty.open_btn.text() == "打开…" and "示例数据" in empty.sample_link.text()
     assert window.acceptDrops()
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_sample_data_opens_and_a_dropped_file_opens(window, app, tmp_path, monkeypatch):
     from qtpy.QtCore import QMimeData, QPoint, Qt, QUrl
     from qtpy.QtGui import QDropEvent
@@ -200,12 +200,12 @@ def _one(w, cls):
     return found[0]
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_workflows_are_icon_tiles_with_describe_last(window):
     from vexel.ui.shell.pages import DESCRIBE, DescribeBox, RecipeTiles
 
     tiles = _one(window, RecipeTiles)
-    assert len(tiles.tiles) >= 5 and all(not b.icon().isNull() for b in tiles.tiles.values())
+    assert len(tiles.tiles) >= 2 and all(not b.icon().isNull() for b in tiles.tiles.values())
     assert tiles.describe is not None and tiles.describe.text().startswith(DESCRIBE) and "用文字描述" in tiles.describe.text()
     positions = [tiles.grid.getItemPosition(tiles.grid.indexOf(b))[:2] for b in [*tiles.tiles.values(), tiles.describe]]
     last = max(r * tiles.columns + c for r, c in positions[:-1])
@@ -217,7 +217,7 @@ def test_workflows_are_icon_tiles_with_describe_last(window):
     assert not box.isHidden() and box.plan_btn.objectName() == "primary"
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_one_model_row_with_manage(window):
     from vexel.ui.shell.pages import ModelRow
 
@@ -225,7 +225,7 @@ def test_one_model_row_with_manage(window):
     assert row.manage_btn.text() == "管理…" and row.manage_btn.toolTip()  # the drop-down fills once there is an image
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_run_row_with_the_primary_run_button(window):
     from vexel.ui.shell.pages import RunRow
 
@@ -233,7 +233,7 @@ def test_run_row_with_the_primary_run_button(window):
     assert row.run_btn.text() == "运行" and row.run_btn.objectName() == "primary"
 
 
-@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+@pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_report_step_preview_and_the_same_exports(window):
     from vexel.ui.shell.pages import ExportStep
 

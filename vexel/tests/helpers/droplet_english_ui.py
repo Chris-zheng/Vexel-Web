@@ -1,0 +1,84 @@
+"""Open the droplet window in English, preview and run a sample recording with each analysis, open
+the charts, the review page and the windows opened from here (在线监控, 批量分析, 画笔训练), and
+print every visible text that still contains Chinese (one per line), then every text that had no
+translation. Run in its own process: the language is chosen at import."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["VEXEL_LANG"] = "en"
+os.environ["VEXEL_OFFLINE"] = "1"
+
+from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).parent))
+from fluo_english_ui import texts  # noqa: E402
+
+from vexel.i18n import CJK, missing  # noqa: E402
+
+
+def _wait(app, w) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.timeout.connect(lambda: None if w.is_running() else loop.quit())
+    timer.start(50)
+    loop.exec()
+    app.processEvents()
+
+
+def main(folder: str) -> int:
+    from vexel.packs.droplet.record import sample
+    from vexel.ui.droplet.window import DropletWindow
+
+    app = QApplication.instance() or QApplication([])
+    path = sample(Path(folder))
+    w = DropletWindow()
+    w.show()
+    seen = texts(w) + [w.statusBar().currentMessage()]
+    w._ask_load_earlier = lambda text: seen.append(text) or False  # type: ignore[method-assign]
+    w.open_path(path)
+    w.adv_toggle.setChecked(True)
+    seen += texts(w)
+    for key in ("size", "cells"):
+        w.choose_workflow(key)
+        w.open_step("analysis")
+        seen += texts(w)
+        w.start(preview=True)
+        _wait(app, w)
+        seen += texts(w) + [w.status.text()]
+        w.show_page("image")
+        seen += texts(w)
+    w.go_step(1)  # on ④ 结果: nothing pending
+    w.open_step("analysis")
+    w.go_step(1)  # 运行 › : every frame
+    _wait(app, w)
+    seen += texts(w) + [w.status.text(), w.statusBar().currentMessage()]
+    w.open_step("report")
+    seen += texts(w)
+    w.open_review()
+    app.processEvents()
+    seen += texts(w)
+    w.open_live()
+    seen += texts(w.live_window)
+    w.open_batch()
+    seen += texts(w.batch_window)
+    w.seg_combo.setCurrentIndex(w.seg_combo.findData("brush"))
+    app.processEvents()
+    if getattr(w, "brush_window", None) is not None:
+        seen += texts(w.brush_window)
+    w.close()
+    bad = sorted({t for t in seen if t and CJK.search(t) and t != "中文"})  # 帮助 → 中文: the language's own name
+    for t in bad:
+        print(repr(t))
+    for t in sorted(missing()):
+        print("MISSING", repr(t))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

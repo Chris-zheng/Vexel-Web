@@ -1,6 +1,7 @@
 """Icons for the ready-made workflows: SEM presets (the kind of image each one is for, in grey, with
 what it measures drawn over it in colour) and the fluorescence workflows (``fluo_<key>``: cells on a
-dark field in their stain colours), so a person sees at a glance which to pick.
+dark field in their stain colours) and the droplet workflows (``droplet_<key>``: droplets in a
+channel), so a person sees at a glance which to pick.
 
 Painted with QPainter in a 64 x 64 frame (no image files); ``recipe_icon(name)`` is cached.
 """
@@ -401,6 +402,58 @@ def _fluo_coloc(p: QPainter) -> None:
     _arrow(p, (10, 56), (54, 56))
 
 
+_DROPS = [(12, 32), (32, 32), (52, 32)]  # droplets in a horizontal channel, 9 px radius
+
+
+def _channel(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), _grey(40))
+    p.fillRect(QRectF(0, 20, 64, 24), _grey(105))
+    p.setPen(_pen(_grey(160), 1.0))
+    p.drawLine(QPointF(0, 20), QPointF(64, 20))
+    p.drawLine(QPointF(0, 44), QPointF(64, 44))
+
+
+def _drop(p: QPainter, x: float, y: float, fill: QColor | None = None, ring: QColor = RED) -> None:
+    if fill is not None:
+        _blob(p, x, y, 8.5, fill, 200)
+    else:
+        _blob(p, x, y, 8.5, _grey(150))
+    _ring(p, x, y, 9.5, ring, 1.3)
+
+
+def _droplet_size(p: QPainter) -> None:
+    _channel(p)
+    for x, y in _DROPS:
+        _drop(p, x, y)
+    _arrow(p, (23, 54), (41, 54))
+
+
+def _cells_in(p: QPainter, x: float, y: float, n: int) -> None:
+    for dx, dy in [(-3, -2), (3, 2), (2, -4)][:n]:
+        _blob(p, x + dx, y + dy, 2.0, _grey(30))
+
+
+def _droplet_cells(p: QPainter) -> None:
+    _channel(p)
+    for (x, y), n in zip(_DROPS, (0, 1, 2)):
+        _drop(p, x, y)
+        _cells_in(p, x, y, n)
+    _ring(p, 32, 32, 4.5, YELLOW, 1.1)
+
+
+def _droplet_fluo(p: QPainter) -> None:
+    _channel(p)
+    for (x, y), on in zip(_DROPS, (True, False, True)):
+        _drop(p, x, y, GREEN if on else _grey(70), YELLOW if on else _grey(160))
+
+
+def _droplet_fluo_cells(p: QPainter) -> None:
+    _channel(p)
+    for (x, y), on, n in zip(_DROPS, (True, False, True), (1, 0, 2)):
+        _drop(p, x, y, GREEN if on else _grey(70), YELLOW if on else _grey(160))
+        _cells_in(p, x, y, n)
+
+
 _PAINTERS: dict[str, Callable[[QPainter], None]] = {
     "lines": _lines, "holes": _holes, "particles": _particles, "pores": _pores, "fibres": _fibres, "traces": _traces,
     "layers": _layers, "profile": _profile, "nested": _nested, "tip": _tip,
@@ -408,6 +461,7 @@ _PAINTERS: dict[str, Callable[[QPainter], None]] = {
     "particles_spheres": _particles_spheres,
     "fluo_nuclei": _fluo_nuclei, "fluo_cells": _fluo_cells, "fluo_positivity": _fluo_positivity, "fluo_translocation": _fluo_translocation,
     "fluo_spots": _fluo_spots, "fluo_viability": _fluo_viability, "fluo_coloc": _fluo_coloc,
+    "droplet_size": _droplet_size, "droplet_cells": _droplet_cells, "droplet_fluo": _droplet_fluo, "droplet_fluo_cells": _droplet_fluo_cells,
 }  # fmt: skip
 
 

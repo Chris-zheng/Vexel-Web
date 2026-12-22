@@ -37,9 +37,19 @@
   - 分割模型 is one drop-down with 管理… beside it. In 荧光细胞 the drop-down (自动 · 经典方法 · InstanSeg · StarDist · CellSAM) moved here from the expert settings, and 管理… opens the CellSAM settings; in SEM 管理… opens the model list.
   - 运行 is the primary button in both.
   - ⑤ 报告 in both: one line on what the report holds, 预览报告 (opens the HTML report in the browser) and 导出报告… · 导出表格… · 导出标注图…. A preview does not tick ⑤ in 荧光细胞; an export does.
+- 液滴 now uses the same window shell as SEM and 荧光细胞:
+  - The image area shows the recording frame by frame, with a frame slider under it. After a preview or run, every frame shows its droplet outlines, the flagged droplets (orange) and the counting line (dashed). Each is a layer in the 图层 panel with its own eye; 标注 (H) on the toolbar hides the outlines.
+  - 图像 | 图表 | 复核 at the top of the image area: 图表 is the results dashboard (cards, review images, flagged droplets, distributions); 复核 is the review and correction page (after a full run), no longer a separate window. The layer panel folds while 复核 shows and comes back after; the review's 上一帧 · 下一帧 · 放大选中 moved under its image.
+  - The five steps on the right: ① 导入; ② 预处理 (calibration, flow direction, channel height, droplet channel; can be skipped); ③ 分析; ④ 结果 (summary line, notes, 复核与纠错…, 打开结果文件夹); ⑤ 报告 (预览报告, then 导出报告… · 导出表格… · 导出标注图…). ④ waits for a run; ⑤ needs a full run, not a preview.
+  - ③ 分析: what to measure is four icon tiles (液滴尺寸, 包裹计数, 阴阳性判读, 包裹 + 荧光; the fluorescence ones are still previews), with ✦ 用文字描述 last for the automatic planner. Droplet detection (自动（找圆）, 画笔训练, imported models) is one drop-down with 训练… and 管理…; then 高级设置, 预览 (first 200 frames, not saved) and 运行. 下一步 reads 运行 › once a tile is chosen.
+  - The guide bar is gone: the steps lead a new user, and 帮助 → 示例数据 opens a sample recording.
+  - Reopening a recording analysed before asks 加载上次结果 or 从零开始.
+  - The menus match the other windows. 文件: 打开…, 图像序列文件夹…, 打开已有结果…, 在线监控…, 批量分析…, 模型…, 关闭窗口. 视图: 图层面板, 适应窗口, 比例尺, 外观, 图像 / 图表 / 复核 (Ctrl+1–3), 质控与审计. Plus 编辑 and 帮助.
+  - With the interface in English, the droplet window, the review page, the live monitor, batch analysis and brush training are English too.
 - Zeiss CZI, Nikon ND2 and Leica LIF: the readers are now an optional extra, `fluo-formats`, locked in `uv.lock` (`uv sync --extra fluo-formats`, or add `fluo-formats` to the extras when installing the wheel).
 
 **Development**
+- UI4: the droplet window is `vexel.ui.droplet.window.DropletWindow`, split into `common`, `frames` (`FrameView`, `FrameBar`), `dashboard`, `settings`, `run` and `steps`; `vexel.ui.main_window.MainWindow` is an alias. `ModelRow.add` puts a module button in the row; `recipe_icons` has `droplet_<workflow>` icons. Tests answer the load-earlier question with 从零开始 (`tests/conftest.py`); the conformance test has no xfail left. `tests/helpers/droplet_english_ui.py` checks the English interface. Tests restore VEXEL_PREVIEW after each test (`vexel gui --preview` set it for the rest of the run).
 - UI3: `vexel.ui.shell.pages` (`RecipeTiles`, `DescribeBox`, `ModelRow`, `RunRow`, `ExportStep`); the windows keep their attribute names as aliases. `vexel.packs.fluo.goal.workflow_from_words`; `recipe_icons` has `fluo_<workflow>` icons.
 - UI2: `vexel.ui.shell.window` (`ShellMixin`: empty state, drops, 示例数据 from the module registry, 帮助, the shared 视图 order, the load-earlier question; `ShortcutSheet` lists a window's own shortcuts). `ui/fluo/steps.py` holds the 荧光 step logic.
 - UI unification (`docs/plan_ui_unification.md`) UI0–UI1: `vexel.ui.shell.steps` (`StepPanel`, `NavBar`, the five step keys and names); the SEM `WorkflowBar` is built on it (`WorkflowStep.ANALYZE` / `RESULTS`; `SEGMENT` and `MEASURE` stay as aliases). `tests/test_ui_shell_conformance.py` checks each window against the shell; what later steps unify is marked xfail (strict) with the step that does it.

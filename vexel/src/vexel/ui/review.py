@@ -36,6 +36,7 @@ from qtpy.QtWidgets import (
 
 from vexel.engine.corrections import Corrections, Edit
 from vexel.engine.review import CORRECTED_DIR, FrameInspector, rerun_with_corrections, review_adapter
+from vexel.i18n import tr
 from vexel.ui.widgets import heading, muted
 
 TOOLS = [
@@ -97,7 +98,7 @@ class Canvas(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         if self.rgb is None:
-            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, "正在载入…")
+            p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, tr("正在载入…"))
             return
         y0, x0, y1, x1 = self._region()
         crop = np.ascontiguousarray(self.rgb[y0:y1, x0:x1])
@@ -180,7 +181,7 @@ class ReviewWindow(QMainWindow):
         self._train_thread: QThread | None = None
         self._train_job: Any = None
         self.last_training: dict[str, Any] | None = None
-        self.setWindowTitle(f"Vexel · 复核与纠错 · {self.run_dir.name}")
+        self.setWindowTitle(tr(f"Vexel · 复核与纠错 · {self.run_dir.name}"))
         self.resize(1280, 820)
         self._build()
         self._fill_queue()
@@ -200,15 +201,15 @@ class ReviewWindow(QMainWindow):
         outer.setSpacing(14)
 
         left = QVBoxLayout()
-        left.addWidget(heading(f"{self.adapter.object_name}列表"))
+        left.addWidget(heading(tr(f"{self.adapter.object_name}列表")))
         self.filter_combo = QComboBox()
-        self.filter_combo.addItem("需要复核", "flagged")
-        self.filter_combo.addItem("全部", "all")
-        self.filter_combo.addItem("已修改", "edited")
+        self.filter_combo.addItem(tr("需要复核"), "flagged")
+        self.filter_combo.addItem(tr("全部"), "all")
+        self.filter_combo.addItem(tr("已修改"), "edited")
         self.filter_combo.currentIndexChanged.connect(self._fill_queue)
         left.addWidget(self.filter_combo)
         self.queue = QListWidget()
-        self.queue.setMinimumWidth(250)
+        self.queue.setMinimumWidth(210)
         self.queue.setWordWrap(True)
         self.queue.currentItemChanged.connect(lambda item, _prev: self._goto_item(item))
         left.addWidget(self.queue, 1)
@@ -219,46 +220,49 @@ class ReviewWindow(QMainWindow):
         self.tool_group = QButtonGroup(self)
         self.tool_buttons: dict[str, QPushButton] = {}
         for key, label, tip in TOOLS:
-            b = QPushButton(label)
+            b = QPushButton(tr(label))
             b.setCheckable(True)
-            b.setToolTip(tip)
+            b.setToolTip(tr(tip))
             self.tool_group.addButton(b)
             self.tool_buttons[key] = b
             tools.addWidget(b)
             b.toggled.connect(lambda on, k=key: on and self.set_tool(k))
         self.edit_target = QComboBox()
-        self.edit_target.addItem(f"改{self.adapter.object_name}轮廓", self.adapter.labels)
+        self.edit_target.addItem(tr(f"改{self.adapter.object_name}轮廓"), self.adapter.labels)
         marks = self.inspector.review.marks if self.inspector.review else None
         if marks:
-            self.edit_target.addItem("改细胞位置", marks)
-            self.edit_target.setToolTip("删除、补画、擦除、合并作用于液滴轮廓还是细胞。改细胞位置时，该液滴的细胞数随之更新；"
-                                        "改过细胞位置的帧导出训练包时也带上细胞标注")  # fmt: skip
+            self.edit_target.addItem(tr("改细胞位置"), marks)
+            self.edit_target.setToolTip(tr("删除、补画、擦除、合并作用于液滴轮廓还是细胞。改细胞位置时，该液滴的细胞数随之更新；"
+                                        "改过细胞位置的帧导出训练包时也带上细胞标注"))  # fmt: skip
         self.edit_target.setVisible(bool(marks))
         tools.addWidget(self.edit_target)
         tools.addStretch(1)
-        self.zoom_btn = QPushButton("放大选中")
+        self.zoom_btn = QPushButton(tr("放大选中"))
         self.zoom_btn.setCheckable(True)
         self.zoom_btn.setChecked(True)
-        self.zoom_btn.setToolTip("选中目标后放大到它周围；关掉则显示整帧")
+        self.zoom_btn.setToolTip(tr("选中目标后放大到它周围；关掉则显示整帧"))
         self.zoom_btn.toggled.connect(lambda _on: self._apply_zoom())
-        tools.addWidget(self.zoom_btn)
-        self.prev_btn, self.next_btn = QPushButton("◀ 上一帧"), QPushButton("下一帧 ▶")
+        self.prev_btn, self.next_btn = QPushButton(tr("◀ 上一帧")), QPushButton(tr("下一帧 ▶"))
         self.prev_btn.clicked.connect(lambda: self.show_frame(self.frame - 1))
         self.next_btn.clicked.connect(lambda: self.show_frame(self.frame + 1))
-        tools.addWidget(self.prev_btn)
-        tools.addWidget(self.next_btn)
         mid.addLayout(tools)
         self.canvas = Canvas()
         self.canvas.clicked.connect(self._on_click)
         self.canvas.circled.connect(self._on_circle)
         mid.addWidget(self.canvas, 1)
+        nav = QHBoxLayout()  # under the image, so the tool row stays narrow (the page sits in the droplet window's image area)
         self.caption = muted("")
-        mid.addWidget(self.caption)
+        self.caption.setWordWrap(True)
+        nav.addWidget(self.prev_btn)
+        nav.addWidget(self.caption, 1)
+        nav.addWidget(self.next_btn)
+        nav.addWidget(self.zoom_btn)
+        mid.addLayout(nav)
         outer.addLayout(mid, 1)
 
         right = QVBoxLayout()
-        right.addWidget(heading("选中的" + self.adapter.object_name))
-        self.sel_label = muted("在图上点一个目标，或从左侧列表选择。")
+        right.addWidget(heading(tr(f"选中的{self.adapter.object_name}")))
+        self.sel_label = muted(tr("在图上点一个目标，或从左侧列表选择。"))
         right.addWidget(self.sel_label)
         form = QFormLayout()
         self.field_widgets: dict[str, Any] = {}
@@ -268,39 +272,39 @@ class ReviewWindow(QMainWindow):
                 w.setRange(0, 999)
             else:
                 w = QComboBox()
-                w.addItem("阳性", True)
-                w.addItem("阴性", False)
-            w.setToolTip(f.help)
-            form.addRow(f.label, w)
+                w.addItem(tr("阳性"), True)
+                w.addItem(tr("阴性"), False)
+            w.setToolTip(tr(f.help))
+            form.addRow(tr(f.label), w)
             self.field_widgets[f.key] = w
         right.addLayout(form)
         row = QHBoxLayout()
-        self.set_btn = QPushButton("保存修改")
-        self.set_btn.setToolTip("把上面的值记为人工确认的结果")
+        self.set_btn = QPushButton(tr("保存修改"))
+        self.set_btn.setToolTip(tr("把上面的值记为人工确认的结果"))
         self.set_btn.clicked.connect(self.set_fields)
-        self.verify_btn = QPushButton("确认无误")
-        self.verify_btn.setToolTip("自动结果正确：标为人工确认，不再列为需要复核")
+        self.verify_btn = QPushButton(tr("确认无误"))
+        self.verify_btn.setToolTip(tr("自动结果正确：标为人工确认，不再列为需要复核"))
         self.verify_btn.clicked.connect(self.verify)
         row.addWidget(self.set_btn)
         row.addWidget(self.verify_btn)
         right.addLayout(row)
-        self.exclude_btn = QPushButton(f"排除此{self.adapter.object_name}")
-        self.exclude_btn.setToolTip("从统计中去掉整个目标（杂质、气泡、碎片等）")
+        self.exclude_btn = QPushButton(tr(f"排除此{self.adapter.object_name}"))
+        self.exclude_btn.setToolTip(tr("从统计中去掉整个目标（杂质、气泡、碎片等）"))
         self.exclude_btn.clicked.connect(self.exclude)
         right.addWidget(self.exclude_btn)
         right.addSpacing(10)
-        right.addWidget(heading("修改记录"))
+        right.addWidget(heading(tr("修改记录")))
         self.edit_list = QListWidget()
         right.addWidget(self.edit_list, 1)
-        self.undo_btn = QPushButton("撤销最后一步")
+        self.undo_btn = QPushButton(tr("撤销最后一步"))
         self.undo_btn.clicked.connect(self.undo)
         right.addWidget(self.undo_btn)
-        self.apply_btn = QPushButton("应用并重算")
+        self.apply_btn = QPushButton(tr("应用并重算"))
         self.apply_btn.setObjectName("primary")
-        self.apply_btn.setToolTip("按全部修改重新运行配方，结果写入 corrected/，原结果不变")
+        self.apply_btn.setToolTip(tr("按全部修改重新运行配方，结果写入 corrected/，原结果不变"))
         self.apply_btn.clicked.connect(self.apply)
         right.addWidget(self.apply_btn)
-        self.report_btn = QPushButton("打开修正后的报告")
+        self.report_btn = QPushButton(tr("打开修正后的报告"))
         self.report_btn.clicked.connect(self._open_report)
         self.report_btn.setVisible((self.run_dir / CORRECTED_DIR / "report.html").exists())
         right.addWidget(self.report_btn)
@@ -320,12 +324,12 @@ class ReviewWindow(QMainWindow):
         self.train_box = QWidget()
         box = QVBoxLayout(self.train_box)
         box.setContentsMargins(0, 10, 0, 0)
-        box.addWidget(heading("训练模型"))
+        box.addWidget(heading(tr("训练模型")))
         self.train_info = muted("")
         self.train_info.setWordWrap(True)
         box.addWidget(self.train_info)
         where = QHBoxLayout()
-        self.train_local_btn, self.train_online_btn = QPushButton("本机"), QPushButton("在线 GPU")
+        self.train_local_btn, self.train_online_btn = QPushButton(tr("本机")), QPushButton(tr("在线 GPU"))
         self._train_where = QButtonGroup(self)
         for b in (self.train_local_btn, self.train_online_btn):
             b.setCheckable(True)
@@ -336,18 +340,18 @@ class ReviewWindow(QMainWindow):
 
         online = cloud_possible()
         self.train_online_btn.setEnabled(online)
-        self.train_online_btn.setToolTip("在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号" if online
-                                         else "还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）")  # fmt: skip
+        self.train_online_btn.setToolTip(tr("在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号") if online
+                                         else tr("还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）"))  # fmt: skip
         self._train_where.buttonToggled.connect(lambda *_: self._update_train())
         box.addLayout(where)
-        self.train_btn = QPushButton("用修正过的帧训练")
-        self.train_btn.setToolTip("改过液滴轮廓或细胞位置的帧（连同合成图）训练一个新的液滴模型；训练完加入主窗口的分割方法，原模型不变")
+        self.train_btn = QPushButton(tr("用修正过的帧训练"))
+        self.train_btn.setToolTip(tr("改过液滴轮廓或细胞位置的帧（连同合成图）训练一个新的液滴模型；训练完加入主窗口的分割方法，原模型不变"))
         self.train_btn.clicked.connect(lambda: self.train_model())
         box.addWidget(self.train_btn)
         prow = QHBoxLayout()
         self.train_progress = QProgressBar()
         self.train_progress.setTextVisible(True)
-        self.train_cancel_btn = QPushButton("取消")
+        self.train_cancel_btn = QPushButton(tr("取消"))
         self.train_cancel_btn.clicked.connect(self.cancel_training)
         prow.addWidget(self.train_progress, 1)
         prow.addWidget(self.train_cancel_btn)
@@ -396,7 +400,7 @@ class ReviewWindow(QMainWindow):
         if running:
             return
         if n == 0:
-            self.train_info.setText("先在几帧里修正液滴轮廓或细胞位置（建议 5 帧以上，包括难的帧），再用这些帧训练。")
+            self.train_info.setText(tr("先在几帧里修正液滴轮廓或细胞位置（建议 5 帧以上，包括难的帧），再用这些帧训练。"))
             return
         key = (self._train_quality(), n)
         if self._train_estimate_cache[0] != key:
@@ -408,8 +412,8 @@ class ReviewWindow(QMainWindow):
             except Exception:  # noqa: BLE001 - an estimate must never stop training
                 text = ""
             self._train_estimate_cache = (key, text)
-        more = "" if n >= 5 else "；再多改几帧会更准"
-        self.train_info.setText(f"可以训练：{n} 帧修正过{more}" + (f" · {self._train_estimate_cache[1]}" if self._train_estimate_cache[1] else ""))
+        more = "" if n >= 5 else "；" + tr("再多改几帧会更准")
+        self.train_info.setText(tr(f"可以训练：{n} 帧修正过") + tr(more) + (f" · {self._train_estimate_cache[1]}" if self._train_estimate_cache[1] else ""))
 
     def _online_possible(self) -> bool:
         from vexel.ui.train_panel import cloud_possible
@@ -426,28 +430,28 @@ class ReviewWindow(QMainWindow):
             return None
         why = torch_missing()
         if why:
-            QMessageBox.information(self, "训练模型", why)
+            QMessageBox.information(self, tr("训练模型"), why)
             return None
         if license is None:
-            lic, ok = QInputDialog.getText(self, "训练模型", "这些图像的许可证或归属（谁的图，能否用于训练）：", text="本单位自有")
+            lic, ok = QInputDialog.getText(self, tr("训练模型"), tr("这些图像的许可证或归属（谁的图，能否用于训练）："), text=tr("本单位自有"))
             if not ok or not lic.strip():
                 return None
             license = lic.strip()
         if customer is None:
-            customer = QMessageBox.question(self, "训练模型", "这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；上传到云端训练需要该组织同意。") == QMessageBox.StandardButton.Yes
+            customer = QMessageBox.question(self, tr("训练模型"), tr("这是客户（其他组织）的图像吗？在这台电脑上训练不受影响；上传到云端训练需要该组织同意。")) == QMessageBox.StandardButton.Yes
         quality = quality or self._train_quality()
         if quality == "cloud" and not wait and not ensure_cloud(self, status=self.status.setText):
             return None
         consent = False
         if quality == "cloud" and customer:
-            consent = QMessageBox.question(self, "训练模型", "在线训练会把这些帧上传到训练服务器（训练完即删除）。该组织是否已同意？") == QMessageBox.StandardButton.Yes
+            consent = QMessageBox.question(self, tr("训练模型"), tr("在线训练会把这些帧上传到训练服务器（训练完即删除）。该组织是否已同意？")) == QMessageBox.StandardButton.Yes
             if not consent:
-                self.status.setText("没有该组织的同意，不能上传到云端；可以选本机训练")
+                self.status.setText(tr("没有该组织的同意，不能上传到云端；可以选本机训练"))
                 return None
         try:
             bundle = from_run(self.run_dir, license=license, customer=bool(customer))
         except BundleError as e:
-            self.warn("还不能训练", str(e))
+            self.warn(tr("还不能训练"), str(e))
             return None
         from vexel.train.bundle import split_run
 
@@ -457,7 +461,7 @@ class ReviewWindow(QMainWindow):
                        task=self.adapter.train_task, bundle=bundle, test=test, classical=before)  # fmt: skip
         self.train_result.hide()
         self.train_progress.setRange(0, 0)
-        self.train_progress.setFormat("准备数据…")
+        self.train_progress.setFormat(tr("准备数据…"))
         self.train_progress_row.show()
         self._train_job = job
         if wait:
@@ -475,13 +479,13 @@ class ReviewWindow(QMainWindow):
         job.failed.connect(self._train_failed, queued)
         self._train_thread.start()
         self._update_train()
-        self.train_info.setText("训练中…" + (f"（从 {ref} 继续）" if ref else "（从头训练）"))
+        self.train_info.setText(tr("训练中…") + (tr(f"（从 {ref} 继续）") if ref else tr("（从头训练）")))
         return None
 
     def cancel_training(self) -> None:
         if self._train_job is not None:
             self._train_job.cancelled = True
-            self.train_progress.setFormat("正在取消…")
+            self.train_progress.setFormat(tr("正在取消…"))
 
     def _train_log(self, line: str) -> None:
         self.status.setText(line)
@@ -489,7 +493,7 @@ class ReviewWindow(QMainWindow):
     def _train_epoch(self, k: int, n: int) -> None:
         self.train_progress.setRange(0, n)
         self.train_progress.setValue(k)
-        self.train_progress.setFormat(f"训练中：第 {k} / {n} 轮")
+        self.train_progress.setFormat(tr(f"训练中：第 {k} / {n} 轮"))
 
     def _train_finish(self) -> None:
         thread, job = self._train_thread, self._train_job
@@ -511,17 +515,17 @@ class ReviewWindow(QMainWindow):
 
         text = training_summary(res, noun="液滴", base="原来的结果", still_listed=False)
         if res.get("cost_usd") is not None:
-            text += f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"
-        self.train_result.setText(text + "。新模型已加入主窗口的分割方法，选它重新分析即可比较。")
+            text += tr(f"（Modal 费用约 {res['cost_usd']:.2f} 美元）")
+        self.train_result.setText(tr(text) + tr("。新模型已加入主窗口的分割方法，选它重新分析即可比较。"))
         self.train_result.show()
-        self.status.setText("训练完成")
+        self.status.setText(tr("训练完成"))
         self.model_trained.emit(res["ref"])
 
     def _train_failed(self, why: str) -> None:
         self._train_finish()
-        self.status.setText("训练没有完成")
+        self.status.setText(tr("训练没有完成"))
         if why != "已取消":
-            self.warn("训练没有完成", why)
+            self.warn(tr("训练没有完成"), why)
 
     # -- queue -----------------------------------------------------------------------------
 
@@ -581,16 +585,16 @@ class ReviewWindow(QMainWindow):
             rows = [r for r in rows if int(r.get("track_id", -1)) in edited]
         for r in rows:
             tid = r.get("track_id")
-            mark = "［已修改］" if tid is not None and int(tid) in edited else ""
-            why = "、".join(self.adapter.reasons.get(c, c) for c in str(r["_flag"]["reasons"]).split(";")) if r["_flag"] is not None else ""
-            text = f"{mark}{self.adapter.object_name} {int(tid) if tid is not None else ''} · 第 {r['_frame']} 帧"
-            detail = self.adapter.describe(r)
+            mark = tr("［已修改］") if tid is not None and int(tid) in edited else ""
+            why = tr("、".join(self.adapter.reasons.get(c, c) for c in str(r["_flag"]["reasons"]).split(";"))) if r["_flag"] is not None else ""
+            text = mark + tr(f"{self.adapter.object_name} {int(tid) if tid is not None else ''}").strip() + " · " + tr(f"第 {r['_frame']} 帧")
+            detail = tr(self.adapter.describe(r))
             item = QListWidgetItem(text + (f"\n{why}" if why else "") + (f"\n{detail}" if detail else ""))
             item.setData(Qt.ItemDataRole.UserRole, r)
             self.queue.addItem(item)
         self.queue.blockSignals(False)
         if mode == "flagged" and not rows:
-            self.queue.addItem(QListWidgetItem("没有需要复核的目标。选“全部”查看所有目标。"))
+            self.queue.addItem(QListWidgetItem(tr("没有需要复核的目标。选“全部”查看所有目标。")))
 
     def _goto_item(self, item: QListWidgetItem | None) -> None:
         if item is None:
@@ -612,7 +616,7 @@ class ReviewWindow(QMainWindow):
         self._labels = labels
         self._marks = marks
         self.canvas.set_image(overlay_rgb(image, labels, marks))
-        self.caption.setText(f"第 {t} 帧 / 共 {self.inspector.n_frames} 帧 · 红线为轮廓" + ("，黄圈为检出的细胞" if marks is not None else ""))
+        self.caption.setText(tr(f"第 {t} 帧 / 共 {self.inspector.n_frames} 帧") + " · " + (tr("红线为轮廓，黄圈为检出的细胞") if marks is not None else tr("红线为轮廓")))
         self.prev_btn.setEnabled(t > 0)
         self.next_btn.setEnabled(t < self.inspector.n_frames - 1)
         follow = self.selected["track_id"] if self.selected is not None else None
@@ -671,11 +675,11 @@ class ReviewWindow(QMainWindow):
             w.setEnabled(has_row)
         self.exclude_btn.setEnabled(obj is not None)
         if obj is None:
-            self.sel_label.setText("在图上点一个目标，或从左侧列表选择。")
+            self.sel_label.setText(tr("在图上点一个目标，或从左侧列表选择。"))
             return
         row = obj["row"] or {}
-        self.sel_label.setText(f"{self.adapter.object_name} {obj['track_id']} · 第 {self.frame} 帧" + (
-            f"\n{self.adapter.describe(row)}" if row else "\n（未计入统计：没有越过计数线或轨迹太短）"))  # fmt: skip
+        self.sel_label.setText(tr(f"{self.adapter.object_name} {obj['track_id']}") + " · " + tr(f"第 {self.frame} 帧") + "\n" + (
+            tr(self.adapter.describe(row)) if row else tr("（未计入统计：没有越过计数线或轨迹太短）")))  # fmt: skip
         for f in self.adapter.fields:
             w = self.field_widgets[f.key]
             value = row.get(f.shown or f.key)
@@ -690,7 +694,7 @@ class ReviewWindow(QMainWindow):
         self.tool = key
         self.canvas.drag_circles = key in ("paint", "erase")
         self._merge_first = None
-        hint = dict((k, tip) for k, _, tip in TOOLS)[key]
+        hint = tr(dict((k, tip) for k, _, tip in TOOLS)[key])
         self.status.setText(hint)
 
     def _record(self, edit: Edit) -> None:
@@ -714,14 +718,14 @@ class ReviewWindow(QMainWindow):
         if tool == "delete":
             shown = self._marks if self._cells() else self._labels
             if shown is None or not shown[int(round(np.clip(y, 0, shown.shape[0] - 1))), int(round(np.clip(x, 0, shown.shape[1] - 1)))]:
-                self.status.setText("这里没有细胞。" if self._cells() else "这里没有轮廓。")
+                self.status.setText(tr("这里没有细胞。") if self._cells() else tr("这里没有轮廓。"))
                 return
             self._record(Edit(kind="labels.delete", target=labels_ref, frame=self.frame, at=(y, x)))
             self._sync_cells([(y, x)])
         elif tool == "merge":
             if self._merge_first is None:
                 self._merge_first = (y, x)
-                self.status.setText("再点要合并的另一个目标。")
+                self.status.setText(tr("再点要合并的另一个目标。"))
                 return
             self._record(Edit(kind="labels.merge", target=labels_ref, frame=self.frame, points=[self._merge_first, (y, x)]))
             self._sync_cells([self._merge_first, (y, x)])
@@ -761,7 +765,7 @@ class ReviewWindow(QMainWindow):
             count = sum(o == d for o in owner)
             self._record(Edit(kind="table.set", target=field.target, frame=self.frame, at=(float(cy), float(cx)), values={field.key: count}))
         if done:
-            self.status.setText(f"已按标出的细胞更新细胞数（{len(done)} 个液滴）。")
+            self.status.setText(tr(f"已按标出的细胞更新细胞数（{len(done)} 个液滴）。"))
 
     def set_fields(self) -> None:
         obj = self.selected
@@ -806,10 +810,10 @@ class ReviewWindow(QMainWindow):
     def _fill_edits(self) -> None:
         self.edit_list.clear()
         for e in self.corrections.edits:
-            what = KIND_TEXT[e.kind]
+            what = tr(KIND_TEXT[e.kind])
             if e.values:
-                what += " " + "，".join(f"{k} = {v}" for k, v in e.values.items())
-            self.edit_list.addItem(f"第 {e.frame} 帧 · {what}")
+                what += " " + ", ".join(f"{k} = {v}" for k, v in e.values.items())
+            self.edit_list.addItem(tr(f"第 {e.frame} 帧") + f" · {what}")
         self.undo_btn.setEnabled(bool(self.corrections.edits))
         self.apply_btn.setEnabled(bool(self.corrections.edits) and self._thread is None)
         self.corrections.save(self.run_dir / "corrections.json")
@@ -835,7 +839,7 @@ class ReviewWindow(QMainWindow):
         self._worker.failed.connect(self._on_failed, queued)
         self.apply_btn.setEnabled(False)
         self._update_train()  # no training while the run is recomputed
-        self.status.setText("重算中…")
+        self.status.setText(tr("重算中…"))
         self._thread.start()
         return True
 
@@ -854,20 +858,20 @@ class ReviewWindow(QMainWindow):
 
     def _on_progress(self, message: str) -> None:
         if self._thread is not None:  # a late message after the result is ignored
-            self.status.setText(f"重算中：{message}")
+            self.status.setText(tr(f"重算中：{message}"))
 
     def _on_applied(self, out_dir: str) -> None:
         self._release()
         prov = json.loads((Path(out_dir) / "provenance.json").read_text(encoding="utf-8"))
         c = prov.get("corrections", {})
         missed = c.get("n_edits", 0) - c.get("n_applied", 0)
-        self.status.setText(f"已按 {c.get('n_applied', 0)} 处修改重算，结果在 {out_dir}" + (f"（{missed} 处没有找到目标）" if missed else "") + "。")
+        self.status.setText(tr(f"已按 {c.get('n_applied', 0)} 处修改重算，结果在 {out_dir}") + (tr(f"（{missed} 处没有找到目标）") if missed else "") + "。")
         self.report_btn.setVisible((Path(out_dir) / "report.html").exists())
 
     def _on_failed(self, message: str) -> None:
         self._release()
-        self.status.setText("重算未完成。")
-        self.warn("重算未完成", message)
+        self.status.setText(tr("重算未完成。"))
+        self.warn(tr("重算未完成"), message)
 
     def _open_report(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run_dir / CORRECTED_DIR / "report.html")))

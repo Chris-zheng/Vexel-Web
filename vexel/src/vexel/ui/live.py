@@ -33,6 +33,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.i18n import tr
 from vexel.ui.widgets import ACCENT, MUTED, Card, heading, muted
 
 RECIPES = [
@@ -69,11 +70,11 @@ class LineChart(QWidget):
         text = self.palette().windowText().color()
         grey = QColor(MUTED)
         p.setPen(text)
-        p.drawText(QRectF(4, 0, self.width() - 8, 18), Qt.AlignmentFlag.AlignLeft, self.title + (f"（{self.unit}）" if self.unit else ""))
+        p.drawText(QRectF(4, 0, self.width() - 8, 18), Qt.AlignmentFlag.AlignLeft, tr(self.title) + (f" ({tr(self.unit)})" if self.unit else ""))
         area = QRectF(self.rect()).adjusted(46, 24, -8, -20)
         if self.x.size == 0:
             p.setPen(grey)
-            p.drawText(area, Qt.AlignmentFlag.AlignCenter, "等待数据")
+            p.drawText(area, Qt.AlignmentFlag.AlignCenter, tr("等待数据"))
             return
         xlo, xhi = float(self.x.min()), float(self.x.max())
         if xhi <= xlo:
@@ -102,8 +103,8 @@ class LineChart(QWidget):
         p.setPen(grey)
         p.drawText(QRectF(0, area.top() - 6, 42, 14), Qt.AlignmentFlag.AlignRight, f"{yhi:.4g}")
         p.drawText(QRectF(0, area.bottom() - 8, 42, 14), Qt.AlignmentFlag.AlignRight, f"{ylo:.4g}")
-        p.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), Qt.AlignmentFlag.AlignLeft, f"第 {xlo:.0f} 帧")
-        p.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), Qt.AlignmentFlag.AlignRight, f"第 {xhi:.0f} 帧")
+        p.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), Qt.AlignmentFlag.AlignLeft, tr(f"第 {xlo:.0f} 帧"))
+        p.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), Qt.AlignmentFlag.AlignRight, tr(f"第 {xhi:.0f} 帧"))
 
 
 def overlay_rgb(image: np.ndarray, labels: np.ndarray, marks: np.ndarray | None) -> np.ndarray:
@@ -163,7 +164,7 @@ class LiveWorker(QObject):
 
 def _number(placeholder: str) -> QLineEdit:
     edit = QLineEdit()
-    edit.setPlaceholderText(placeholder)
+    edit.setPlaceholderText(tr(placeholder))
     return edit
 
 
@@ -180,7 +181,7 @@ def _value(edit: QLineEdit) -> float | None:
 class LiveWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Vexel · 在线监控")
+        self.setWindowTitle(tr("Vexel · 在线监控"))
         self.resize(1180, 820)
         self.path: Path | None = None
         self.mode: str | None = None  # "replay" or "watch"
@@ -199,7 +200,7 @@ class LiveWindow(QMainWindow):
         outer.addLayout(self._build_controls())
         body = QHBoxLayout()
         body.setSpacing(16)
-        self.frame_view = QLabel("开始后在这里显示当前帧")
+        self.frame_view = QLabel(tr("开始后在这里显示当前帧"))
         self.frame_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.frame_view.setMinimumSize(420, 220)
         self.frame_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -210,14 +211,14 @@ class LiveWindow(QMainWindow):
         body.addLayout(left, 3)
         cards = QGridLayout()
         cards.setSpacing(10)
-        self.card_fps, self.card_drop = Card("处理速度"), Card("丢帧")
-        self.card_n, self.card_d = Card("液滴数（窗口内）"), Card("平均粒径")
-        self.card_f, self.card_extra = Card("生成频率"), Card("λ / 阳性比例")
+        self.card_fps, self.card_drop = Card(tr("处理速度")), Card(tr("丢帧"))
+        self.card_n, self.card_d = Card(tr("液滴数（窗口内）")), Card(tr("平均粒径"))
+        self.card_f, self.card_extra = Card(tr("生成频率")), Card(tr("λ / 阳性比例"))
         for i, c in enumerate((self.card_fps, self.card_drop, self.card_n, self.card_d, self.card_f, self.card_extra)):
             cards.addWidget(c, i // 2, i % 2)
         right = QVBoxLayout()
         right.addLayout(cards)
-        right.addWidget(heading("报警"))
+        right.addWidget(heading(tr("报警")))
         self.alarm_list = QListWidget()
         self.alarm_list.setMinimumHeight(120)
         right.addWidget(self.alarm_list, 1)
@@ -229,8 +230,8 @@ class LiveWindow(QMainWindow):
             charts.addWidget(c)
         outer.addLayout(charts)
         bottom = QHBoxLayout()
-        self.status = muted("选择录像或采集文件夹。")
-        self.report_btn = QPushButton("打开报告")
+        self.status = muted(tr("选择录像或采集文件夹。"))
+        self.report_btn = QPushButton(tr("打开报告"))
         self.report_btn.setVisible(False)
         self.report_btn.clicked.connect(self._open_report)
         bottom.addWidget(self.status, 1)
@@ -243,14 +244,14 @@ class LiveWindow(QMainWindow):
         row = QHBoxLayout()
         col = QVBoxLayout()
         buttons = QHBoxLayout()
-        self.file_btn = QPushButton("回放录像…")
-        self.folder_btn = QPushButton("监视采集文件夹…")
+        self.file_btn = QPushButton(tr("回放录像…"))
+        self.folder_btn = QPushButton(tr("监视采集文件夹…"))
         self.file_btn.clicked.connect(self._choose_file)
         self.folder_btn.clicked.connect(self._choose_folder)
         buttons.addWidget(self.file_btn)
         buttons.addWidget(self.folder_btn)
         col.addLayout(buttons)
-        self.source_label = QLabel("未选择")
+        self.source_label = QLabel(tr("未选择"))
         self.source_label.setObjectName("fileName")
         self.source_label.setWordWrap(True)
         col.addWidget(self.source_label)
@@ -258,28 +259,28 @@ class LiveWindow(QMainWindow):
 
         form = QFormLayout()
         self.recipe_combo = QComboBox()
-        for label, name in RECIPES:
+        for label, name in [(tr(t), n) for t, n in RECIPES]:
             self.recipe_combo.addItem(label, name)
         self.speed_combo = QComboBox()
-        for label, speed in SPEEDS:
+        for label, speed in [(tr(t), v) for t, v in SPEEDS]:
             self.speed_combo.addItem(label, speed)
-        self.speed_combo.setToolTip("相对录像原始帧率的回放速度；跟不上时自动隔帧处理并记录丢帧")
-        form.addRow("分析", self.recipe_combo)
-        form.addRow("回放速度", self.speed_combo)
+        self.speed_combo.setToolTip(tr("相对录像原始帧率的回放速度；跟不上时自动隔帧处理并记录丢帧"))
+        form.addRow(tr("分析"), self.recipe_combo)
+        form.addRow(tr("回放速度"), self.speed_combo)
         row.addLayout(form, 2)
         form2 = QFormLayout()
         self.pixel_edit = _number("例如 2.0")
         self.interval_edit = _number("例如 1.0")
         self.idle_edit = _number("10")
-        self.idle_edit.setToolTip("监视文件夹时，这么多秒没有新图像就结束（也可以在文件夹里放一个名为 STOP 的文件）")
-        form2.addRow("像素尺寸 (µm)", self.pixel_edit)
-        form2.addRow("帧间隔 (ms)", self.interval_edit)
-        form2.addRow("无新图像结束 (s)", self.idle_edit)
+        self.idle_edit.setToolTip(tr("监视文件夹时，这么多秒没有新图像就结束（也可以在文件夹里放一个名为 STOP 的文件）"))
+        form2.addRow(tr("像素尺寸 (µm)"), self.pixel_edit)
+        form2.addRow(tr("帧间隔 (ms)"), self.interval_edit)
+        form2.addRow(tr("无新图像结束 (s)"), self.idle_edit)
         row.addLayout(form2, 2)
         actions = QVBoxLayout()
-        self.start_btn = QPushButton("开始")
+        self.start_btn = QPushButton(tr("开始"))
         self.start_btn.setObjectName("primary")
-        self.stop_btn = QPushButton("停止")
+        self.stop_btn = QPushButton(tr("停止"))
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         actions.addWidget(self.start_btn)
@@ -290,12 +291,12 @@ class LiveWindow(QMainWindow):
     # -- source ------------------------------------------------------------------------
 
     def _choose_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选择录像", "", "图像与视频 (*.tif *.tiff *.avi *.mp4 *.mov *.npy);;所有文件 (*)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("选择录像"), "", tr("图像与视频 (*.tif *.tiff *.avi *.mp4 *.mov *.npy);;所有文件 (*)"))
         if path:
             self.set_replay(path)
 
     def _choose_folder(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "选择采集软件写入图像的文件夹")
+        path = QFileDialog.getExistingDirectory(self, tr("选择采集软件写入图像的文件夹"))
         if path:
             self.set_watch(path)
 
@@ -305,11 +306,11 @@ class LiveWindow(QMainWindow):
         try:
             volume = open_volume(path)
         except Exception as e:  # noqa: BLE001
-            self.warn("无法读取", str(e))
+            self.warn(tr("无法读取"), str(e))
             return False
         self.path, self.mode = Path(path), "replay"
         sizes = volume.sizes
-        self.source_label.setText(f"回放：{self.path.name}  ·  {sizes['T']} 帧 {sizes['X']}×{sizes['Y']}")
+        self.source_label.setText(tr(f"回放：{self.path.name}  ·  {sizes['T']} 帧 {sizes['X']}×{sizes['Y']}"))
         self.pixel_edit.setText(f"{volume.spacing['x']:g}" if volume.space_unit == "um" else "")
         self.interval_edit.setText(f"{volume.spacing['t'] * 1000:g}" if volume.time_unit == "s" else "")
         self.speed_combo.setEnabled(True)
@@ -319,10 +320,10 @@ class LiveWindow(QMainWindow):
 
     def set_watch(self, folder: str | Path) -> bool:
         if not Path(folder).is_dir():
-            self.warn("不是文件夹", str(folder))
+            self.warn(tr("不是文件夹"), str(folder))
             return False
         self.path, self.mode = Path(folder), "watch"
-        self.source_label.setText(f"监视：{self.path}")
+        self.source_label.setText(tr(f"监视：{self.path}"))
         self.speed_combo.setEnabled(False)
         self.idle_edit.setEnabled(True)
         self._set_running(False)
@@ -349,7 +350,7 @@ class LiveWindow(QMainWindow):
             interval_ms = _value(self.interval_edit)
             idle = _value(self.idle_edit) or 10.0
         except ValueError as e:
-            self.warn("设置有误", f"像素尺寸、帧间隔和等待时间须为正数（{e}）")
+            self.warn(tr("设置有误"), tr(f"像素尺寸、帧间隔和等待时间须为正数（{e}）"))
             return False
         recipe = Recipe.load(self.recipe_combo.currentData())
         resolved = recipe.resolve()
@@ -364,7 +365,7 @@ class LiveWindow(QMainWindow):
                 apply_calibration(volume, pixel, interval_ms / 1000.0 if interval_ms else None)
                 speed = self.speed_combo.currentData()
                 if speed is not None and interval_ms is None:
-                    self.warn("需要帧间隔", "按帧率回放需要知道帧间隔；不知道时请选“不限速”。")
+                    self.warn(tr("需要帧间隔"), tr("按帧率回放需要知道帧间隔；不知道时请选“不限速”。"))
                     return False
                 source = ReplaySource(volume, resolved.input.sources(), resolved.input.z, speed=speed)
                 final = False
@@ -376,7 +377,7 @@ class LiveWindow(QMainWindow):
                                      zarr_path=out / "frames.zarr")  # fmt: skip
                 final = True
         except Exception as e:  # noqa: BLE001
-            self.warn("无法开始", str(e))
+            self.warn(tr("无法开始"), str(e))
             return False
 
         self.snapshots, self.alarm_frames = [], []
@@ -395,7 +396,7 @@ class LiveWindow(QMainWindow):
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         self._set_running(True)
-        self.status.setText("正在建立背景（缓存开头若干帧）…" if self.mode == "replay" else "等待图像…")
+        self.status.setText(tr("正在建立背景（缓存开头若干帧）…") if self.mode == "replay" else tr("等待图像…"))
         self._thread.start()
         return True
 
@@ -403,7 +404,7 @@ class LiveWindow(QMainWindow):
         if self._worker is not None:
             self._stopping = True
             self._worker.stop()
-            self.status.setText("正在停止…")
+            self.status.setText(tr("正在停止…"))
             self.stop_btn.setEnabled(False)
 
     def _release(self) -> None:
@@ -436,7 +437,7 @@ class LiveWindow(QMainWindow):
         pix = QPixmap.fromImage(image).scaled(self.frame_view.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                                Qt.TransformationMode.SmoothTransformation)  # fmt: skip
         self.frame_view.setPixmap(pix)
-        self.frame_caption.setText(f"第 {index} 帧（红线为液滴轮廓）")
+        self.frame_caption.setText(tr(f"第 {index} 帧（红线为液滴轮廓）"))
 
     def _on_update(self, snap: dict[str, Any]) -> None:
         self._show_alarms(snap.pop("alarms", []))
@@ -445,12 +446,12 @@ class LiveWindow(QMainWindow):
         else:
             self.snapshots.append(snap)
         fps, dropped, received = snap.get("fps"), snap.get("dropped", 0), snap.get("received", 0)
-        self.card_fps.set(f"{fps:.1f} 帧/秒" if fps else "–", f"已处理 {snap.get('processed', 0)} 帧")
+        self.card_fps.set(tr(f"{fps:.1f} 帧/秒") if fps else "–", tr(f"已处理 {snap.get('processed', 0)} 帧"))
         lat = snap.get("latency_ms")
         share = f"{100 * dropped / received:.0f}%" if received else "0%"
         self.card_drop.set(str(dropped), f"占 {share}" + (f" · 延迟 {lat:.0f} ms" if lat is not None else ""))
         n = snap.get("droplets.n_droplets")
-        self.card_n.set("–" if n is None else f"{n:.0f}", f"第 {snap.get('window_start', 0)}–{snap['frame']} 帧")
+        self.card_n.set("–" if n is None else f"{n:.0f}", tr(f"第 {snap.get('window_start', 0)}–{snap['frame']} 帧"))
         unit = "µm" if self.pixel_edit.text().strip() else "px"
         d, cv = snap.get("droplets.diameter_mean"), snap.get("droplets.diameter_cv_percent")
         self.card_d.set("–" if d is None else f"{d:.4g} {unit}", "" if cv is None else f"CV {cv:.2f}%")
@@ -459,36 +460,36 @@ class LiveWindow(QMainWindow):
         self.card_f.set("–" if f is None else f"{f:.4g} {f_unit}")
         lam, pos = snap.get("encapsulation.lambda"), snap.get("positivity.positive_fraction")
         if pos is not None:
-            self.card_extra.set(f"{100 * pos:.1f} %", "阳性比例" + (f" · λ {lam:.3g}" if lam is not None else ""))
+            self.card_extra.set(f"{100 * pos:.1f} %", tr("阳性比例") + (f" · λ {lam:.3g}" if lam is not None else ""))
         elif lam is not None:
-            self.card_extra.set(f"{lam:.3g}", "平均每滴细胞数 λ")
+            self.card_extra.set(f"{lam:.3g}", tr("平均每滴细胞数 λ"))
         frames = [s["frame"] for s in self.snapshots]
         self.chart_d.set_data(frames, [s.get("droplets.diameter_mean", np.nan) for s in self.snapshots], unit, self.alarm_frames)
         self.chart_f.set_data(frames, [s.get("droplets.frequency", np.nan) for s in self.snapshots], f_unit, self.alarm_frames)
         key = "positivity.positive_fraction" if pos is not None else "encapsulation.lambda"
         self.chart_extra.set_data(frames, [s.get(key, np.nan) for s in self.snapshots], "", self.alarm_frames)
-        self.status.setText(f"运行中：已收到 {received} 帧。")
+        self.status.setText(tr(f"运行中：已收到 {received} 帧。"))
 
     def _show_alarms(self, rows: list[dict[str, Any]]) -> None:
         for r in rows[self.alarm_list.count() :]:
-            kind = {"drift": "漂移", "qc": "质控", "throughput": "处理能力"}.get(r["kind"], r["kind"])
-            self.alarm_list.addItem(f"第 {int(r['frame'])} 帧 · {kind} · {r['message']}")
+            kind = tr({"drift": "漂移", "qc": "质控", "throughput": "处理能力"}.get(r["kind"], r["kind"]))
+            self.alarm_list.addItem(tr(f"第 {int(r['frame'])} 帧 · {kind} · {r['message']}"))
             self.alarm_frames.append(float(r["frame"]))
 
     def _on_finished(self, out_dir: str, final: Any) -> None:
         self._release()
-        text = f"已停止，已处理部分的结果保存在 {out_dir}" if self._stopping else f"完成，结果保存在 {out_dir}"
+        text = tr(f"已停止，已处理部分的结果保存在 {out_dir}") if self._stopping else tr(f"完成，结果保存在 {out_dir}")
         if final:
             online = self.snapshots[-1].get("droplets.n_droplets") if self.snapshots else None
             n = final.get("droplets.summary", {}).get("n_droplets")
-            text += f"。采集结束后的全量分析：{n} 个液滴（在线 {online:.0f} 个）" if online is not None else ""
+            text += ". " + tr(f"采集结束后的全量分析：{n} 个液滴（在线 {online:.0f} 个）") if online is not None else ""
         self.status.setText(text + "。")
         self.report_btn.setVisible((Path(out_dir) / "report.html").exists())
 
     def _on_failed(self, message: str) -> None:
         self._release()
-        self.status.setText("未完成。")
-        self.warn("在线分析未完成", message)
+        self.status.setText(tr("未完成。"))
+        self.warn(tr("在线分析未完成"), message)
 
     def _open_report(self) -> None:
         if self.run_dir is not None:

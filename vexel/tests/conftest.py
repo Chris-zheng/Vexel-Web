@@ -145,3 +145,30 @@ def _sem_window_answers_yes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, 
         return asked
     monkeypatch.setattr(sem_window.SemWindow, "_ask", lambda self, title, text: asked.append((title, text)) or True)
     return asked
+
+
+@pytest.fixture(autouse=True)
+def _earlier_runs_start_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reopening data that has a saved run asks 加载上次结果 / 从零开始 (every module since UI4, as
+    the droplet runs are saved beside the recording). Tests answer 从零开始 instead of opening a
+    modal dialog nobody can click; tests about the question replace it on their window."""
+    try:
+        from vexel.ui.shell.window import ShellMixin
+    except Exception:  # noqa: BLE001 - no Qt in this environment
+        return
+    monkeypatch.setattr(ShellMixin, "_ask_load_earlier", lambda self, text: False)
+
+
+@pytest.fixture(autouse=True)
+def _preview_switch_restored():
+    """``vexel gui --preview`` sets VEXEL_PREVIEW in the process environment; a test that runs it
+    must not leave preview features on for the tests after it (the 液滴 帮助 menu gains
+    规划模型设置…)."""
+    import os
+
+    before = os.environ.get("VEXEL_PREVIEW")
+    yield
+    if before is None:
+        os.environ.pop("VEXEL_PREVIEW", None)
+    else:
+        os.environ["VEXEL_PREVIEW"] = before
