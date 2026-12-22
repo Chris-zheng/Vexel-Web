@@ -99,8 +99,9 @@ def colors() -> dict[str, str]:
 
 
 def _glyph(name: str, colour: str) -> str:
-    """The path of a small SVG "−" or "+" in ``colour`` for the number boxes' buttons (written once
-    per colour into a cache folder; style sheets can only take pictures from files)."""
+    """The path of a small SVG "−", "+" or "chevron" (a ▾) in ``colour`` for the number boxes' buttons
+    and the toolbar's split buttons (written once per colour into a cache folder; style sheets can only
+    take pictures from files)."""
     import tempfile
     from pathlib import Path
 
@@ -109,12 +110,27 @@ def _glyph(name: str, colour: str) -> str:
     if not path.exists():
         bar = '<rect x="1" y="4.25" width="8" height="1.5" rx="0.75"/>'
         stem = '<rect x="4.25" y="1" width="1.5" height="8" rx="0.75"/>' if name == "plus" else ""
+        if name == "chevron":
+            bar, stem = '<path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="' + colour + '" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>', ""
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" fill="{colour}">{bar}{stem}</svg>', encoding="utf-8")
         except OSError:
             return ""
     return path.as_posix()
+
+
+def _split_button_rules(c: dict[str, str]) -> str:
+    """A toolbar button with a menu arrow beside it (标注 ▾): a thin divider and a ▾ (UI7)."""
+    arrow = _glyph("chevron", c["muted"])
+    if not arrow:
+        return ""
+    return f"""
+QToolBar QToolButton[popupMode="1"] {{ padding-right: 22px; }}
+QToolBar QToolButton::menu-button {{ border: none; border-left: 1px solid {c['border']}; width: 16px; margin: 4px 0; }}
+QToolBar QToolButton::menu-button:hover {{ background: {c['hover']}; border-radius: 4px; }}
+QToolBar QToolButton::menu-arrow {{ image: url("{arrow}"); width: 10px; height: 10px; }}
+"""
 
 
 def _spin_rules(c: dict[str, str]) -> str:
@@ -253,6 +269,7 @@ QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 8px; padding: 4px;
     selection-background-color: {c['accent_soft2']}; selection-color: {c['text']}; }}
 {_spin_rules(c)}
+{_split_button_rules(c)}
 
 QListWidget, QTableWidget, QTableView, QTreeView {{
     background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 10px; gridline-color: {c['border']};

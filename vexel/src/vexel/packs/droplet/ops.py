@@ -417,7 +417,7 @@ def _size_rules(
     "droplet.inclusions",
     scope=Scope.FRAME,
     inputs={"image": Kind.IMAGE, "labels": Kind.LABELS},
-    outputs={"table": Kind.TABLE, "labels": Kind.LABELS},
+    outputs={"table": Kind.TABLE, "labels": Kind.LABELS, "cells": Kind.TABLE},
     params=InclusionParams,
 )
 def inclusions(params: InclusionParams, ctx: Context, *, image: np.ndarray, labels: np.ndarray) -> OpResult:
@@ -428,7 +428,7 @@ def inclusions(params: InclusionParams, ctx: Context, *, image: np.ndarray, labe
     idx = np.arange(1, n + 1)
     if n == 0:
         empty = pd.DataFrame({"label": pd.Series(dtype=np.int64), "n_inclusions": pd.Series(dtype=np.float64)})
-        return OpResult({"table": empty, "labels": marks}, {"n_inclusions": 0.0})
+        return OpResult({"table": empty, "labels": marks, "cells": _cell_rows([])}, {"n_inclusions": 0.0})
 
     # Interior: each droplet shrunk by edge_margin_px, measured from its own boundary so
     # that touching droplets are shrunk apart too.
@@ -504,7 +504,19 @@ def inclusions(params: InclusionParams, ctx: Context, *, image: np.ndarray, labe
         marks[rr, cc] = j
     # float so that droplets whose interior is too small to judge can be NaN
     table = pd.DataFrame({"label": idx.astype(np.int64), "n_inclusions": np.where(present, counts, np.nan)})
-    return OpResult({"table": table, "labels": marks}, {"n_inclusions": float(len(peaks)), "contrast_threshold": float(threshold)})
+    cells = _cell_rows([(float(y), float(x), int(o), int(w)) for (y, x), o, w in zip(peaks, owner, weight)])
+    return OpResult({"table": table, "labels": marks, "cells": cells}, {"n_inclusions": float(len(peaks)), "contrast_threshold": float(threshold)})
+
+
+def _cell_rows(found: list[tuple[float, float, int, int]]) -> pd.DataFrame:
+    """Where each counted cell is (the 细胞 layer on the frames): centre ``y_px``, ``x_px``, the
+    droplet's ``label`` in that frame and ``weight`` (2 or 3 for a spot counted as touching cells)."""
+    if not found:
+        return pd.DataFrame({"label": pd.Series(dtype=np.int64), "y_px": pd.Series(dtype=np.float64),
+                             "x_px": pd.Series(dtype=np.float64), "weight": pd.Series(dtype=np.int64)})  # fmt: skip
+    y, x, label, weight = zip(*found)
+    return pd.DataFrame({"label": np.asarray(label, np.int64), "y_px": np.asarray(y, np.float64),
+                         "x_px": np.asarray(x, np.float64), "weight": np.asarray(weight, np.int64)})  # fmt: skip
 
 
 class PoissonParams(Params):
@@ -1008,7 +1020,7 @@ class ModelInclusionParams(Params):
     "droplet.model_inclusions",
     scope=Scope.FRAME,
     inputs={"image": Kind.IMAGE, "labels": Kind.LABELS},
-    outputs={"table": Kind.TABLE, "labels": Kind.LABELS},
+    outputs={"table": Kind.TABLE, "labels": Kind.LABELS, "cells": Kind.TABLE},
     params=ModelInclusionParams,
 )
 def model_inclusions(params: ModelInclusionParams, ctx: Context, *, image: np.ndarray, labels: np.ndarray) -> OpResult:
@@ -1024,16 +1036,19 @@ def model_inclusions(params: ModelInclusionParams, ctx: Context, *, image: np.nd
     idx = np.arange(1, n + 1)
     counts = np.zeros(n + 1, np.int64)
     k = int(cells.max())
+    found: list[tuple[float, float, int, int]] = []
     if k and n:
         for y, x in ndi.center_of_mass(np.ones_like(cells), cells, range(1, k + 1)):
             d = int(labels[min(int(round(y)), labels.shape[0] - 1), min(int(round(x)), labels.shape[1] - 1)])
             counts[d] += 1
+            if d:
+                found.append((float(y), float(x), d, 1))
     value = counts[1:].astype(np.float64)
     if params.skip_border and n:
         edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
         value[np.isin(idx, edge)] = np.nan
     table = pd.DataFrame({"label": idx.astype(np.int64), "n_inclusions": value})
-    return OpResult({"table": table, "labels": cells.astype(np.int32)}, {"n_inclusions": float(np.nansum(value)) if n else 0.0})
+    return OpResult({"table": table, "labels": cells.astype(np.int32), "cells": _cell_rows(found)}, {"n_inclusions": float(np.nansum(value)) if n else 0.0})
 
 
 def use_model_in_recipe(recipe, ref: str):  # noqa: ANN001, ANN201 (Recipe)

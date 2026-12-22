@@ -98,6 +98,37 @@ def add(cells: np.ndarray, nuclei: np.ndarray | None, polygon: list[tuple[float,
     return c, n, new
 
 
+def add_mask(cells: np.ndarray, nuclei: np.ndarray | None, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray | None, int]:
+    """A new cell on the free pixels of ``mask`` (existing cells keep theirs); as ``add``."""
+    c, n = _copy(cells, nuclei)
+    free = np.asarray(mask, bool) & (c == 0)
+    if free.sum() < 3:
+        return c, n, 0
+    new = int(max(c.max(), 0 if n is None else n.max())) + 1
+    c[free] = new
+    return c, n, new
+
+
+def pick_region(image: np.ndarray, y: float, x: float, tolerance: float = 0.5, max_fraction: float = 0.2) -> np.ndarray | None:
+    """点选轮廓 without Segment Anything: the bright region around the click (the magic wand on the
+    channel the cells were found in). None when the click finds no edge (the region would cover
+    more than ``max_fraction`` of the image: a click on the background)."""
+    from scipy import ndimage as ndi
+
+    img = ndi.gaussian_filter(np.asarray(image, np.float64), 1.0)
+    yi, xi = int(round(y)), int(round(x))
+    if not (0 <= yi < img.shape[0] and 0 <= xi < img.shape[1]):
+        return None
+    lo, hi = np.percentile(img, (1, 99))
+    v = img[yi, xi]
+    span = max(hi - lo, abs(v - lo), abs(v - hi), 1e-12)  # the click's contrast against the image (as SEM's magic wand)
+    lab, _ = ndi.label(np.abs(img - v) <= tolerance * span)
+    region = ndi.binary_fill_holes(lab == lab[yi, xi])
+    if not region.any() or region.mean() > max_fraction:
+        return None
+    return region
+
+
 def cell_at(cells: np.ndarray, y: int, x: int) -> int:
     return int(cells[y, x]) if 0 <= y < cells.shape[0] and 0 <= x < cells.shape[1] else 0
 
@@ -165,6 +196,22 @@ class OutlineEditor:
         c2, n2, new = add(self.cells, self.nuclei, polygon)
         if not new:
             self.message = "轮廓里没有空白处：新细胞不能盖住已有的细胞"
+            return False
+        self.message = f"已添加细胞 {new}"
+        return self._push(c2, n2)
+
+    def draw_mask(self, mask: np.ndarray | None, y: int, x: int) -> bool:
+        """点选轮廓: a new cell from ``mask`` (found around the click ``y, x``)."""
+        k = cell_at(self.cells, y, x)
+        if k:
+            self.message = f"这里已经是细胞 {k}：点在没有轮廓的细胞里面"
+            return False
+        if mask is None:
+            self.message = "这里找不到清楚的边界：点在细胞里面，或用“添加”逐点勾画"
+            return False
+        c2, n2, new = add_mask(self.cells, self.nuclei, mask)
+        if not new:
+            self.message = "找到的区域已经都是细胞"
             return False
         self.message = f"已添加细胞 {new}"
         return self._push(c2, n2)

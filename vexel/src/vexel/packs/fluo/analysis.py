@@ -58,10 +58,13 @@ class Settings:
     exclude_border: bool = True  # exclude border-truncated cells from summary statistics (ISO 13322-1)
     bit_depth_override: int | None = None  # override detector bit depth (e.g. 12 for 12-bit camera stored in uint16)
     viability: dict[str, Any] | None = None  # live/dead stain: {"live": channel, "dead": channel, "live_gate", "dead_gate"}
+    region: list[int] | None = None  # 框选区域 [y0, x0, y1, x1] (pixels): only cells whose centre is inside are measured; None: the whole image
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["coloc"] = [list(p) for p in self.coloc]
+        if self.region is not None:
+            d["region"] = [int(v) for v in self.region]
         return d
 
     @classmethod
@@ -401,6 +404,30 @@ def remeasure(res: Result, cells: np.ndarray, nuclei: np.ndarray | None, *, note
     return _measure(img, s, res.seg_channels, meas_c, seg, list(res.qc), log, list(res.changes), eff_sat, lambda _t: None)
 
 
+def _keep_region(df: Any, seg: sg.Segmentation, region: list[int], log: list[str]) -> tuple[Any, sg.Segmentation, np.ndarray, np.ndarray]:
+    """框选区域: the cells whose centre is inside ``region`` ([y0, x0, y1, x1]); the others leave
+    the table and the labels. Returns the table, the labels, the cells' labels and the box mask."""
+    cells = seg.cells if seg.cells is not None else seg.nuclei
+    y0, x0, y1, x1 = (int(v) for v in region)
+    y0, y1 = sorted((max(0, y0), min(cells.shape[0], y1)))
+    x0, x1 = sorted((max(0, x0), min(cells.shape[1], x1)))
+    box = np.zeros(cells.shape, bool)
+    box[y0:y1, x0:x1] = True
+    n_all = len(df)
+    if n_all:
+        attrs = dict(df.attrs)
+        df = df[(df["y"] >= y0) & (df["y"] < y1) & (df["x"] >= x0) & (df["x"] < x1)].reset_index(drop=True)
+        df.attrs.update(attrs)
+    keep = df["cell"].to_numpy() if len(df) else np.zeros(0, int)
+
+    def only(lab: np.ndarray | None) -> np.ndarray | None:
+        return None if lab is None else np.where(np.isin(lab, keep), lab, 0).astype(lab.dtype)
+
+    seg = sg.Segmentation(only(seg.nuclei), only(seg.cells), seg.used, seg.note, dict(seg.details))
+    log.append(f"region: {len(df)} of {n_all} cells with their centre in rows {y0}-{y1}, columns {x0}-{x1}")
+    return df, seg, (seg.cells if seg.cells is not None else seg.nuclei), box
+
+
 def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray, seg: sg.Segmentation, qc: list, log: list[str],
              changes: list[Change], eff_sat: float, say) -> Result:  # fmt: skip
     """Everything after segmentation: background between the cells, per-cell measurements,
@@ -418,6 +445,9 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
                           pixel_size=img.pixel_size, saturation=eff_sat, mad_k=s.mad_k, ring_width=ring_px,
                           ring_nuclei=seg.nuclei, raw=img.channels)  # fmt: skip
     bg = np.array([df.attrs.get("background", {}).get(n, 0.0) for n in img.names]) if len(df) else np.zeros(img.n_channels)
+    box = None
+    if s.region is not None:  # measured with every cell (background between all of them), then only the box's cells kept
+        df, seg, cells, box = _keep_region(df, seg, s.region, log)
     gates: dict[str, float] = {}
     for name, method in s.gates.items():
         if len(df):
@@ -436,7 +466,7 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
         say(f"共定位：{a} / {b}")
         ia, ib = img.index(a), img.index(b)
         A, B = meas_c[ia] - bg[ia], meas_c[ib] - bg[ib]
-        co = ms.colocalisation(A, B, None, n_random=s.coloc_random, block=s.coloc_block)
+        co = ms.colocalisation(A, B, box, n_random=s.coloc_random, block=s.coloc_block)
         coloc[f"{a}|{b}"] = co
         if len(df):
             per = ms.coloc_per_cell(A, B, cells, co.threshold_a, co.threshold_b)
@@ -444,6 +474,8 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
             for k in ("pearson", "m1", "m2"):
                 df[f"{a}|{b}_{k}"] = per[k][order]
     summary: dict[str, Any] = {"cells": int(len(df)), "segmentation": seg.used}
+    if s.region is not None:
+        summary["region"] = [int(v) for v in s.region]
     if seg.note:
         summary["segmentation_note"] = seg.note
     if seg.details.get("provenance"):

@@ -320,6 +320,7 @@ def run_recipe(
     overwrite: bool = False,
     keep_intermediates: bool = False,
     max_frames: int | None = None,
+    first_frame: int = 0,
     workers: int | None = None,
     hash_input: bool = True,
     progress: Progress | None = None,
@@ -329,7 +330,9 @@ def run_recipe(
     in_memory: bool | None = None,
 ) -> RunResult:
     """Resolve and execute ``recipe`` on ``volume``; write tables, summary, review overlays
-    and provenance into ``out_dir``."""
+    and provenance into ``out_dir``. ``first_frame`` and ``max_frames``: only that part of the
+    recording (帧范围); the run's frames are numbered from 0 there, and the provenance records
+    where it starts (``input.frames_start``)."""
     say = progress or (lambda _msg: None)
     resolved = recipe.resolve()
     specs = {s.id: get_op(s.op) for s in resolved.steps}
@@ -357,6 +360,8 @@ def run_recipe(
         sources = {ref: volume.data[0, index] for ref, index in resolved.input.sources().items()}
     else:
         sources = {ref: volume.frames(index, resolved.input.z) for ref, index in resolved.input.sources().items()}
+        if first_frame:
+            sources = {ref: frames[int(first_frame):] for ref, frames in sources.items()}
         if max_frames is not None:
             sources = {ref: frames[:max_frames] for ref, frames in sources.items()}
     source = sources[SOURCE]
@@ -486,6 +491,8 @@ def run_recipe(
             "frames_used": ctx.n_frames,
         }
     )
+    if first_frame and not has_volume_steps:
+        input_record["frames_start"] = int(first_frame)  # 帧范围: the run's frame 0 is this frame of the recording
     if hash_input and volume.source and Path(volume.source).exists():
         say("hashing input")
         digest, size = prov.sha256_path(Path(volume.source))

@@ -526,16 +526,18 @@ class SemCalibrationMixin:
             if self._hover_row is not None:
                 self._hover_row = None
                 self.view.show_hover_shape(None)
+            self.show_pointer(None, clear=True)
             return
-        text = tr(f"x {x:.0f}, y {y:.0f} 像素")
+        text = ""
         g = self.image[int(y), int(x)]
         g = float(np.mean(g)) if np.ndim(g) else float(g)
         gray = f"{g:.0f}" if g == int(g) or abs(g) >= 100 else f"{g:.3g}"
         if self.cal is not None and self.cal.ok:
             from vexel.packs.sem.calibrate import format_length
 
-            text += f"  ({format_length(x * self.cal.pixel_size)}, {format_length(y * (self.cal.pixel_size_y or self.cal.pixel_size))})"
-        text += "  " + tr(f"灰度 {gray}")
+            text = f"{format_length(x * self.cal.pixel_size)}, {format_length(y * (self.cal.pixel_size_y or self.cal.pixel_size))} · "
+        text += tr(f"灰度 {gray}")
+        self.show_pointer((x, y), text)  # bottom right, as in every module (UI7)
         if self.view.tool == "pan" and self.view.layer_shown("auto"):
             hit = self._object_at(x, y, max_shapes=200)
             if hit != self._hover_row:
@@ -550,8 +552,10 @@ class SemCalibrationMixin:
         elif self._hover_row is not None:
             self._hover_row = None
             self.view.show_hover_shape(None)
-        hint = self._prompt_text() if self._prompt is not None else TOOL_HINTS.get(self.view.tool, "")
-        self.statusBar().showMessage(f"{hint}  ·  {text}" if self.view.tool != "pan" else text)  # follows the pointer
+        if self.view.tool != "pan" or self._prompt is not None:  # the tool's hint on the left; the pointer is on the right
+            hint = self._prompt_text() if self._prompt is not None else TOOL_HINTS.get(self.view.tool, "")
+            if hint and self.statusBar().currentMessage() != hint:
+                self.statusBar().showMessage(hint)
 
     # -- confirming and manual calibration ------------------------------------------------
 

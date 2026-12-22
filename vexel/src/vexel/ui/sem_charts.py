@@ -100,11 +100,15 @@ class _Plot(QWidget):
 class DistributionChart(QWidget):
     """Columns of an object table (name -> values) with a histogram or scatter plot."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, wide: bool = False, volume: bool = True) -> None:
+        """``wide``: the four choices in one row and the plot filling the space (the 图表 page in the
+        image area, UI8); ``volume``: offer 按体积 (颗粒, by diameter³)."""
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         row, row2 = QHBoxLayout(), QHBoxLayout()  # two rows: four choices side by side are wider than the side panel
+        if wide:
+            row2 = row
         self.xq, self.yq, self.scale, self.weight = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         for text, data in ((tr("线性"), "lin"), (tr("对数"), "log"), (tr("双对数"), "loglog")):
             self.scale.addItem(text, data)
@@ -117,17 +121,22 @@ class DistributionChart(QWidget):
             (row if w in (self.xq, self.yq) else row2).addWidget(w, 1)
             w.currentIndexChanged.connect(lambda _i: self._draw())
         v.addLayout(row)
-        v.addLayout(row2)
+        if not wide:
+            v.addLayout(row2)
+        else:
+            row.addStretch(2)
+        self.weight.setVisible(volume)
         self.plot = _Plot()
-        v.addWidget(self.plot)
+        v.addWidget(self.plot, 1 if wide else 0)
         self.columns: dict[str, np.ndarray] = {}
         self.size_key = ""
         self.weights: np.ndarray | None = None
 
-    def set_columns(self, columns: dict[str, np.ndarray], prefer: str = "", weights: np.ndarray | None = None) -> None:
+    def set_columns(self, columns: dict[str, np.ndarray], prefer: str = "", weights: np.ndarray | None = None, *, keep: bool = True) -> None:
         """``prefer``: the column to show first (the object size); ``weights``: number weights
-        (fibre samples stand for their length)."""
-        keep_x, keep_y = self.xq.currentData(), self.yq.currentData()
+        (fibre samples stand for their length); ``keep``: keep the quantities chosen before when
+        the new table has them (False: start again from ``prefer``)."""
+        keep_x, keep_y = (self.xq.currentData(), self.yq.currentData()) if keep else ("", "")
         self.columns = {k: np.asarray(v, float) for k, v in columns.items()}
         self.size_key = prefer
         self.weights = weights

@@ -57,6 +57,7 @@ from vexel.ui.widgets import heading, muted
 
 class FluoEditMixin:
     EDIT_TOOLS = (
+        ("pick", "点选", "在没有轮廓的细胞里点一下，自动勾出它（导入了 Segment Anything 时用它，否则用魔棒）"),
         ("delete", "删除", "点击一个细胞把它删掉（连同它的核）"),
         ("merge", "合并", "先点要保留的细胞，再点要并进来的细胞"),
         ("split", "切开", "在细胞上拖一条线，沿这条线切成两个"),
@@ -98,7 +99,7 @@ class FluoEditMixin:
         self.edit_tools = QWidget()
         tv = QVBoxLayout(self.edit_tools)
         tv.setContentsMargins(0, 0, 0, 0)
-        self.edit_grid = ToolGrid([(k, label, tip) for k, label, tip in self.EDIT_TOOLS], columns=4)
+        self.edit_grid = ToolGrid([(k, label, tip) for k, label, tip in self.EDIT_TOOLS], columns=5)
         self.edit_grid.toggled.connect(lambda k, on: self.set_edit_tool(k) if on else None)
         self.edit_tool_buttons: dict[str, QPushButton] = self.edit_grid.buttons
         tv.addWidget(self.edit_grid)

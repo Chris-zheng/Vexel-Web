@@ -60,6 +60,9 @@ def main(folder: str) -> int:
         w.run_analysis()
         app.processEvents()
         seen += texts(w)
+        w.show_page("charts")  # 图表 in the image area (UI8)
+        seen += texts(w) + [w.page_bar.buttons["charts"].toolTip()]
+        w.show_page("image")
     # tilt 3D
     z = S.height_map("steps", 300, 360, seed=1)
     tex = S.surface_texture(*z.shape, seed=2)

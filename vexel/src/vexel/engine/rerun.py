@@ -46,7 +46,8 @@ def replay_run(record_path: str | Path, *, image: str | Path | None = None) -> R
     frames = rec.get("input", {}).get("frames_used")
     with tempfile.TemporaryDirectory(prefix="vexel-replay-") as tmp:
         again = run_recipe(recipe, open_volume(src), Path(tmp) / "run", hash_input=False, report=False,
-                           corrections=corrections, max_frames=frames)  # fmt: skip
+                           corrections=corrections, max_frames=frames,
+                           first_frame=int(rec.get("input", {}).get("frames_start") or 0))  # fmt: skip
         digest = again.result_digest
     want = rec.get("inputs", [{}])[0].get("sha256")
     matches = want is None or prov.content_sha256(src) == want

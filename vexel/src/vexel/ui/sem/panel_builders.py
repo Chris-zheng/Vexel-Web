@@ -148,11 +148,8 @@ class SemPanelBuildersMixin:
         self._sync_layer_rows()
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         self.view_menu.insertAction(self.processing_act, dock.toggle_action)
-        # the 标注 button on the image shows or hides everything (H); its arrow opens the panel, not a copy of it
-        pop = QMenu(self.view)
-        pop.addAction(dock.toggle_action)
-        self.view.overlay_btn.setMenu(pop)
-        self.view.overlay_btn.setToolTip(tr("显示或隐藏全部标注（H）；箭头：图层面板，逐层显示、样式与不透明度"))
+        # 标注 ▾ in the toolbar shows or hides everything (H); its arrow opens the panel, not a copy of it (UI7)
+        self._shell_annotate_button(self.overlay_act)
         from vexel.ui.theme import add_appearance_menu
 
         add_appearance_menu(self.view_menu, self)
@@ -244,7 +241,8 @@ class SemPanelBuildersMixin:
         self.prefs_act.triggered.connect(self.open_preferences)
         self.shortcuts_act = QAction(tr("快捷键速查…"), self)
         self.shortcuts_act.triggered.connect(self.open_shortcuts)
-        self.load_act = QAction(tr("载入测量记录…"), self)
+        self.load_act = QAction(tr("载入记录…"), self)  # the same name in every module (UI7)
+        self.load_act.setToolTip(tr("以前保存的测量记录（.json）"))
         self.load_act.triggered.connect(self._load_record_file)
         self.bug_act = QAction(tr("诊断包…"), self)
         self.bug_act.triggered.connect(self._bugreport)
@@ -265,7 +263,6 @@ class SemPanelBuildersMixin:
         m.addAction(self.open_act)
         self._shell_recent_menu(m)
         m.addAction(self.load_act)
-        m.addAction(self.export_act)
         m.addSeparator()
         self.training_act = m.addAction(tr("导出训练包（修正过的颗粒）…"))
         self.training_act.triggered.connect(self._export_training_dialog)
@@ -289,6 +286,8 @@ class SemPanelBuildersMixin:
                 self.say(tr(f"已导出标注：{p.name}")),
             ),
         )
+        m.addSeparator()
+        m.addAction(self.export_act)  # 导出… · 模型… at the end, as in every module (UI7)
         self.models_act = m.addAction(tr("模型（导入、删除）…"))
         self.models_act.triggered.connect(self.open_models)
         m.addSeparator()
@@ -315,6 +314,7 @@ class SemPanelBuildersMixin:
         self.sync_compare_act.triggered.connect(lambda: self.open_sync_compare(show=True))
         m.addAction(self.style_act)
         m.addAction(self.wheel_mode_act)
+        self._shell_page_actions(m)  # 图像 (Ctrl+1) · 图表 (Ctrl+2), as in every module (UI8)
         m.addSeparator()
         self.qc_audit_act = m.addAction(tr("质控与审计（SPC / MSA / Audit）…"))
         self.qc_audit_act.triggered.connect(lambda: self.open_qc_audit(show=True))
@@ -1014,11 +1014,11 @@ class SemPanelBuildersMixin:
         self.view.object_clicked.connect(self._pick_object_at)
         self.details_section.addWidget(self.auto_table)
         _hide_when_empty(self.auto_table)
-        from vexel.ui.sem_charts import DistributionChart
-
-        self.auto_chart = DistributionChart()
-        self.auto_chart.hide()
-        self.details_section.addWidget(self.auto_chart)
+        self.charts_link = QPushButton(tr("分布图 ›"))  # the chart itself: 图表 in the image area (UI8)
+        self.charts_link.setToolTip(tr("在图像区的“图表”里看所选测量的分布（Ctrl+2）"))
+        self.charts_link.clicked.connect(lambda: self.show_page("charts"))
+        self.charts_link.hide()
+        self.details_section.addWidget(self.charts_link)
         brow = QHBoxLayout()
         self.pool_btn = QPushButton(tr("多张图合并统计…"))
         self.pool_btn.setToolTip(tr("用所选自动测量的方法和设置（及本图的图像处理）测量其他图片，把所有对象合在一起统计；每张图用自己的标定"))

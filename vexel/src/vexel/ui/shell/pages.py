@@ -238,6 +238,8 @@ class RunRow(QWidget):
 class ExportStep(QWidget):
     """⑤ 报告: heading with ⓘ (``about``), one line on what is in it, 预览报告 and the exports."""
 
+    ready_changed = Signal(bool)  # 文件 → 导出… follows it
+
     def __init__(self, about: str, parent: QWidget | None = None) -> None:
         from vexel.ui.info import with_info
         from vexel.ui.widgets import heading
@@ -273,6 +275,7 @@ class ExportStep(QWidget):
         for b in self.exports:
             b.setEnabled(ready)
         self.info.setText(info)
+        self.ready_changed.emit(bool(ready))
 
 
 __all__ = ["DESCRIBE", "DescribeBox", "ExportStep", "ModelRow", "RecipeTiles", "RunRow"]

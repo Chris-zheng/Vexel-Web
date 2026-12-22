@@ -122,6 +122,18 @@ def cells_run(cells_dataset, tmp_path_factory):
     return run_recipe(Recipe.load("droplet_encapsulation"), open_volume(cells_dataset / "droplets.ome.tif"), out)
 
 
+def test_cell_positions_are_kept_and_add_up_to_the_counts(cells_run):
+    """UI9 (the 细胞 layer): the inclusions step writes each counted cell's centre per frame; the
+    weights in a droplet add up to its count."""
+    cells = cells_run.tables["inclusions.cells"]
+    assert {"frame", "label", "y_px", "x_px", "weight"} <= set(cells.columns) and len(cells)
+    assert (cells_run.out_dir / "tables" / "inclusions.cells.csv").exists()
+    counts = cells_run.tables["inclusions.table"].dropna(subset=["n_inclusions"])
+    per = cells.groupby(["frame", "label"])["weight"].sum()
+    for f, lab, n in counts[["frame", "label", "n_inclusions"]].itertuples(index=False):
+        assert per.get((f, lab), 0) == n
+
+
 def test_encapsulation_pipeline_matches_truth(cells_dataset, cells_run):
     checks = validate_run(cells_run.out_dir, cells_dataset / "truth")
     names = [c.name for c in checks]

@@ -126,6 +126,19 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         self._set_ready(False)
         self.open_step("prep")
         self.statusBar().showMessage(tr("打开一段液滴录像（TIFF / OME-TIFF、AVI / MP4 / MOV、图像序列）"))  # as in every module
+        self._shell_keys()
+        self._shell_pointer(self.frame_view)
+        self._shell_annotate_button(self.outline_act)
+        self.frame_view.pointer_moved.connect(self._pointer_at)
+
+    def _pointer_at(self, x: float, y: float) -> None:
+        """x, y · 灰度 · zoom in the status bar (the frame shown, the droplet channel)."""
+        plane = self.frame_view.plane
+        if plane is None or not (0 <= x < plane.shape[1] and 0 <= y < plane.shape[0]):
+            self.show_pointer(None, clear=True)
+            return
+        g = float(plane[int(y), int(x)])
+        self.show_pointer((x, y), tr(f"灰度 {g:.0f}" if g == int(g) or abs(g) >= 100 else f"灰度 {g:.3g}"))
 
     # -- menus and toolbar -------------------------------------------------------------------------
 
@@ -138,11 +151,15 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         fm.addAction(self.open_act)
         self._shell_recent_menu(fm)
         self.folder_act = fm.addAction(tr("图像序列文件夹…"), self._choose_folder)
-        self.results_act = fm.addAction(tr("打开已有结果…"), self._choose_results)
+        self.results_act = fm.addAction(tr("载入记录…"), self._choose_results)  # the same name in every module (UI7)
+        self.results_act.setToolTip(tr("以前运行的结果文件夹（里面有 summary.json）"))
+        fm.insertAction(self.folder_act, self.results_act)  # 打开 · 最近打开 · 载入记录 · module items
         fm.addSeparator()
         fm.addAction(tr("在线监控（回放录像 / 监视采集文件夹）…"), self.open_live)
-        fm.addAction(tr("批量分析（多个文件、分组统计）…"), self.open_batch)
         fm.addSeparator()
+        self.export_any_act = fm.addAction(tr("导出…"), self._export_any)
+        self.export_any_act.setEnabled(False)
+        fm.addAction(tr("批量分析（多个文件、分组统计）…"), self.open_batch)
         self.models_act = fm.addAction(tr("模型（导入、删除）…"), self.open_models)
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
@@ -184,12 +201,35 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
             hm.insertAction(self.bug_act, act)
 
     def _build_tools(self) -> None:
-        """打开 | 适应窗口 · 标注 (H): the droplet tools on the toolbar."""
-        from qtpy.QtGui import QAction
+        """打开 | 选择 (V) · 量液滴 (C) · 标记帧 (M) | 适应窗口 · 标注 (H): the droplet tools on the toolbar (UI9, plan §3.6)."""
+        from qtpy.QtGui import QAction, QActionGroup
 
         from vexel.ui.icons import icon
 
         bar = self.toolbar
+        bar.addSeparator()
+        group = QActionGroup(self)
+        self.select_act = QAction(icon("pan"), tr("选择"), self)
+        self.select_act.setToolTip(tr("选择、平移和缩放图像（V）"))
+        self.select_act.setShortcut("V")
+        self.measure_act = QAction(icon("circle"), tr("量液滴"), self)
+        self.measure_act.setToolTip(tr("在一个液滴上从一边拖到另一边，量它的直径（C）；Esc 清除"))
+        self.measure_act.setShortcut("C")
+        for act, tool in ((self.select_act, "select"), (self.measure_act, "measure")):
+            act.setCheckable(True)
+            group.addAction(act)
+            act.triggered.connect(lambda _c=False, t=tool: self.frame_view.set_tool(t))
+            bar.addAction(act)
+        self.select_act.setChecked(True)
+        self.mark_act = QAction(icon("flag"), tr("标记帧"), self)
+        self.mark_act.setCheckable(True)
+        self.mark_act.setShortcut("M")
+        self.mark_act.setToolTip(tr("标记或取消标记现在这一帧（M），以后在图层面板的“标记的帧”里跳回来"))
+        self.mark_act.triggered.connect(lambda on: self.frame_view.set_marked(self.frame_view.frame, on))
+        bar.addAction(self.mark_act)
+        self.frame_view.measured.connect(self._measured)
+        self.frame_view.marks_changed.connect(self._marks_changed)
+        self.frame_view.frame_changed.connect(lambda t: self.mark_act.setChecked(t in self.frame_view.marked))
         bar.addSeparator()
         self.fit_act.setIcon(icon("fit"))
         bar.addAction(self.fit_act)
@@ -207,10 +247,74 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
 
         dock = self.layer_dock = LayerDock(self, "droplet")
         dock.add("outlines", tr("液滴轮廓"), on_visible=lambda _on: self._sync_layers(), note=tr("运行或预览后显示"))
+        dock.add("cells", tr("细胞"), on_visible=lambda _on: self._sync_layers(), swatch="#facc15", note=tr("包裹计数运行后显示"))
+        dock.add("positive", tr("荧光阳性"), on_visible=lambda _on: self._sync_layers(), swatch="#22c55e", note=tr("阴阳性判读运行后显示"))
         dock.add("flagged", tr("可疑液滴"), on_visible=lambda _on: self._sync_layers(), swatch="#f59e0b", note=tr("需要人工看一眼的液滴"))
         dock.add("line", tr("计数线"), on_visible=lambda _on: self._sync_layers(), swatch="#22d3ee", note=tr("液滴越过它时计数"))
-        dock.add("frame", tr("帧"), note=tr("录像的一帧（液滴通道）"))
+        dock.add("channel", tr("流道区域"), visible=False, on_visible=lambda _on: self._sync_layers(), swatch="#38bdf8", note=tr("运行后显示流道"))
+        from vexel.ui.layer_panel import controls_box
+        from vexel.ui.shared.histogram_lut import HistogramLutWidget
+
+        ctl, v = controls_box()  # the frames' display range, as SEM's image layer and 荧光's channel layers (UI9)
+        self.frame_hist = HistogramLutWidget(ctl)
+        self.frame_hist.lut_changed.connect(lambda lo, hi, g: self.frame_view.set_display(lo, hi, g))
+        v.addWidget(self.frame_hist)
+        v.addStretch(1)
+        from qtpy.QtWidgets import QListWidget
+
+        mctl, mv = controls_box()  # 标记的帧 (UI9, plan §3.7): the frames marked with 标记帧, a click jumps there
+        self.marks_list = QListWidget()
+        self.marks_list.setMaximumHeight(160)
+        self.marks_list.itemClicked.connect(lambda it: self.frame_view.show_frame(sorted(self.frame_view.marked)[self.marks_list.row(it)]))
+        self.marks_list.hide()
+        mv.addWidget(self.marks_list)
+        dock.add("marks", tr("标记的帧"), swatch="#f472b6", note=tr("工具栏的“标记帧”（M）标记现在这一帧"), controls=mctl)
+        dock.add("frame", tr("帧"), note=tr("录像的一帧（液滴通道）"), controls=ctl)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+
+    def _measured(self, cy: float, cx: float, d: float) -> None:
+        """量液滴: the diameter on the image and in the status bar (µm when the pixel size is set)."""
+        if d <= 0:
+            self.statusBar().clearMessage()
+            return
+        um = self.frame_view.extras.pixel_m
+        text = tr(f"直径 {d * um * 1e6:.4g} µm（{d:.1f} 像素）") if um else tr(f"直径 {d:.1f} 像素（未标定）")
+        ends = self.frame_view.measure_ends
+        if ends is not None:
+            self.frame_view.show_measure(*ends, label=tr(f"直径 {d * um * 1e6:.4g} µm") if um else tr(f"直径 {d:.1f} 像素"))
+        self.statusBar().showMessage(text)
+
+    def _marks_changed(self) -> None:
+        """标记的帧: the layer lists them; a click jumps there."""
+        marked = sorted(self.frame_view.marked)
+        self.marks_list.clear()
+        for t in marked:
+            self.marks_list.addItem(tr(f"第 {t + 1} 帧"))
+        self.marks_list.setVisible(bool(marked))
+        self.layer_dock.rows["marks"].set_note(tr(f"{len(marked)} 帧") if marked else tr("工具栏的“标记帧”（M）标记现在这一帧"))
+
+    def _layer_notes(self) -> None:
+        """细胞, 荧光阳性, 流道区域: what the shown run has for them (UI9)."""
+        lay, rows = self.frame_view.layers, self.layer_dock.rows
+        cells = lay is not None and (lay.cells is not None or bool(lay.counts))
+        n_cells = int(lay.cells["weight"].sum()) if cells and lay.cells is not None and "weight" in lay.cells else None
+        rows["cells"].set_note(tr(f"逐帧标出 {n_cells} 个细胞，液滴旁是它的细胞数") if n_cells is not None
+                               else (tr("液滴旁是它的细胞数") if cells else tr("包裹计数运行后显示")))  # fmt: skip
+        rows["positive"].set_note(tr("绿圈：判为阳性的液滴") if lay is not None and lay.has_positivity else tr("阴阳性判读运行后显示"))
+        if lay is not None and lay.channel and lay.channel_from_walls:
+            rows["channel"].set_note(tr("从录像的静止背景找出的流道"))
+        elif lay is not None and lay.channel:
+            rows["channel"].set_note(tr("找不到流道边界，画的是液滴经过的范围"))
+        else:
+            rows["channel"].set_note(tr("运行后显示流道"))
+
+    def _frame_hist_reset(self) -> None:
+        """A new recording or channel: the 帧 histogram from three of its frames, at the view's range;
+        the run layers' notes start again."""
+        self._layer_notes()
+        self.frame_hist.set_image(self.frame_view.sample_pixels(), auto=False)
+        lo, hi, g = self.frame_view.display_range()
+        self.frame_hist.set_window(lo, hi, g, emit=False)
 
     def _sync_layers(self) -> None:
         d = self.layer_dock
@@ -218,7 +322,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
             self.outline_act.blockSignals(True)
             self.outline_act.setChecked(d.is_visible("outlines"))
             self.outline_act.blockSignals(False)
-        self.frame_view.set_layers(outlines=d.is_visible("outlines"), flagged=d.is_visible("flagged"), line=d.is_visible("line"))
+        self.frame_view.set_layers(outlines=d.is_visible("outlines"), flagged=d.is_visible("flagged"), line=d.is_visible("line"),
+                                   cells=d.is_visible("cells"), positive=d.is_visible("positive"), channel=d.is_visible("channel"))  # fmt: skip
         if hasattr(self, "frame_bar"):
             self.frame_bar._show(self.frame_view.frame)
 
@@ -229,26 +334,20 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         v = QVBoxLayout(col)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        top = QHBoxLayout()
-        top.setContentsMargins(8, 6, 8, 6)
-        self.page_buttons: dict[str, QPushButton] = {}
-        for key, text, tip in (("image", "图像", "录像的每一帧，运行后画出找到的液滴"), ("charts", "图表", "汇总卡片、复核图、可疑液滴和分布图"),
-                               ("review", "复核", "逐个查看可疑目标，修正后重算（运行全部帧之后）")):  # fmt: skip
-            b = QPushButton(tr(text))
-            b.setObjectName("toggle")
-            b.setCheckable(True)
-            b.setToolTip(tr(tip))
-            b.clicked.connect(lambda _c=False, k=key: self.show_page(k))
-            top.addWidget(b)
-            self.page_buttons[key] = b
-        top.addStretch(1)
-        v.addLayout(top)
+        from vexel.ui.shell.charts import PageBar
+
+        self.page_bar = PageBar([("image", "图像", "录像的每一帧，运行后画出找到的液滴"), ("charts", "图表", "汇总卡片、复核图、可疑液滴和分布图"),
+                                 ("review", "复核", "逐个查看可疑目标，修正后重算（运行全部帧之后）")])  # the same bar as every module (UI8)
+        self.page_bar.chosen.connect(self.show_page)
+        self.page_buttons = self.page_bar.buttons
+        v.addWidget(self.page_bar)
         self.stack = QStackedWidget()
         frames = QWidget()
         fv = QVBoxLayout(frames)
         fv.setContentsMargins(0, 0, 0, 0)
         fv.setSpacing(0)
         self.frame_view = FrameView()
+        self.frame_view.range_reset.connect(self._frame_hist_reset)  # the 帧 layer's histogram (UI9)
         fv.addWidget(self.frame_view, 1)
         self.frame_bar = FrameBar(self.frame_view)
         fv.addWidget(self.frame_bar)
@@ -413,12 +512,13 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         self.adv_box.setVisible(False)
         v.addWidget(self.adv_box)
 
+        v.addWidget(self._build_frame_range())
         run_row = RunRow()
         self.run_btn = run_row.run_btn
-        self.run_btn.setToolTip(tr("分析全部帧，结果保存在数据旁边的文件夹里"))
+        self.run_btn.setToolTip(tr("分析帧范围里的帧，结果保存在数据旁边的文件夹里"))
         self.run_btn.clicked.connect(lambda: self.start(preview=False))
         self.preview_btn = QPushButton(tr("预览"))
-        self.preview_btn.setToolTip(tr(f"只分析前 {PREVIEW_FRAMES} 帧，检查红线是否套准液滴；结果不保存"))
+        self.preview_btn.setToolTip(tr(f"只分析帧范围的前 {PREVIEW_FRAMES} 帧，检查红线是否套准液滴；结果不保存"))
         self.preview_btn.clicked.connect(lambda: self.start(preview=True))
         run_row.row.insertWidget(0, self.preview_btn)
         self.cancel_btn = QPushButton(tr("取消"))
@@ -434,6 +534,60 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         v.addWidget(self.progress)
         self.status = muted("")
         v.addWidget(self.status)
+
+    def _build_frame_range(self) -> QWidget:
+        """帧范围 on ③ 分析 (the droplet window's 区域 row, plan §3.5): from frame … to frame …, or all."""
+        from qtpy.QtWidgets import QSpinBox
+
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.addWidget(with_info(heading(tr("帧范围")), "只分析录像的一段：开头不稳定、中途换液或结尾空白时用。帧号与图下面的帧滑块一致（从 1 数）。")[0])
+        row = QHBoxLayout()
+        self.range_from, self.range_to = QSpinBox(), QSpinBox()
+        for spin, label in ((self.range_from, "从"), (self.range_to, "到")):
+            spin.setRange(1, 1)
+            spin.setToolTip(tr("帧号，从 1 数"))
+            spin.valueChanged.connect(self._range_changed)
+            row.addWidget(QLabel(tr(label)))
+            row.addWidget(spin, 1)
+        self.range_all_btn = QPushButton(tr("全部帧"))
+        self.range_all_btn.clicked.connect(lambda: self.set_frame_range(None))
+        row.addWidget(self.range_all_btn)
+        bv.addLayout(row)
+        self.range_label = muted(tr("全部帧"))
+        bv.addWidget(self.range_label)
+        self.frame_view.range_reset.connect(lambda: self.set_frame_range(None))  # a new recording: all of it
+        return box
+
+    def frame_range(self) -> tuple[int, int] | None:
+        """(first frame, number of frames), 0-based, or None for the whole recording."""
+        n = self.frame_view.n_frames
+        a, b = self.range_from.value() - 1, self.range_to.value()
+        return None if n == 0 or (a == 0 and b >= n) else (a, max(1, b - a))
+
+    def set_frame_range(self, frames: tuple[int, int] | None) -> None:
+        """帧范围 from frame ``first`` (1-based) to ``last``, or None for all frames."""
+        n = max(1, self.frame_view.n_frames)
+        for spin in (self.range_from, self.range_to):
+            spin.blockSignals(True)
+            spin.setRange(1, n)
+        self.range_from.setValue(1 if frames is None else max(1, min(n, frames[0])))
+        self.range_to.setValue(n if frames is None else max(1, min(n, frames[1])))
+        for spin in (self.range_from, self.range_to):
+            spin.blockSignals(False)
+        self._range_changed()
+
+    def _range_changed(self) -> None:
+        if self.range_to.value() < self.range_from.value():  # the one not being changed follows
+            moved, other = (self.range_to, self.range_from) if self.sender() is self.range_to else (self.range_from, self.range_to)
+            other.blockSignals(True)
+            other.setValue(moved.value())
+            other.blockSignals(False)
+        r = self.frame_range()
+        n = self.frame_view.n_frames
+        self.range_all_btn.setEnabled(r is not None)
+        self.range_label.setText(tr(f"全部 {n} 帧") if r is None else tr(f"第 {r[0] + 1}–{r[0] + r[1]} 帧，共 {r[1]} 帧（录像 {n} 帧）"))
 
     def _build_results_page(self, v: QVBoxLayout) -> None:
         v.addWidget(with_info(heading(tr("结果")), "汇总、复核图和分布图在图像区的“图表”里；红线和可疑液滴也画在每一帧上（“图像”）。"
@@ -473,6 +627,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         self.report_step.add_export("导出报告…", self._export_report, tr("HTML 报告的一份副本，可以直接发送"))
         self.report_step.add_export("导出表格…", self._export_table, tr("每个液滴一行：直径、体积、圆度、细胞数、荧光（CSV）"))
         self.report_step.add_export("导出标注图…", self._export_frame, tr("现在显示的帧和液滴轮廓（PNG，原始像素）"))
+        self.report_step.ready_changed.connect(lambda on: hasattr(self, "export_any_act") and self.export_any_act.setEnabled(on))
         self.report_step.set_ready(False)
         v.addWidget(self.report_step)
 
@@ -600,6 +755,14 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
 
     def _stem(self) -> str:
         return (self.path.name.split(".")[0] if self.path else "droplets") or "droplets"
+
+    def _export_any(self) -> None:
+        """文件 → 导出…: the report, the table or the frame shown, by the file type."""
+        self._shell_export(Path(self._start_dir()) / f"{self._stem()}_report.html", [
+            ("报告 HTML", ".html", self.export_report),
+            ("表格 CSV", ".csv", self.export_table),
+            ("标注图 PNG", ".png", self.export_frame),
+        ])  # fmt: skip
 
     def _export_report(self) -> None:
         p = self._save_as("导出报告", f"{self._stem()}_report.html", "HTML (*.html)")

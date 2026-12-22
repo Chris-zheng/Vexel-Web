@@ -452,6 +452,7 @@ class FluoWorkflowMixin:
         self.notes_label.setText("\n".join(notes))
         self.notes_label.setToolTip(tr("模型没有用上的原因：") + "\n" + model_reasons if model_reasons else "")
     def _show_cells(self, res: an.Result) -> None:
+        self._chart_cells(res)
         df = res.cells
         cols = [c for c in df.columns if c not in ("perimeter_px", "major_px", "minor_px")]
         n = min(len(df), MAX_TABLE_ROWS)
@@ -476,6 +477,7 @@ class FluoWorkflowMixin:
         self.volume_view.set_labels(None)
         self._labels_in_3d = 0
         self.summary_table.setRowCount(0)
+        self._chart_cells(None)
         self.cell_table.setRowCount(0)
         self.cell_table.setColumnCount(0)
         self.notes_label.setText("")
@@ -552,17 +554,66 @@ class FluoWorkflowMixin:
         text = tr(f"这张图以前分析过（{when}，{n} 个细胞）。加载上次结果，还是从零开始？") if n is not None else tr("这张图以前分析过。加载上次结果，还是从零开始？")
         if not self._ask_load_earlier(text):
             return
+        self._replay_record(rec_path, path, rec)
+
+    def _replay_record(self, rec_path: Path, path: Path, rec: dict) -> bool:
+        from vexel.packs.fluo import record
+
         self.statusBar().showMessage(tr("正在按上次的记录重新计算…"))
         try:
             rep = record.replay(rec_path, image=path)
         except Exception as e:  # noqa: BLE001
             self._tell(tr(f"无法加载上次结果：{e}"))
-            return
+            return False
         wf = rec.get("workflow") or ""
         if wf in an.WORKFLOWS:
             self.choose_workflow(wf)
         self._settings_to_widgets(an.Settings.from_dict(rec["settings"]))
         self._done(rep.result)
+        return True
+
+    def _load_record_file(self) -> None:
+        start = str(Path(self.path).parent) if self.path else ""
+        path, _ = QFileDialog.getOpenFileName(self, tr("载入记录"), start, tr("记录") + " (*.summary.json)")
+        if path:
+            self.load_record(path)
+
+    def load_record(self, rec_path: str | Path) -> bool:
+        """文件 → 载入记录…: open the record's image and run the record again (settings and edited
+        outlines as saved), as 加载上次结果 does when the image itself is opened."""
+        from vexel.packs.fluo import record
+
+        rp = Path(rec_path)
+        try:
+            rec = record.load(rp)
+            image = Path(rec["inputs"][0]["file"])
+        except (OSError, ValueError, KeyError, IndexError) as e:
+            self._tell(tr(f"无法读取这份记录：{e}"))
+            return False
+        if not image.is_absolute() and not image.exists():
+            image = rp.parent / image
+        if not image.exists():
+            self._tell(tr(f"找不到这份记录的图像：{image.name}"))
+            return False
+        if not self.open_path(image, offer=False):
+            return False
+        return self._replay_record(rp, image, rec)
+
+    def _export_any(self) -> None:
+        """文件 → 导出…: the per-cell table (with its record), the HTML report or the view, by the file type."""
+        if self.result is None:
+            return
+        default = Path(self.path).with_suffix(".cells.csv") if self.path else Path("cells.csv")
+
+        def png(p: Path) -> None:
+            ok = self.view.render_png(str(p))
+            self.statusBar().showMessage(tr(f"已保存 {p.name}") if ok else tr("保存失败"))
+
+        self._shell_export(default, [
+            ("每个细胞的结果 CSV", ".csv", self.export_csv),
+            ("报告 HTML", ".html", self.export_html_report),
+            ("当前显示的图 PNG", ".png", png),
+        ])  # fmt: skip
 
     def _report_line(self) -> str:
         """What ⑤ 报告 will hold, in one line: the workflow and how many cells."""

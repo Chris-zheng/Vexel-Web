@@ -171,6 +171,7 @@ class SemWindow(
         self.view.point_moved.connect(self._point_moved)
         self.view.item_clicked.connect(self._select)
         self.view.hovered.connect(self._hover)
+        self.view.pointer_left.connect(lambda: self.show_pointer(None, clear=True))
         self.view.prompt_click.connect(self.prompt_click)
         self.view.prompt_key.connect(self._prompt_key)
         self.view.prompt_wheel.connect(self.prompt_wheel)
@@ -200,7 +201,12 @@ class SemWindow(
         self.image_stack.addWidget(self.view)
         self.surface_view = SurfaceView()
         self.image_stack.addWidget(self.surface_view)
-        cv.addWidget(self._shell_image_area(self.image_stack, tr("SEM 图像：TIFF、PNG、JPEG、BMP（标定从仪器元数据或信息栏的比例尺自动读出）")), 1)
+        from vexel.ui.sem_charts import DistributionChart
+
+        self.auto_chart = DistributionChart(wide=True)  # 图表 in the image area (UI8); the selected measurement's objects
+        pages = self._shell_pages(self.image_stack, self.auto_chart, empty="先在 ③ 分析 运行一次自动测量",
+                                  image_tip="SEM 图像和图上的标注", chart_tip="对象的分布：直方图或两个量的散点图")  # fmt: skip
+        cv.addWidget(self._shell_image_area(pages, tr("SEM 图像：TIFF、PNG、JPEG、BMP（标定从仪器元数据或信息栏的比例尺自动读出）")), 1)
         self.task_bar = TaskBar(compact=True)
         self.task_bar.changed.connect(lambda: self._update_steps() if hasattr(self, "workflow_bar") else None)  # lock / unlock the steps
         root.addWidget(canvas, 1)
@@ -246,9 +252,10 @@ class SemWindow(
         self.overlay_act.setCheckable(True)
         self.overlay_act.setChecked(True)
         self.overlay_act.setShortcut(QKeySequence("H"))
-        self.overlay_act.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）"))
         self.overlay_act.toggled.connect(self.view.set_overlays_visible)
         self.view.overlay_btn.toggled.connect(self.overlay_act.setChecked)
+        self.view.overlay_state.connect(self._overlay_state)
+        self._overlay_state(self.view.overlay_btn.text())
         from vexel.ui.icons import icon as _icon
 
         self.overlay_act.setIcon(_icon("outline"))
@@ -297,6 +304,13 @@ class SemWindow(
         self.setCentralWidget(central)
         self._set_buttons()
         self.say(tr("打开一张 SEM 图片开始"))
+        self._shell_keys(steps=False)  # Ctrl+Enter 运行; SEM's step keys are in 偏好设置 (Alt+S, Alt+← / →)
+        self._shell_pointer(self.view)
+    def _overlay_state(self, text: str) -> None:
+        """The 标注 ▾ tooltip says whether some layers are hidden (the old button on the image did)."""
+        state = text.lstrip("○◐◉ ")
+        self.overlay_act.setToolTip(tr("显示或隐藏全部标注（H）；箭头：图层面板，逐层显示、样式与不透明度") + "\n" + state)
+
     def _image_layer_note(self) -> None:
         """Under 图像 in the layer list: the file, its size and its scale."""
         if not hasattr(self, "layer_dock") or "image" not in self.layer_dock.rows:

@@ -34,7 +34,7 @@ def main(folder: str) -> int:
     w.show()
     seen = texts(w) + [w.statusBar().currentMessage()]
     w.open_path(path)
-    seen += texts(w) + [w.statusBar().currentMessage()]
+    seen += texts(w) + [w.statusBar().currentMessage()] + [w.page_bar.buttons["charts"].toolTip()]
     w._ask = lambda title, text: seen.extend([title, text]) or True  # type: ignore[method-assign]
     for key in ("nuclei", "cells", "positivity", "translocation", "spots", "coloc"):
         w.choose_workflow(key)
@@ -42,6 +42,9 @@ def main(folder: str) -> int:
         w.run(wait=True)
         app.processEvents()
         seen += texts(w) + [w.statusBar().currentMessage(), w.workflow_info.info_text(), w.task_bar.current_text()]
+        w.show_page("charts")  # 图表 in the image area (UI8)
+        seen += texts(w) + [w.page_bar.buttons["charts"].toolTip()]
+        w.show_page("image")
     w.choose_workflow("cells")
     w.run(wait=True)
     w.edit_link.click()  # 标注与训练

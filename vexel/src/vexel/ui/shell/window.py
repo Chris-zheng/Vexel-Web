@@ -33,6 +33,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.shell.charts import ChartsMixin
 
 REDO_KEYS = (QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y"))  # the same in every module
 
@@ -155,7 +156,7 @@ def _all_actions(menu: QMenu) -> list[QAction]:
     return out
 
 
-class ShellMixin:
+class ShellMixin(ChartsMixin):
     """Mixed into every module window (before ``QMainWindow``). The window provides
     ``open_path(path)``, ``busy() -> str`` and, for 示例数据, ``SHELL_MODULE`` (its registry id)."""
 
@@ -243,6 +244,86 @@ class ShellMixin:
         self.open_act.setIconText(tr("打开"))
         self.open_act.setShortcut(QKeySequence.StandardKey.Open)
         return bar
+
+    def _shell_keys(self, run: str = "run_btn", *, steps: bool = True) -> None:
+        """The same keys in every module (plan §3.8, UI7): Ctrl+Enter presses 运行 (on ③ 分析), Alt+S
+        跳过此步, Alt+← / Alt+→ 上一步 / 下一步. ``run``: the window's run button attribute. SEM has
+        its own step keys (changeable in 偏好设置), so it passes ``steps=False``."""
+
+        def press(name: str) -> None:
+            b = getattr(self, name, None)
+            if b is not None and b.isVisible() and b.isEnabled():
+                b.click()
+            elif name == run:
+                self.statusBar().showMessage(tr("运行在 ③ 分析 里：先打开这一步"), 6000)
+
+        keys = [(run, ("Ctrl+Return", "Ctrl+Enter"), "运行")]
+        if steps:
+            keys += [("skip_btn", ("Alt+S",), "跳过此步"), ("prev_btn", ("Alt+Left",), "上一步"), ("next_btn", ("Alt+Right",), "下一步")]
+        self.key_actions: dict[str, QAction] = {}
+        for name, seqs, text in keys:
+            act = QAction(tr(text), self)
+            act.setShortcuts([QKeySequence(k) for k in seqs])
+            act.triggered.connect(lambda _c=False, n=name: press(n))
+            self.addAction(act)
+            self.key_actions[name] = act
+
+    def _shell_export(self, default: str | Path, formats: list[tuple[str, str, Any]]) -> Path | None:
+        """文件 → 导出… (plan §3.5, UI7): one save dialog in every module, the format chosen by the
+        file type. ``formats``: (name, ".ext", write(path)); ``default``: the suggested file."""
+        filters = [f"{tr(name)} (*{ext})" for name, ext, _ in formats]
+        path, chosen = QFileDialog.getSaveFileName(self, tr("导出"), str(default), ";;".join(filters))
+        if not path:
+            return None
+        p = Path(path)
+        write = next((w for _, ext, w in formats if p.name.lower().endswith(ext)), None)
+        if write is None:  # no or another ending: the chosen type's
+            _, ext, write = formats[filters.index(chosen) if chosen in filters else 0]
+            p = p.with_name(p.name + ext)
+        write(p)
+        return p
+
+    def _shell_annotate_button(self, act: QAction) -> None:
+        """标注 ▾ in the toolbar (plan §3.6, UI7): the button shows or hides every annotation (H); its
+        arrow opens the 图层 panel, where each layer has its own eye, style and opacity. The same in
+        every module, in place of SEM's old second 标注 button on the image."""
+        from qtpy.QtWidgets import QToolBar, QToolButton
+
+        for bar in self.findChildren(QToolBar):
+            button = bar.widgetForAction(act)
+            if isinstance(button, QToolButton):
+                menu = QMenu(button)
+                menu.addAction(self.layer_dock.toggle_action)
+                button.setMenu(menu)
+                button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+                self.annotate_button = button
+                return
+
+    def _shell_pointer(self, view: Any) -> QLabel:
+        """Bottom right of the status bar: x, y · value · zoom under the pointer (plan §3.1, UI7), the
+        same in every module; messages stay on the left. The module calls ``show_pointer`` from its
+        hover handler with the value it reads there (grey level, channel values)."""
+        self.pointer_label = QLabel("")
+        self.pointer_label.setObjectName("muted")
+        self.statusBar().addPermanentWidget(self.pointer_label)
+        self._pointer_view = view
+        self._pointer_text = ""
+        view.view_changed.connect(lambda: self.show_pointer(None))
+        view.pointer_left.connect(lambda: self.show_pointer(None, clear=True))
+        return self.pointer_label
+
+    def show_pointer(self, xy: tuple[float, float] | None, value: str = "", *, clear: bool = False) -> None:
+        """``xy``: the image pixel under the pointer (None: keep the last, only the zoom changed)."""
+        view = getattr(self, "_pointer_view", None)
+        if view is None:
+            return
+        if clear:
+            self._pointer_text = ""
+        elif xy is not None:
+            x, y = xy
+            self._pointer_text = f"x {int(x)}, y {int(y)}" + (f" · {value}" if value else "")
+        zoom = f"{view.transform().m11() * 100:.0f}%" if view.has_picture() else ""
+        self.pointer_label.setText("  ·  ".join(t for t in (self._pointer_text, zoom) if t))
 
     def _shell_recent_menu(self, file_menu: QMenu) -> QMenu:
         """文件 → 最近打开, right after 打开… (``vexel.ui.shell.recent``)."""

@@ -173,11 +173,21 @@ def _split(p: QPainter, c: QColor) -> None:
     p.drawEllipse(QPointF(12, 12), 2.2, 2.2)
 
 
+def _flag(p: QPainter, c: QColor) -> None:
+    """标记帧: a flag on a pole."""
+    p.drawLine(QPointF(6.5, 3.5), QPointF(6.5, 20.5))
+    path = QPainterPath(QPointF(6.5, 4.5))
+    for x, y in ((18.5, 4.5), (15, 8.5), (18.5, 12.5), (6.5, 12.5)):
+        path.lineTo(QPointF(x, y))
+    p.drawPath(path)
+
+
 PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
     "open": _open, "pan": _pan, "outline": _outline, "line": _line, "point": _point, "more": _more, "undo": _undo,
     "redo": _redo, "fit": _fit,
     "clear": _clear, "live": _live, "polyline": _polyline, "polygon": _polygon, "freehand": _freehand, "brush": _brush,
     "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile, "split": _split,
+    "flag": _flag,
 }  # fmt: skip
 
 

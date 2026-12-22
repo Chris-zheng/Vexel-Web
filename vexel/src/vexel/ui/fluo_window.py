@@ -43,6 +43,8 @@ from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
 from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo.session import session_properties
+from vexel.ui.fluo.charts import FluoChartsMixin
+from vexel.ui.fluo.tools import FluoRegionMixin, FluoToolsMixin
 from vexel.ui.fluo.steps import FluoStepsMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
 from vexel.ui.fluo import (
@@ -71,8 +73,11 @@ class FluoWindow(
     AuditQcMixin,
     FluoChannelMixin,
     FluoZStackMixin,
+    FluoToolsMixin,
     FluoEditMixin,
+    FluoRegionMixin,
     FluoWorkflowMixin,
+    FluoChartsMixin,
     FluoStepsMixin,
     ShellMixin,
     QMainWindow,
@@ -100,6 +105,9 @@ class FluoWindow(
         self._build()
         self._apply_advanced()
         self.statusBar().showMessage(tr("打开一张多通道荧光图像（OME-TIFF、TIFF、CZI、ND2、LIF）"))
+        self._shell_keys("run_button")  # Ctrl+Enter 运行, Alt+S 跳过此步, Alt+← / → (as in every module)
+        self._shell_pointer(self.view)
+        self._shell_annotate_button(self.outline_act)
     def _build_menus(self) -> None:
         """The menus and toolbar every module has (``vexel.ui.shell.window``), with the
         fluorescence items in their places."""
@@ -108,14 +116,17 @@ class FluoWindow(
         fm = mb.addMenu(tr("文件"))
         fm.addAction(self.open_act)
         self._shell_recent_menu(fm)
+        self.load_act = fm.addAction(tr("载入记录…"), self._load_record_file)  # the same name in every module (UI7)
+        self.load_act.setToolTip(tr("导出表格时旁边存的记录（.summary.json）：打开它的图，按记录重新计算"))
         fm.addSeparator()
-        self.export_act = fm.addAction(tr("导出每个细胞的结果（CSV）…"))
+        # the three exports: ⑤ 报告's buttons; the menu has one 导出… (the format by the file type), as in every module
+        self.export_act = QAction(tr("导出每个细胞的结果（CSV）…"), self)
         self.export_act.triggered.connect(self._export_dialog)
         self.export_act.setEnabled(False)
-        self.export_html_act = fm.addAction(tr("导出 HTML 报告…"))
+        self.export_html_act = QAction(tr("导出 HTML 报告…"), self)
         self.export_html_act.triggered.connect(self._export_html_dialog)
         self.export_html_act.setEnabled(False)
-        self.export_view_act = fm.addAction(tr("导出当前显示的图（PNG）…"))
+        self.export_view_act = QAction(tr("导出当前显示的图（PNG）…"), self)
         self.export_view_act.setToolTip(tr("按图像原始像素保存现在显示的图：通道、轮廓、并排的每一格和它的名字"))
         self.export_view_act.triggered.connect(self._export_view_dialog)
         from vexel.ui.shared.interop_actions import add_interop_menu_actions
@@ -129,6 +140,12 @@ class FluoWindow(
             classification_name="Cell",
             on_exported=lambda p, fmt: (self._audit("export_interop", after={"format": fmt, "path": str(p)}), self.statusBar().showMessage(tr(f"已导出标注：{p.name}"))),
         )
+        fm.addSeparator()
+        self.export_any_act = fm.addAction(tr("导出…"), self._export_any)
+        self.export_any_act.setEnabled(False)
+        self.export_act.changed.connect(lambda: self.export_any_act.setEnabled(self.export_act.isEnabled()))
+        self.models_act = fm.addAction(tr("模型…"), lambda: self.cellsam_dialog())
+        self.models_act.setToolTip(tr("CellSAM 的访问令牌与许可（③ 分析 → 模型 → 管理… 也是这里）"))
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
         em = mb.addMenu(tr("编辑"))
@@ -166,6 +183,7 @@ class FluoWindow(
         self.side_by_side_act.setShortcut("Ctrl+T")
         self.side_by_side_act.setToolTip(tr("每个显示的通道单独一格（用它的颜色），最后一格是合并图；轮廓画在每一格上"))
         self.side_by_side_act.toggled.connect(lambda _on: (self._refresh_display(), self.view.fit()))
+        self._shell_page_actions(vm)  # 图像 (Ctrl+1) · 图表 (Ctrl+2), as in every module (UI8)
         self.fit_act = vm.addAction(tr("适应窗口"))
         self.fit_act.setShortcut("Ctrl+0")
         self.fit_act.triggered.connect(lambda: self.view.fit())
@@ -178,41 +196,12 @@ class FluoWindow(
         self._shell_help_menu()
 
     def _build_tools(self) -> None:
-        """The toolbar after 打开: 选择 · 改轮廓 | 撤销 重做 | 适应窗口 · 标注 (H) · 通道并排."""
-        from qtpy.QtGui import QActionGroup
-
+        """The toolbar after 打开: 选择 · 点选轮廓 · 长度 · 改轮廓 | 撤销 重做 | 适应窗口 · 标注 (H) · 通道并排."""
         from vexel.ui.icons import icon
 
         bar = self.toolbar
         bar.addSeparator()
-        group = QActionGroup(self)
-        self.select_act = QAction(icon("pan"), tr("选择"), self)
-        self.select_act.setToolTip(tr("选择、平移和缩放图像（V）"))
-        self.select_act.setShortcut("V")
-        self.edit_act = QAction(icon("outline"), tr("改轮廓"), self)
-        self.edit_act.setToolTip(tr("在图上删除、合并、切开或添加细胞轮廓（E）；运行一次之后可用"))
-        self.edit_act.setShortcut("E")
-        for act in (self.select_act, self.edit_act):
-            act.setCheckable(True)
-            group.addAction(act)
-            bar.addAction(act)
-        self.select_act.setChecked(True)
-
-        def edit(on: bool) -> None:
-            if on and not (self.edit_btn.isEnabled() and not self.edit_box.isHidden()):
-                self.select_act.setChecked(True)  # nothing to edit yet: greyed rule, said in the status bar
-                self.statusBar().showMessage(tr("先在 ③ 分析 里运行一次（二维图像）"), 8000)
-                return
-            from vexel.ui.shell.annotate import ANNOTATE
-
-            if on and not (self.on_annotate() and self._edit is not None):
-                self.show_analysis_page(ANNOTATE)  # UI5: the outline tools are on ③ 分析 → 标注与训练
-            elif not on and self._edit is not None:  # 选择: pan and zoom; unapplied changes wait
-                self.view.set_edit_tool(None)
-                self.edit_grid.none()
-
-        self.edit_act.toggled.connect(edit)
-        self.edit_btn.toggled.connect(lambda on: (self.edit_act if on else self.select_act).setChecked(True))
+        self._build_tool_group(bar)  # 选择 · 点选轮廓 · 长度 · 改轮廓 (ui/fluo/tools.py)
         bar.addSeparator()
         self.undo_act.setIcon(icon("undo"))
         bar.addAction(self.undo_act)
@@ -229,14 +218,6 @@ class FluoWindow(
         bar.addAction(self.side_by_side_act)
         self.side_by_side_act.setIconText(tr("并排"))
         self.side_by_side_act.setIcon(icon("split"))
-
-    def show_analysis_page(self, key: str) -> None:
-        """As the mixin's, and the toolbar follows: back on 分析, 选择 is on, not 改轮廓 (UI6)."""
-        super().show_analysis_page(key)
-        from vexel.ui.shell.annotate import ANNOTATE
-
-        if key != ANNOTATE:
-            self.select_act.setChecked(True)
 
     def _snapshot_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
@@ -316,6 +297,7 @@ class FluoWindow(
         ll.setSpacing(0)
         self.view = FluoView()
         self.view.hovered.connect(self._hover)
+        self.view.pointer_left.connect(lambda: self.show_pointer(None, clear=True))
         self.view.clicked.connect(self._picture_clicked)
         from qtpy.QtWidgets import QStackedWidget
 
@@ -325,7 +307,7 @@ class FluoWindow(
         self.image_stack.addWidget(self.view)
         self.volume_view = VolumeView()
         self.image_stack.addWidget(self.volume_view)
-        ll.addWidget(self._shell_image_area(self.image_stack, tr("多通道荧光图像：OME-TIFF、TIFF、CZI、ND2、LIF")), 1)
+        ll.addWidget(self._shell_image_area(self._build_cell_chart(self._with_profile(self.image_stack)), tr("多通道荧光图像：OME-TIFF、TIFF、CZI、ND2、LIF")), 1)
         ll.addWidget(self._build_z_bar())
         ll.addWidget(self._build_ts_bar())
         self.task_bar = TaskBar(compact=True)  # in the panel, under the open step (see self.steps)
@@ -510,6 +492,7 @@ class FluoWindow(
         pl.addWidget(model_row)
         self._show_models()
 
+        pl.addWidget(self._build_region_row())  # 区域: 整张图 or 框选区域 (UI9, fluo/tools.py)
         run_row = RunRow()
         pl.addWidget(run_row)
         self.run_button = run_row.run_btn
@@ -530,6 +513,7 @@ class FluoWindow(
         self.summary_table.verticalHeader().setVisible(False)
         self.summary_table.setMinimumHeight(160)
         pl.addWidget(self.summary_table)
+        pl.addWidget(self._build_charts_link())  # 分布图 › (UI8, fluo/charts.py)
         self.cell_table = QTableWidget(0, 0)
         self.cell_table.setMinimumHeight(220)
         self.cell_table.verticalHeader().setVisible(False)
@@ -568,7 +552,7 @@ class FluoWindow(
         path, _ = QFileDialog.getOpenFileName(self, tr("打开图像"), "", tr(f"荧光图像 ({pattern})"))
         if path:
             self.open_path(path)
-    def open_path(self, path: str | Path, *, wait: bool = True) -> bool:  # noqa: ARG002  (same signature as the SEM window)
+    def open_path(self, path: str | Path, *, wait: bool = True, offer: bool = True) -> bool:  # noqa: ARG002  (same signature as the SEM window)
         try:
             img = read(path)
         except Exception as e:  # noqa: BLE001
@@ -576,7 +560,8 @@ class FluoWindow(
             return False
         self.set_image(img, str(path))
         self._shell_remember(path)
-        self._offer_earlier(Path(path))
+        if offer:
+            self._offer_earlier(Path(path))
         return True
 
     def set_image(self, img: FluoImage, path: str = "") -> None:

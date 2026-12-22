@@ -181,6 +181,7 @@ class DashboardMixin:
         axis = flow or self.flow_combo.currentData() or "x"
         line = self.spins["droplets.count_line"][0].value() / 100 if "droplets.count_line" in self.spins else 0.5
         self.frame_view.set_run(run_dir, axis, line)
+        self._layer_notes()
         self.frame_bar.reset()
         self._sync_layers()
 
@@ -196,7 +197,8 @@ class DashboardMixin:
                 path = crops / f"track{int(r.track_id):05d}_frame{int(r.frame):06d}.png"
                 if path.exists():
                     short = "/".join(tr(FLAG_SHORT.get(code, code)) for code in str(r.reasons).split(";"))
-                    items.append((path, short, tr(f"轨迹 {int(r.track_id)} · 第 {int(r.frame)} 帧：{r.reason_text}")))
+                    t = int(r.frame) + self.frame_view.run_start  # 帧范围: the recording's frame
+                    items.append((path, short, tr(f"轨迹 {int(r.track_id)} · 第 {t} 帧：{r.reason_text}")))
         self.flag_strip.set_flags(items)
         n = (summary or {}).get("n_flagged", 0) or 0
         total = (summary or {}).get("n_droplets", 0) or 0

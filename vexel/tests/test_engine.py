@@ -167,6 +167,21 @@ def test_run_directory_and_provenance(droplet_dataset, droplet_run):
     assert (out / "report.html").exists() and "report.html" not in p["outputs"]  # the report is a view, not a result
 
 
+def test_a_frame_range_runs_part_of_the_recording(droplet_dataset, droplet_run, tmp_path):
+    """帧范围 (UI9): ``first_frame`` + ``max_frames`` analyse frames 50-129; the run counts from 0 there
+    and the provenance says where it starts, so its detections are those frames of the whole run's."""
+    volume = open_volume(droplet_dataset / "droplets.ome.tif")
+    part = run_recipe(Recipe.load("droplet_basic"), volume, tmp_path / "part", first_frame=50, max_frames=80, hash_input=False, report=False)
+    p = json.loads((part.out_dir / "provenance.json").read_text(encoding="utf-8"))
+    assert p["input"]["frames_start"] == 50 and p["input"]["frames_used"] == 80
+    m = part.tables["measure.table"]
+    assert m["frame"].min() >= 0 and m["frame"].max() < 80
+    whole = droplet_run.tables["measure.table"]
+    for t in (0, 40, 79):
+        assert (m["frame"] == t).sum() == (whole["frame"] == t + 50).sum()
+    assert "frames_start" not in json.loads((droplet_run.out_dir / "provenance.json").read_text(encoding="utf-8"))["input"]
+
+
 def test_same_recipe_and_data_give_identical_results(droplet_dataset, droplet_run, tmp_path):
     volume = open_volume(droplet_dataset / "droplets.ome.tif")
     again = run_recipe(Recipe.load("droplet_basic"), volume, tmp_path / "again", workers=1, hash_input=False)

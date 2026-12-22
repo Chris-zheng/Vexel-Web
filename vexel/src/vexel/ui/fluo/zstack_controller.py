@@ -203,7 +203,7 @@ class FluoZStackMixin:
                 lab = self._labels_2d()[0]
             if lab is not None and y < lab.shape[0] and x < lab.shape[1] and lab[y, x]:
                 cell = tr(f"  细胞 {int(lab[y, x])}")
-        self.statusBar().showMessage(f"x {x}  y {y}   {vals}{cell}")
+        self.show_pointer((x, y), f"{vals}{cell}")  # bottom right, as in every module (UI7)
     def _build_ts_bar(self) -> QWidget:
         bar = self.ts_bar = QWidget()
         lay = QHBoxLayout(bar)

@@ -1028,6 +1028,7 @@ def test_sem_window_materials_chart_pooling_and_report(app, tmp_path, monkeypatc
     from vexel.ui.workflow import TAB_RESULTS
     w.tabs.setCurrentIndex(TAB_RESULTS)  # the results are on ④ 结果 (12-21)
     w.details_section.set_open(True)  # the table and the distribution are under 详细结果
+    w.show_page("charts")  # the chart is in the image area's 图表 (UI8)
     assert w.auto_chart.isVisibleTo(w) and w.auto_chart.xq.currentData().startswith("eq_diameter")
     for i in range(w.auto_chart.scale.count()):  # linear, log, log-log draw without errors
         w.auto_chart.scale.setCurrentIndex(i)
@@ -1475,7 +1476,8 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     assert not w.empty_state.isVisible() and w.tabs.isVisible()
     # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
     # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
-    assert _visible_controls(w) <= 20  # 19 with 重做 and 适应窗口 on the toolbar (UI2, 12-22); 20 with 标注 (H), as in every module (UI6)
+    assert _visible_controls(w) <= 21  # 19 with 重做 and 适应窗口 on the toolbar (UI2, 12-22); 20 with 标注 (H), as in every module (UI6);
+    # 19 without the 标注 button on the image (UI7); 21 with 图像 | 图表 above the image, as in every module (UI8, decision 2)
     # every image opens on ② 预处理 → 标定 (2026-12-07); the data bar is the next page to check
     assert w.tabs.currentIndex() == TAB_CALIBRATION
     w.tabs.setCurrentIndex(TAB_DATABAR)
@@ -1549,7 +1551,7 @@ def test_droplet_window_asks_only_for_data_first(window, droplet_dataset, app):
 
     menu_items = [a.text() for m in window.menuBar().findChildren(QMenu) for a in m.actions()]
     assert any(t.startswith("在线监控") for t in menu_items) and any(t.startswith("批量分析") for t in menu_items)
-    assert _visible_controls(window) <= 8  # the shell's toolbar, 打开… and the four greyed step rows (荧光: 13)
+    assert _visible_controls(window) <= 11  # the shell's toolbar, 打开…, the four greyed step rows and (UI9) the toolbar's 选择 · 量液滴 · 标记帧, shown before data as in SEM and 荧光 (荧光: 13)
     assert window.open_path(droplet_dataset / "droplets.ome.tif")
     app.processEvents()
     assert window.step_pages.isVisible() and window.steps.current() == "prep" and window.pixel_edit.isVisible()
@@ -1892,13 +1894,13 @@ def test_sem_live_preview_overlay_toggle_and_panel_width(app, tmp_path, monkeypa
     assert not w._preview_shapes
     # one switch (H, the button on the image) hides every annotation, and new ones stay hidden
     w.add_measurement("line", [[10, 10], [100, 10]])
-    assert w.view.overlay_btn.isVisible() and w.overlay_act.isChecked()
+    assert w.overlay_act.isChecked() and not w.view.overlay_btn.isVisible()  # 标注 ▾ in the toolbar (UI7)
     w.overlay_act.trigger()
     assert not w.view.overlays_on and not w.view.overlay_btn.isChecked() and "隐藏" in w.view.overlay_btn.text()
     assert not any(it.isVisible() for its in w.view._drawn.values() for it in its) and not any(it.isVisible() for it in w.view._auto)
     w.add_measurement("line", [[10, 40], [100, 40]])
     assert not any(it.isVisible() for its in w.view._drawn.values() for it in its)
-    w.view.overlay_btn.click()
+    w.annotate_button.click()
     assert w.overlay_act.isChecked() and all(it.isVisible() for its in w.view._drawn.values() for it in its)
     w.close()
 
@@ -1945,7 +1947,7 @@ def test_sem_layers_object_values_delete_and_highlight(app, tmp_path, monkeypatc
     assert an is not None and len(an.objects) > 2
     w.view.layer_actions["measure"].trigger()
     assert not any(it.isVisible() for its in w.view._drawn.values() for it in its) and any(it.isVisible() for it in w.view._auto)
-    assert "部分隐藏" in w.view.overlay_btn.text() and w.view.overlays_on
+    assert "部分隐藏" in w.view.overlay_btn.text() and w.view.overlays_on and "部分隐藏" in w.overlay_act.toolTip()
     w.view.set_layer("auto", False)
     assert not any(it.isVisible() for it in w.view._auto)
     w.view.show_all_layers(True)
@@ -2584,7 +2586,8 @@ def test_sem_layer_panel_follows_the_annotations_and_folds_away(app, tmp_path, m
     w.sat_show.setChecked(False)  # e.g. from the warning
     assert not dock.is_visible("saturation")
     assert not w.quick_prep.compare_btn.isVisibleTo(w) and not w.compare_on.isVisibleTo(w)
-    assert [a.text() for a in w.view.overlay_btn.menu().actions()] == [dock.toggle_action.text()]
+    assert [a.text() for a in w.annotate_button.menu().actions()] == [dock.toggle_action.text()]  # 标注 ▾ (UI7)
+    assert not w.view.overlay_btn.isVisible()  # the old second button on the image is gone
     dock.toggle_action.trigger()
     assert not dock.isVisible()
     w.close()
@@ -2672,7 +2675,7 @@ def test_scale_bar_fit_button_and_sem_grey_value(app, tmp_path, monkeypatch):
     w.scale_bar_act.setChecked(True)
     w._hover(10.0, 20.0)
     g = w.image[20, 10]
-    assert f"灰度 {float(g):.0f}" in w.statusBar().currentMessage()
+    assert f"灰度 {float(g):.0f}" in w.pointer_label.text() and w.pointer_label.text().startswith("x 10, y 20")  # bottom right (UI7)
     _dispose(w2)
     _dispose(w)
 

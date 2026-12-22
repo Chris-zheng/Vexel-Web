@@ -61,6 +61,7 @@ class RunWorker(QObject):
         out_dir: Path,
         *,
         max_frames: int | None = None,
+        first_frame: int = 0,
         hash_input: bool = True,
     ) -> None:
         super().__init__()
@@ -70,6 +71,7 @@ class RunWorker(QObject):
         self.frame_interval_s = frame_interval_s
         self.out_dir = Path(out_dir)
         self.max_frames = max_frames
+        self.first_frame = first_frame
         self.hash_input = hash_input
         self._ops = {s.id: s.op for s in recipe.steps}
         self._cancel = False
@@ -95,6 +97,7 @@ class RunWorker(QObject):
                 volume,
                 self.out_dir,
                 max_frames=self.max_frames,
+                first_frame=self.first_frame,
                 hash_input=self.hash_input,
                 progress=self._say,
                 tick=self._tick,

@@ -203,3 +203,38 @@ def test_cli_fluorescence_roundtrip(tmp_path, capsys):
     bad = str(tmp_path / "bad")
     assert main(["run", str(data / "droplets.ome.tif"), "-r", "droplet_fluorescence", "-o", bad, "--set", "input.channels.fluo=3"]) == 2
     assert "data has 2 channel" in capsys.readouterr().err
+
+
+def test_region_measures_only_the_cells_inside_the_box():
+    """框选区域 (UI9): segmentation sees the whole image; only cells whose centre is in the box are
+    measured, and the box survives the settings' round trip (records)."""
+    from vexel.packs.fluo import analysis as an
+    from vexel.packs.fluo.io import from_array
+    from vexel.synthetic.fluo import NAMES, cells_image
+
+    img, _ = cells_image(160, 10, seed=2)
+    fi = from_array(img, list(NAMES))
+    s = an.workflow_settings("cells", fi)
+    whole = an.run(fi, s)
+    s.region = [0, 0, 80, 160]
+    part = an.run(fi, s)
+    assert 0 < part.summary["cells"] < whole.summary["cells"] and part.summary["region"] == [0, 0, 80, 160]
+    assert (part.cells["y"] < 80).all()
+    kept = set(np.unique(part.segmentation.cells)) - {0}
+    assert kept == set(part.cells["cell"])
+    assert an.Settings.from_dict(json.loads(json.dumps(s.to_dict()))).region == [0, 0, 80, 160]
+
+
+def test_pick_region_outlines_a_cell_and_refuses_the_background():
+    """点选轮廓 without Segment Anything: the magic wand around the click; a click on the background finds no edge."""
+    from vexel.packs.fluo.edit import OutlineEditor, pick_region
+
+    img = np.zeros((80, 80), np.float32)
+    yy, xx = np.mgrid[:80, :80]
+    img[(yy - 40) ** 2 + (xx - 40) ** 2 < 100] = 100.0
+    mask = pick_region(img, 40, 40)
+    assert mask is not None and 250 < mask.sum() < 400
+    assert pick_region(img, 5, 5) is None
+    ed = OutlineEditor(np.zeros((80, 80), np.int32), None)
+    assert ed.draw_mask(mask, 40, 40) and ed.cells[40, 40] == 1
+    assert not ed.draw_mask(mask, 40, 40) and "已经是细胞" in ed.message

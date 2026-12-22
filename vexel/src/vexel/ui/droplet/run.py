@@ -58,8 +58,11 @@ class RunMixin:
         self._preview = preview
         self._workflow_chosen = True
         self._sync_tiles()
+        first, count = self.frame_range() or (0, None)  # 帧范围 (③ 分析)
+        if preview:
+            count = min(PREVIEW_FRAMES, count) if count else PREVIEW_FRAMES
         self._worker = RunWorker(recipe, self.path, pixel, interval / 1000.0 if interval else None, out_dir,
-                                 max_frames=PREVIEW_FRAMES if preview else None, hash_input=not preview)  # fmt: skip
+                                 max_frames=count, first_frame=first, hash_input=not preview)  # fmt: skip
         self._thread = QThread()  # released in _stop_thread
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)

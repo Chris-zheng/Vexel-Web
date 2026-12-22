@@ -83,7 +83,7 @@ def rerun_with_corrections(
     out = Path(out_dir) if out_dir is not None else run_dir / CORRECTED_DIR
     result = run_recipe(
         recipe, run_input(run_dir), out, overwrite=True, max_frames=prov["input"].get("frames_used"),
-        hash_input=False, progress=progress, tick=tick, corrections=corrections,
+        first_frame=int(prov["input"].get("frames_start") or 0), hash_input=False, progress=progress, tick=tick, corrections=corrections,
     )  # fmt: skip
     corrections.save(out / CORRECTIONS_FILE)
     return result
@@ -98,7 +98,8 @@ class FrameInspector:
         prov = json.loads((self.run_dir / "provenance.json").read_text(encoding="utf-8"))
         self.volume = run_input(self.run_dir)
         n = int(prov["input"].get("frames_used") or self.volume.sizes["T"])
-        self.sources = {ref: self.volume.frames(c, self.recipe.input.z)[:n] for ref, c in self.recipe.input.sources().items()}
+        s0 = int(prov["input"].get("frames_start") or 0)  # 帧范围: the run's frame 0
+        self.sources = {ref: self.volume.frames(c, self.recipe.input.z)[s0 : s0 + n] for ref, c in self.recipe.input.sources().items()}
         first = self.sources["source"]
         self.n_frames = int(first.shape[0])
         self.ctx = Context(

@@ -212,6 +212,7 @@ class ImageView(ImageCanvas):
     delete_pressed = Signal()
     peek_original_changed = Signal(bool)
     split_moved = Signal(float)  # dragged before/after divider position 0..1
+    overlay_state = Signal(str)  # ◉ 标注 / ◐ 标注（部分隐藏） / ○ 标注已隐藏 (shown in the toolbar's 标注 ▾ tooltip)
 
     def __init__(self) -> None:
         super().__init__()
@@ -328,9 +329,7 @@ class ImageView(ImageCanvas):
         self._full = to_qimage(img)
         self._pix = self.scene().addPixmap(QPixmap.fromImage(self._full))
         self._pix.setZValue(-10)
-        self.overlay_btn.show()
-        self.overlay_btn.raise_()
-        self._place_overlay_btn()
+        self._place_overlay_btn()  # overlay_btn stays hidden: 标注 ▾ in the toolbar does its work (UI7)
         self.scene().setSceneRect(QRectF(0, 0, img.shape[1], img.shape[0]))
         self.fit()
 
@@ -467,13 +466,15 @@ class ImageView(ImageCanvas):
         self.overlay_btn.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）（H）") + "\n" + tr("点右边的小箭头可以分别显示或隐藏各类标注"))
         self.overlay_btn.adjustSize()
         self._place_overlay_btn()
+        self.overlay_state.emit(text)
 
     def _place_overlay_btn(self) -> None:
         vp = self.viewport().geometry()
         self.overlay_btn.move(vp.right() - self.overlay_btn.width() - 10, vp.top() + 10)
         if hasattr(self, "wheel_mode_btn"):
             self.wheel_mode_btn.adjustSize()
-            self.wheel_mode_btn.move(self.overlay_btn.x() - self.wheel_mode_btn.width() - 8, vp.top() + 10)
+            right = self.overlay_btn.x() - 8 if self.overlay_btn.isVisible() else vp.right() - 10
+            self.wheel_mode_btn.move(right - self.wheel_mode_btn.width(), vp.top() + 10)
         if hasattr(self, "hud"):
             self.hud.reposition()
         if hasattr(self, "toast"):

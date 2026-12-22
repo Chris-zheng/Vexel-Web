@@ -1478,7 +1478,7 @@ class SemAutoMeasureMixin:
             self.auto_notes.hide()
             self.auto_table.setRowCount(0)
             self.auto_table.setColumnCount(0)
-            self.auto_chart.hide()
+            self._charts_for(None)
             self._update_fix_box()
             self._set_buttons()
             return
@@ -1717,12 +1717,13 @@ class SemAutoMeasureMixin:
         from vexel.packs.sem.population import SIZE
 
         if an.error:
-            self.auto_chart.hide()
+            self._charts_for(None)
             return
         if an.spec.recipe == "fibres" and an.extra.get("samples"):
             s = an.extra["samples"]
             d = f"diameter ({unit})"
             self.auto_chart.set_columns({d: np.asarray(s["diameter"]) / f, "angle (°)": np.asarray(s["angle"])}, d, np.asarray(s["length"]))
+            self._charts_for(an, len(s["diameter"]))
             return
         df = objects_table([an], unit, f)
         skip = {"analysis", "recipe", "particle", "pore", "hole", "line", "layer", "segment", "touching", "x (" + unit + ")", "y (" + unit + ")"}
@@ -1730,9 +1731,29 @@ class SemAutoMeasureMixin:
         size = SIZE.get(an.spec.recipe, "")
         prefer = next((c for c in cols if c.split(" (")[0] == size), next(iter(cols), ""))
         if len(df) < 2 or not cols:
-            self.auto_chart.hide()
+            self._charts_for(None, why="这个测量的对象少于两个，没有分布图" if not an.objects.empty else "这个测量没有逐个对象的结果")
             return
         self.auto_chart.set_columns(cols, prefer)
+        self.auto_chart.weight.setVisible(an.spec.recipe == "particles")  # 按体积: diameter³, particles only
+        self._charts_for(an, len(df))
+
+    def _charts_for(self, an: Any, n: int = 0, why: str = "先在 ③ 分析 运行一次自动测量") -> None:
+        """图表 in the image area: the selected measurement (``an``), or greyed out saying why (UI8)."""
+        from vexel.packs.sem.analysis import RECIPES
+
+        if an is not None:
+            name = tr(RECIPES[an.spec.recipe].label) if an.spec.recipe in RECIPES else an.spec.recipe
+            where = tr(f"区域 {an.extra.get('region')}") if an.spec.region else tr("整张图")
+            self.chart_page.set_info(tr(f"A{an.spec.id} {name}的分布"), tr(f"{where} · {n} 个对象 · 在左侧 ③ 分析 选别的测量，这里跟着换"))
+            self.chart_page.empty.hide()
+            self.auto_chart.show()
+        else:
+            self.chart_page.set_info(tr("分布"), "")
+            self.chart_page.empty.setText(tr(why))
+            self.chart_page.empty.show()
+            self.auto_chart.hide()
+        self.charts_link.setVisible(an is not None)
+        self.set_charts_ready(an is not None, why)
 
     def pool_files(self, paths: list[str | Path], row: int | None = None) -> tuple[Any, list[Any]]:
         """Measure ``paths`` with the selected automatic measurement's recipe, settings and

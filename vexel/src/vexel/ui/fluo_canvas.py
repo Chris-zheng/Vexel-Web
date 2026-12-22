@@ -78,6 +78,7 @@ class FluoView(ImageCanvas):
     clicked = Signal(int, int)  # a click without dragging (y, x in the picture)
     line_drawn = Signal(float, float, float, float)  # 切开: a line dragged across a cell (y0, x0, y1, x1)
     polygon_drawn = Signal(list)  # 添加: an outline clicked point by point, closed by a double click or Enter
+    length_cleared = Signal()  # 长度: Esc cleared the measured line
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -251,7 +252,9 @@ class FluoView(ImageCanvas):
         draw an outline (添加); dragging no longer moves the picture (scroll bars and the wheel do)."""
         self.edit_tool = tool
         self._clear_draft()
-        self.setDragMode(QGraphicsView.DragMode.NoDrag if tool in ("split", "add") else QGraphicsView.DragMode.ScrollHandDrag)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag if tool in ("split", "add", "length", "region") else QGraphicsView.DragMode.ScrollHandDrag)
+        if tool != "length":
+            self.show_length(None)
         self.viewport().setCursor(Qt.CursorShape.CrossCursor if tool else Qt.CursorShape.OpenHandCursor)
 
     def set_selection(self, mask: np.ndarray | None) -> None:
@@ -281,11 +284,55 @@ class FluoView(ImageCanvas):
             self._draft_item = self.scene().addPath(QPainterPath(), pen)
             self._draft_item.setZValue(6)
         path = QPainterPath()
-        if pts:
+        if self.edit_tool == "region" and len(pts) == 2:  # 框选区域: the box between the two corners
+            (ya, xa), (yb, xb) = pts
+            path.addRect(min(xa, xb), min(ya, yb), abs(xb - xa), abs(yb - ya))
+        elif pts:
             path.moveTo(pts[0][1], pts[0][0])
             for y, x in pts[1:]:
                 path.lineTo(x, y)
         self._draft_item.setPath(path)
+
+    def show_region(self, rect: tuple[float, float, float, float] | None) -> None:
+        """框选区域: the box analysed (y0, x0, y1, x1), dashed; None clears it."""
+        old = getattr(self, "_region_item", None)
+        if old is not None:
+            self.scene().removeItem(old)
+            self._region_item = None
+        if rect is None:
+            return
+        y0, x0, y1, x1 = rect
+        pen = QPen(QColor("#38bdf8"))
+        pen.setCosmetic(True)
+        pen.setWidthF(1.5)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        self._region_item = self.scene().addRect(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0), pen)
+        self._region_item.setZValue(5)
+
+    def show_length(self, line: tuple[float, float, float, float] | None, label: str = "") -> None:
+        """长度: the measured line (y0, x0, y1, x1) with its length; None clears it."""
+        from qtpy.QtWidgets import QGraphicsSimpleTextItem
+
+        for item in getattr(self, "_length_items", []):
+            self.scene().removeItem(item)
+        self._length_items: list[Any] = []
+        if line is None:
+            return
+        y0, x0, y1, x1 = line
+        pen = QPen(QColor("#f472b6"))
+        pen.setCosmetic(True)
+        pen.setWidthF(2.0)
+        item = self.scene().addLine(x0, y0, x1, y1, pen)
+        item.setZValue(6)
+        self._length_items.append(item)
+        if label:
+            text = QGraphicsSimpleTextItem(label)
+            text.setBrush(QColor("#f472b6"))
+            text.setFlag(text.GraphicsItemFlag.ItemIgnoresTransformations)
+            text.setPos(x1 + 3, y1 + 3)
+            text.setZValue(6)
+            self.scene().addItem(text)
+            self._length_items.append(text)
 
     def finish_outline(self) -> None:
         """添加: close the outline being drawn and hand it on."""
@@ -300,12 +347,15 @@ class FluoView(ImageCanvas):
             return
         if self.edit_tool and event.key() == Qt.Key.Key_Escape:
             self._clear_draft()
+            if self.edit_tool == "length":
+                self.show_length(None)
+                self.length_cleared.emit()
             return
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self._press = event.position()
-        if self.edit_tool == "split" and self.tile_size is None:
+        if self.edit_tool in ("split", "length", "region") and self.tile_size is None:
             p = self.mapToScene(event.position().toPoint())
             self._draft = [(p.y(), p.x())]
             return
@@ -313,7 +363,7 @@ class FluoView(ImageCanvas):
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         p = self.mapToScene(event.position().toPoint())
-        if self.edit_tool == "split" and self._draft:
+        if self.edit_tool in ("split", "length", "region") and self._draft:
             (y0, x0), (y1, x1) = self._draft[0], (p.y(), p.x())
             self._clear_draft()
             self._press = None
@@ -352,9 +402,9 @@ class FluoView(ImageCanvas):
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         super().mouseMoveEvent(event)
-        if self.edit_tool in ("split", "add") and self._draft:
+        if self.edit_tool in ("split", "add", "length", "region") and self._draft:
             q = self.mapToScene(event.position().toPoint())
-            if self.edit_tool == "split":
+            if self.edit_tool in ("split", "length", "region"):
                 self._draft = self._draft[:1]
             self._draw_draft((q.y(), q.x()))
         if self.shape is not None:
