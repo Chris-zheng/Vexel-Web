@@ -1,6 +1,8 @@
 # 更新记录
 
-## Unreleased
+## 0.8.0b5 — fifth 0.8 tester build (2026-12-22)
+
+0.8.0b4 was not released on its own: its changes (the shared SEM and 荧光细胞 window, UI1–UI3) are in this build.
 
 **For testers**
 - SEM: the side panel is an accordion. Each step is one row, and only the current step is open, its page under its row. A folded row gives one line of what the step did: the file and its size, the calibration and data bar, the number of measurements, and "检测到 37 个 · 32 个完整 · 5 个被边缘截断" after segmentation.
@@ -45,10 +47,12 @@
   - The guide bar is gone: the steps lead a new user, and 帮助 → 示例数据 opens a sample recording.
   - Reopening a recording analysed before asks 加载上次结果 or 从零开始.
   - The menus match the other windows. 文件: 打开…, 图像序列文件夹…, 打开已有结果…, 在线监控…, 批量分析…, 模型…, 关闭窗口. 视图: 图层面板, 适应窗口, 比例尺, 外观, 图像 / 图表 / 复核 (Ctrl+1–3), 质控与审计. Plus 编辑 and 帮助.
-  - With the interface in English, the droplet window, the review page, the live monitor, batch analysis and brush training are English too.
+  - With the interface in English, the droplet window, the review page, the live monitor, batch analysis, brush training and the 用文字描述 plan (its dialog and reasons) are English too.
+- Windows: the histogram's Min and Max are each on a line of their own, so a value like 65535 is no longer cut off in the 图层 panel. Training no longer stops on a Windows console when the model is exported to ONNX (the exporter printed a character the console could not show; in ROI fine-tuning it silently fell back to the old exporter).
 - Zeiss CZI, Nikon ND2 and Leica LIF: the readers are now an optional extra, `fluo-formats`, locked in `uv.lock` (`uv sync --extra fluo-formats`, or add `fluo-formats` to the extras when installing the wheel).
 
 **Development**
+- CI had failed on Windows since UI2 (the histogram values were 8 px too narrow there). The hot-folder timing gate allows 30 s on CI runners and stays at 5 s elsewhere (a Windows runner once took 22 s); the DirectML job's ONNX export no longer prints.
 - UI4: the droplet window is `vexel.ui.droplet.window.DropletWindow`, split into `common`, `frames` (`FrameView`, `FrameBar`), `dashboard`, `settings`, `run` and `steps`; `vexel.ui.main_window.MainWindow` is an alias. `ModelRow.add` puts a module button in the row; `recipe_icons` has `droplet_<workflow>` icons. Tests answer the load-earlier question with 从零开始 (`tests/conftest.py`); the conformance test has no xfail left. `tests/helpers/droplet_english_ui.py` checks the English interface. Tests restore VEXEL_PREVIEW after each test (`vexel gui --preview` set it for the rest of the run).
 - UI3: `vexel.ui.shell.pages` (`RecipeTiles`, `DescribeBox`, `ModelRow`, `RunRow`, `ExportStep`); the windows keep their attribute names as aliases. `vexel.packs.fluo.goal.workflow_from_words`; `recipe_icons` has `fluo_<workflow>` icons.
 - UI2: `vexel.ui.shell.window` (`ShellMixin`: empty state, drops, 示例数据 from the module registry, 帮助, the shared 视图 order, the load-earlier question; `ShortcutSheet` lists a window's own shortcuts). `ui/fluo/steps.py` holds the 荧光 step logic.

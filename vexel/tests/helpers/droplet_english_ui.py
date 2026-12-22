@@ -1,5 +1,5 @@
-"""Open the droplet window in English, preview and run a sample recording with each analysis, open
-the charts, the review page and the windows opened from here (在线监控, 批量分析, 画笔训练), and
+"""Open the droplet window in English, preview and run a sample recording with each analysis, plan one in
+words, open the charts, the review page and the windows opened from here (在线监控, 批量分析, 画笔训练), and
 print every visible text that still contains Chinese (one per line), then every text that had no
 translation. Run in its own process: the language is chosen at import."""
 
@@ -53,6 +53,16 @@ def main(folder: str) -> int:
         seen += texts(w) + [w.status.text()]
         w.show_page("image")
         seen += texts(w)
+    w.goal_edit.setText("count the cells in each droplet")  # 用文字描述: the offline planner and its dialog
+    w.confirm_plan = lambda dialog: seen.extend(texts(dialog)) or True  # type: ignore[method-assign]
+    w.auto_plan()
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.timeout.connect(lambda: None if w.planning() else loop.quit())
+    timer.start(50)
+    loop.exec()
+    app.processEvents()
+    seen += texts(w) + [w.status.text()]
     w.go_step(1)  # on ④ 结果: nothing pending
     w.open_step("analysis")
     w.go_step(1)  # 运行 › : every frame

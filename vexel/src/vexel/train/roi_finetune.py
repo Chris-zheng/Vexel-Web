@@ -530,6 +530,7 @@ def _export_roi_onnx(model, out_path: Path, channels: int = 1) -> tuple[Path, st
             dynamo=True,
             dynamic_shapes={"x": {0: batch, 2: 16 * h_dim, 3: 16 * w_dim}},
             external_data=False,
+            verbose=False,  # its progress lines contain "✅": a Windows console in cp1252 or GBK cannot print them
         )
     except Exception:
         # Fallback to legacy TorchScript exporter if onnxscript is unavailable on remote host

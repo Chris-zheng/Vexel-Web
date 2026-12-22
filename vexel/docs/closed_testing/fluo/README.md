@@ -1,10 +1,12 @@
-# Vexel 0.8.0b3 荧光细胞模块内测说明（给测试者）
+# Vexel 0.8.0b5 荧光细胞模块内测说明（给测试者）
 
 感谢参加荧光细胞模块的内测。这个模块分析多通道荧光图像（宽场或共聚焦），二维图和 z-stack 都可以：
 
 - 校正：相机偏置、平场、通道串扰、通道配准、背景；
 - 分割：细胞核与细胞；
 - 测量：每个细胞每个通道的强度与 CTCF、阳性判读、核质比、斑点计数、共定位。
+
+> **0.8.0b5 的新功能**（已装 0.8.0b3 的，按第 1 节重新安装即可）：窗口和 SEM、液滴统一了样子：右侧五步 ① 导入 · ② 预处理（通道角色、相机位深、串扰校正）· ③ 分析 · ④ 结果 · ⑤ 报告，下面是 上一步 · 跳过此步 · 下一步；有了工具栏（打开 | 选择 · 改轮廓 | 撤销 · 重做 | 适应窗口 · 标注 · 并排）和与其他模块相同的菜单；七个工作流程是带图标的磁贴，✦ 用文字描述 用一句话选工作流程（目前按离线关键词）；分割方法（自动 · 经典方法 · InstanSeg · StarDist · CellSAM）在 ③ 分析 的下拉框里；⑤ 报告可以先 预览报告；打开导出过结果的图会问“加载上次结果 / 从零开始”。还有：活/死染色工作流、用单染对照计算串扰、通道并排显示、在图上修改轮廓后重新测量、编辑 → 撤销 / 重做。
 
 这是**第一次内测**：所有方法目前**只在合成图上验证过**（合成图带已知真值，结果见 `docs/progress_0.9_fluo.md`）。这次最想知道的是：**在你们的真实图像上，分割和数字对不对**。
 
@@ -15,7 +17,7 @@
 Zeiss CZI、Nikon ND2、Leica LIF 文件需要另装读取器（要联网下载）。装法是把它们一起装进 Vexel：
 
 ```
-uv tool install --force "./vexel-0.8.0b3-py3-none-any.whl[sem]" -c ./vexel-0.8.0b3-constraints.txt --with bioio --with bioio-czi --with bioio-nd2 --with bioio-lif
+uv tool install --force "./vexel-0.8.0b5-py3-none-any.whl[sem]" -c ./vexel-0.8.0b5-constraints.txt --with bioio --with bioio-czi --with bioio-nd2 --with bioio-lif
 ```
 
 不装也可以：先在显微镜软件或 Fiji 里导出为 OME-TIFF 或多页 TIFF。

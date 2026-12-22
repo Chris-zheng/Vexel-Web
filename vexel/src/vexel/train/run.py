@@ -403,7 +403,8 @@ def export_onnx(model, path: Path, channels: int = 1) -> Path:  # noqa: ANN001
     x = torch.rand(1, channels, 128, 160)
     batch, h, w = torch.export.Dim("batch", min=1, max=64), torch.export.Dim("h", min=1, max=512), torch.export.Dim("w", min=1, max=512)
     torch.onnx.export(model, (x,), str(path), input_names=["image"], output_names=["maps"], dynamo=True,
-                      dynamic_shapes={"x": {0: batch, 2: 16 * h, 3: 16 * w}}, external_data=False)  # fmt: skip
+                      dynamic_shapes={"x": {0: batch, 2: 16 * h, 3: 16 * w}}, external_data=False,
+                      verbose=False)  # fmt: skip  (verbose prints "✅", which a Windows console in cp1252 or GBK cannot encode)
     import onnxruntime as ort
 
     sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])

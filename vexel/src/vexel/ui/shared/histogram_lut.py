@@ -241,12 +241,16 @@ try:
             self.min_spin.valueChanged.connect(self._emit_controls)
             self.max_spin.valueChanged.connect(self._emit_controls)
             self.gamma_spin.valueChanged.connect(self._emit_controls)
-            row1.addWidget(QLabel("Min"))
-            row1.addWidget(self.min_spin, 1)
-            row1.addSpacing(4)
-            row1.addWidget(QLabel("Max"))
-            row1.addWidget(self.max_spin, 1)
-            lay.addLayout(row1)
+            # Min and Max each on a line of their own: side by side in the 230 px layer panel, a
+            # wider font (Windows) hid the last digit of 65535
+            row1b = QHBoxLayout()
+            row1b.setSpacing(4)
+            for row, name, sp in ((row1, "Min", self.min_spin), (row1b, "Max", self.max_spin)):
+                label = QLabel(name)
+                label.setMinimumWidth(label.fontMetrics().horizontalAdvance("Max") + 4)
+                row.addWidget(label)
+                row.addWidget(sp, 1)
+                lay.addLayout(row)
 
             row2 = QHBoxLayout()
             row2.setSpacing(6)
