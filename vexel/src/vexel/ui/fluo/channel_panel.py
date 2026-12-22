@@ -105,10 +105,10 @@ class FluoChannelMixin:
         unknown = bit_depth_unknown(img)
         if unknown:
             guess = likely_bit_depth(img)
-            text = tr("文件没有记录相机位深，现在按文件类型判断饱和。12 位或 14 位相机存成 16 位时，饱和像素不会被标出：请选相机的位深。")
-            if guess:
-                text += tr(f"图像最亮值在 {guess} 位范围内，可能是 {guess} 位相机。")
-            self.bit_hint.setText(text)
+            why = tr("文件没有记录相机位深，现在按文件类型判断饱和。12 位或 14 位相机存成 16 位时，饱和像素不会被标出：请选相机的位深。")
+            # one line in the panel (12-21), the explanation on hover
+            self.bit_hint.setText(tr(f"⚠ 请选相机位深（可能是 {guess} 位）") if guess else tr("⚠ 请选相机位深"))
+            self.bit_hint.setToolTip(why)
         self.bit_hint.setVisible(unknown)
     def _bit_depth_changed(self) -> None:
         if self.img is None:

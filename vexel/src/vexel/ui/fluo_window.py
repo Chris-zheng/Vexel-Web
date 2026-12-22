@@ -32,7 +32,6 @@ from qtpy.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QSplitter,
     QTableWidget,
     QToolButton,
     QVBoxLayout,
@@ -44,6 +43,8 @@ from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
 from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo.session import session_properties
+from vexel.ui.fluo.steps import FluoStepsMixin
+from vexel.ui.shell.window import REDO_KEYS, ShellMixin
 from vexel.ui.fluo import (
     MAX_TABLE_ROWS,
     METHODS,
@@ -58,7 +59,7 @@ from vexel.ui.fluo import (
     column_label,
 )
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
-from vexel.ui.info import InfoButton, with_info
+from vexel.ui.info import InfoButton
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.task_bar import TaskBar
 from vexel.ui.theme import colors, set_tone
@@ -72,8 +73,11 @@ class FluoWindow(
     FluoZStackMixin,
     FluoEditMixin,
     FluoWorkflowMixin,
+    FluoStepsMixin,
+    ShellMixin,
     QMainWindow,
 ):
+    SHELL_MODULE = "fluo"  # 示例数据
 
     def _audit_identity(self) -> tuple[str, str, str] | None:
         if self.img is None:
@@ -97,11 +101,13 @@ class FluoWindow(
         self._apply_advanced()
         self.statusBar().showMessage(tr("打开一张多通道荧光图像（OME-TIFF、TIFF、CZI、ND2、LIF）"))
     def _build_menus(self) -> None:
+        """The menus and toolbar every module has (``vexel.ui.shell.window``), with the
+        fluorescence items in their places."""
+        self.toolbar = self._shell_toolbar(self._open_dialog)  # 打开 first; the tools: _build_tools
         mb = self.menuBar()
         fm = mb.addMenu(tr("文件"))
-        self.open_act = fm.addAction(tr("打开图像…"))
-        self.open_act.setShortcut("Ctrl+O")
-        self.open_act.triggered.connect(self._open_dialog)
+        fm.addAction(self.open_act)
+        fm.addSeparator()
         self.export_act = fm.addAction(tr("导出每个细胞的结果（CSV）…"))
         self.export_act.triggered.connect(self._export_dialog)
         self.export_act.setEnabled(False)
@@ -129,8 +135,11 @@ class FluoWindow(
         self.undo_act.setShortcut("Ctrl+Z")
         self.undo_act.triggered.connect(self.undo_any)
         self.redo_act = em.addAction(tr("重做"))
-        self.redo_act.setShortcut("Ctrl+Shift+Z")
+        self.redo_act.setShortcuts(list(REDO_KEYS))
         self.redo_act.triggered.connect(self.redo_any)
+        em.addSeparator()
+        self.prefs_act = em.addAction(tr("偏好设置与快捷键…"))
+        self.prefs_act.triggered.connect(self.open_preferences)
         vm = self.view_menu = mb.addMenu(tr("视图"))
         self.advanced_act = vm.addAction(tr("专家模式（显示全部参数）"))
         self.advanced_act.setCheckable(True)
@@ -156,15 +165,64 @@ class FluoWindow(
         self.side_by_side_act.setShortcut("Ctrl+T")
         self.side_by_side_act.setToolTip(tr("每个显示的通道单独一格（用它的颜色），最后一格是合并图；轮廓画在每一格上"))
         self.side_by_side_act.toggled.connect(lambda _on: (self._refresh_display(), self.view.fit()))
-        fit = vm.addAction(tr("适合窗口"))
-        fit.setShortcut("Ctrl+0")
-        fit.triggered.connect(lambda: self.view.fit())
+        self.fit_act = vm.addAction(tr("适应窗口"))
+        self.fit_act.setShortcut("Ctrl+0")
+        self.fit_act.triggered.connect(lambda: self.view.fit())
         from vexel.ui.view_extras import add_scale_bar_action
 
         self.scale_bar_act = add_scale_bar_action(vm, self, lambda: [self.view])
         vm.addSeparator()
         self.qc_audit_act = vm.addAction(tr("质控与审计（SPC / MSA / Audit）…"))
         self.qc_audit_act.triggered.connect(lambda: self.open_qc_audit(show=True))
+        self._shell_help_menu()
+
+    def _build_tools(self) -> None:
+        """The toolbar after 打开: 选择 · 改轮廓 | 撤销 重做 | 适应窗口 · 标注 (H) · 通道并排."""
+        from qtpy.QtGui import QActionGroup
+
+        from vexel.ui.icons import icon
+
+        bar = self.toolbar
+        bar.addSeparator()
+        group = QActionGroup(self)
+        self.select_act = QAction(icon("pan"), tr("选择"), self)
+        self.select_act.setToolTip(tr("选择、平移和缩放图像（V）"))
+        self.select_act.setShortcut("V")
+        self.edit_act = QAction(icon("outline"), tr("改轮廓"), self)
+        self.edit_act.setToolTip(tr("在图上删除、合并、切开或添加细胞轮廓（E）；运行一次之后可用"))
+        self.edit_act.setShortcut("E")
+        for act in (self.select_act, self.edit_act):
+            act.setCheckable(True)
+            group.addAction(act)
+            bar.addAction(act)
+        self.select_act.setChecked(True)
+
+        def edit(on: bool) -> None:
+            if on and not (self.edit_btn.isEnabled() and not self.edit_box.isHidden()):
+                self.select_act.setChecked(True)  # nothing to edit yet: greyed rule, said in the status bar
+                self.statusBar().showMessage(tr("先在 ③ 分析 里运行一次（二维图像）"), 8000)
+                return
+            if on:
+                self.open_step("results")
+            self.edit_btn.setChecked(on)
+
+        self.edit_act.toggled.connect(edit)
+        self.edit_btn.toggled.connect(lambda on: (self.edit_act if on else self.select_act).setChecked(True))
+        bar.addSeparator()
+        self.undo_act.setIcon(icon("undo"))
+        bar.addAction(self.undo_act)
+        self.redo_act.setIcon(icon("redo"))
+        bar.addAction(self.redo_act)
+        bar.addSeparator()
+        self.fit_act.setIcon(icon("fit"))
+        bar.addAction(self.fit_act)
+        self.outline_act.setShortcut("H")  # 标注: as in every module
+        self.outline_act.setIconText(tr("标注"))
+        self.outline_act.setToolTip(tr("显示或隐藏细胞与核轮廓（H）；逐层在图层面板"))
+        bar.addAction(self.outline_act)
+        bar.addAction(self.side_by_side_act)
+        self.side_by_side_act.setIconText(tr("并排"))
+
     def _snapshot_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
             "settings": self.settings.to_dict() if self.settings is not None else None,
@@ -233,7 +291,10 @@ class FluoWindow(
         if self.img is not None:
             self._refresh_display()
     def _build(self) -> None:
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = QWidget()  # the picture, then the step panel at its fixed width (as in every module)
+        split_lay = QHBoxLayout(split)
+        split_lay.setContentsMargins(0, 0, 0, 0)
+        split_lay.setSpacing(0)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -249,29 +310,22 @@ class FluoWindow(
         self.image_stack.addWidget(self.view)
         self.volume_view = VolumeView()
         self.image_stack.addWidget(self.volume_view)
-        ll.addWidget(self.image_stack, 1)
+        ll.addWidget(self._shell_image_area(self.image_stack, tr("多通道荧光图像：OME-TIFF、TIFF、CZI、ND2、LIF")), 1)
         ll.addWidget(self._build_z_bar())
         ll.addWidget(self._build_ts_bar())
         self.task_bar = TaskBar(compact=True)  # in the panel, under the open step (see self.steps)
-        split.addWidget(left)
+        self.task_bar.changed.connect(self._update_step_locks)
+        split_lay.addWidget(left, 1)
 
-        panel = QWidget()
-        outer = QVBoxLayout(panel)
-        outer.setSpacing(6)
-        from vexel.ui.section import Accordion, Section
+        from vexel.ui.info import with_info
 
-        # three steps, one open at a time (U4): ① the image, ② the analysis, ③ the results
-        self.step_image = Section("fluo_image", "① 图像", default_open=True, remember=False, info=tr(
-            "每个通道是左侧图层面板里的一层，用自己的颜色叠加显示；眼睛决定是否显示。选中一个通道，可以改颜色、"
-            "“用途”（哪个是细胞核染色 DAPI、Hoechst，哪个是胞质或细胞膜，用来找细胞边界，其余是要测量的标记）、"
-            "显示范围和伽马。显示范围和伽马只影响显示，不影响测量。"))  # fmt: skip
-        self.step_analysis = Section("fluo_analysis", "② 分析", remember=False)
-        self.step_results = Section("fluo_results", "③ 结果", remember=False)
-        for sec in (self.step_image, self.step_analysis, self.step_results):
-            sec.setObjectName("accordionStep")
-            outer.addWidget(sec)
-        self.steps = Accordion([self.step_image, self.step_analysis, self.step_results])
-        pl = self.step_image.body
+        # the five steps every module has (UI1): ① 导入 (a link: open) ② 预处理 ③ 分析 ④ 结果 ⑤ 报告;
+        # only the current step is open, its page under its row; 上一步 / 跳过此步 / 下一步 below
+        side, pages = self._build_steps()  # ② … ⑤: a page each, filled below
+        pl = pages["prep"]
+        pl.addWidget(with_info(heading(tr("预处理")), "每个通道是左侧图层面板里的一层，用自己的颜色叠加显示；眼睛决定是否显示。选中一个通道，可以改颜色、"
+                                                    "“用途”（哪个是细胞核染色 DAPI、Hoechst，哪个是胞质或细胞膜，用来找细胞边界，其余是要测量的标记）、"
+                                                    "显示范围和伽马。显示范围和伽马只影响显示，不影响测量。相机位深用来判断饱和；串扰校正从测量里扣除漏进别的通道的光。")[0])  # fmt: skip
         self.image_label = muted("")
         self.image_label.setWordWrap(True)
         pl.addWidget(self.image_label)
@@ -289,7 +343,6 @@ class FluoWindow(
         self.analyse_combo.currentIndexChanged.connect(lambda _i: self._analysis_choice_changed())
         arow.addWidget(self.analyse_combo, 1)
         self.analyse_row.hide()
-        pl.addWidget(self.analyse_row)
         self.bit_row = QWidget()  # integer images: the camera's bit depth, for saturation
         brow = QHBoxLayout(self.bit_row)
         brow.setContentsMargins(0, 0, 0, 0)
@@ -321,8 +374,9 @@ class FluoWindow(
         self._build_layer_dock()
 
         # workflows
-        pl = self.step_analysis.body
+        pl = pages["analysis"]
         pl.setSpacing(8)
+        pl.addWidget(self.analyse_row)  # a z-stack: what the analysis measures
         pl.addWidget(heading(tr("工作流程")))
         wf = QGridLayout()
         self.workflow_buttons: dict[str, QPushButton] = {}
@@ -449,7 +503,8 @@ class FluoWindow(
         pl.addWidget(self.run_button)
 
         # results
-        pl = self.step_results.body
+        pl = pages["results"]
+        pl.addWidget(heading(tr("结果")))
         self.notes_label = QLabel("")
         self.notes_label.setWordWrap(True)
         set_tone(self.notes_label, "warn")
@@ -465,25 +520,30 @@ class FluoWindow(
         self.cell_table.setMinimumHeight(220)
         self.cell_table.verticalHeader().setVisible(False)
         pl.addWidget(self.cell_table)
+        # report: the exports (also in 文件)
+        pl = pages["report"]
+        pl.addWidget(with_info(heading(tr("报告")), "每个细胞的结果表（CSV，旁边存一份可以重新运行的记录）、HTML 报告（通道预览、质控提示、汇总和审计记录），"
+                                                    "或现在显示的图（PNG）。")[0])  # fmt: skip
         self.export_button = QPushButton(tr("导出 CSV…"))
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self._export_dialog)
-        pl.addWidget(self.export_button)
-        outer.addStretch(1)
-        self.steps.set_footer(self.task_bar)
+        self.export_html_button = QPushButton(tr("导出 HTML 报告…"))
+        self.export_html_button.clicked.connect(self.export_html_act.trigger)
+        self.export_view_button = QPushButton(tr("导出当前显示的图（PNG）…"))
+        self.export_view_button.clicked.connect(self.export_view_act.trigger)
+        for b in (self.export_button, self.export_html_button, self.export_view_button):
+            pl.addWidget(b)
+        for lay in pages.values():
+            lay.addStretch(1)
 
-        scroll = QScrollArea()
-        scroll.setWidget(panel)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setMinimumWidth(440)
-        scroll.setMaximumWidth(620)
-        split.addWidget(scroll)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 0)
-        split.setCollapsible(0, False)
-        split.setSizes([900, 560])
+        split_lay.addWidget(side)
         self.setCentralWidget(split)
+        self.open_step("prep")
+        self._update_step_locks()  # ② … ⑤ wait for an image, ④ and ⑤ for a run
+        self._build_tools()
+        from vexel.ui.shell.window import order_view_menu
+
+        order_view_menu(self.view_menu)
     def _apply_advanced(self) -> None:
         self.expert_box.setVisible(self.advanced_act.isChecked())
     def _ask(self, title: str, text: str) -> bool:
@@ -504,9 +564,12 @@ class FluoWindow(
             self._tell(tr("无法打开") + f" {Path(path).name}: {e}")
             return False
         self.set_image(img, str(path))
+        self._offer_earlier(Path(path))
         return True
+
     def set_image(self, img: FluoImage, path: str = "") -> None:
         self.img = img
+        self._shell_show_image(True)
         self.path = path
         self._setup_z(img)
         self._setup_ts(img)
@@ -531,48 +594,16 @@ class FluoWindow(
             "open_image",
             after={"shape": list(img.shape), "channels": img.names, "z_planes": img.z_planes, "pixel_size": img.pixel_size},
         )
+        self._reported, self._skipped = False, set()  # a new image: its steps start again
         self._setup_bit_depth(img)
         sat = [img.names[q.channel] for q in channel_qc(img.channels, img.saturation) if q.saturated]
         self._update_step_summaries()
         if not self.bit_hint.isHidden():
-            self.steps.open("fluo_image")
-            self.statusBar().showMessage(tr("文件没有记录相机位深：请在 ① 图像 的“相机位深”里选，饱和的像素才能标出"))
+            self.open_step("prep")
+            self.statusBar().showMessage(tr("文件没有记录相机位深：请在 ② 预处理 的“相机位深”里选，饱和的像素才能标出"))
             return
-        self.steps.open("fluo_analysis")
+        self.open_step("analysis")
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
-    def _update_step_summaries(self) -> None:
-        """One line per folded step: the image, the workflow and method, the cell counts."""
-        if not hasattr(self, "steps"):
-            return
-        img = self.img
-        if img is None:
-            for key in ("fluo_image", "fluo_analysis", "fluo_results"):
-                self.steps.set_summary(key, "")
-            return
-        parts = [f"{img.shape[1]} × {img.shape[0]}", tr(f"{img.n_channels} 通道")]
-        if img.stack is not None:
-            parts.append(tr(f"{img.z_planes} 层"))
-        if not self.bit_hint.isHidden():
-            parts.append(tr("⚠ 位深待选"))
-        elif not self.bit_row.isHidden() and self.bit_combo.currentData():
-            parts.append(tr(f"{self.bit_combo.currentData()} 位"))
-        self.steps.set_summary("fluo_image", " · ".join(parts))
-        res = self.result
-        wf = tr(an.WORKFLOWS[self.workflow].name) if self.workflow else ""
-        if wf and res is not None:
-            wf += " · " + self._method_name(res.segmentation.used)
-        self.steps.set_summary("fluo_analysis", wf)
-        text = ""
-        if res is not None:
-            sm = res.summary
-            n, cut = int(sm.get("cells") or 0), int(sm.get("at_border") or 0)
-            text = tr(f"{n} 个细胞 · {n - cut} 个完整 · {cut} 个被边缘截断") if cut else tr(f"{n} 个细胞")
-            via = sm.get("viability")
-            if via and via["viability"] == via["viability"]:
-                text += " · " + tr(f"存活率 {via['viability']:.0%}")
-            if self._stale:
-                text += " · " + tr("设置已改，需重新运行")
-        self.steps.set_summary("fluo_results", text)
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self._stop_run()
         super().closeEvent(event)

@@ -119,7 +119,10 @@ class SemManualMeasureMixin:
             self.tabs.setCurrentIndex(TAB_CALIBRATION)
         elif tool == "crop":
             self.tabs.setCurrentIndex(TAB_DATABAR)
-        elif tool in ("region", "example", "train_roi") or tool.startswith("fix_"):
+        elif tool in ("example",) or tool.startswith("fix_"):
+            if self.tabs.currentIndex() not in (TAB_AUTO, TAB_MEASURE):  # 修正 on ④ 结果, 标注 on ③ 分析
+                self.tabs.setCurrentIndex(TAB_MEASURE)
+        elif tool in ("region", "train_roi"):
             self.tabs.setCurrentIndex(TAB_AUTO)
         elif tool in ("hprofile", "box_lower", "box_upper"):
             self._update_3d_tab()

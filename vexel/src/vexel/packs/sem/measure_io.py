@@ -428,6 +428,26 @@ def load_record(sha256: str) -> MeasurementSet | None:
         return None
 
 
+def has_work(ms: MeasurementSet | None) -> bool:
+    """Whether a record holds anything done on the image (measurements, automatic results, a
+    height map), not just its calibration."""
+    return ms is not None and bool(ms.analyses or ms.items or ms.tilt3d is not None)
+
+
+def set_aside_record(sha256: str) -> Path | None:
+    """Move an image's record out of the way when the person starts again from scratch. It is
+    kept under ``earlier/`` with the time it was set aside, so it can be put back by hand, and
+    the image's next autosave cannot overwrite it. Returns where it went (None: no record)."""
+    from datetime import datetime
+
+    p = record_path(sha256)
+    if not p.is_file():
+        return None
+    dest = records_dir() / "earlier" / f"{sha256}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return p.replace(dest)
+
+
 def new_set(path: str | Path, cal: Any, tilt: float = 0.0) -> MeasurementSet:
     from vexel.packs.sem.measure import scale_from
 

@@ -45,11 +45,40 @@ class SemTrainMixin:
             return None
         return self.ms.analyses[row]
 
+    @staticmethod
+    def _edit_point(edit: dict[str, Any]) -> tuple[float, float] | None:
+        """Where an edit is, in image pixels: its point, or the middle of its outline or line."""
+        for key in ("polygon", "line", "points"):
+            pts = edit.get(key)
+            if pts:
+                a = np.asarray(pts, float)
+                return float(a[:, 0].mean()), float(a[:, 1].mean())
+        at = edit.get("at")
+        return (float(at[0]), float(at[1])) if at else None
+
+    def _training_region_at(self, edit: dict[str, Any]) -> Any:
+        """The training region an edit made on 标注与训练 belongs to: the one it is in (the selected
+        one first), whatever is selected in the list. Clicking a particle inside region 1 while the
+        automatic result or region 2 was selected used to add it there, where it did not show."""
+        p = self._edit_point(edit)
+        if p is None:
+            return self._selected_roi()
+        x, y = p
+        inside = [a for a in self._rois() if a.region and a.region[0] <= x <= a.region[2] and a.region[1] <= y <= a.region[3]]
+        sel = self._selected_roi()
+        return sel if sel in inside else (inside[-1] if inside else None)
+
     def add_particle_edit(self, edit: dict[str, Any]) -> Any:
-        """Add a correction to the selected particle measurement and recompute it."""
+        """Add a correction to the selected particle measurement and recompute it. On 标注与训练 it
+        goes to the training region it is in, and an edit outside every region is refused."""
         from vexel.packs.sem.corrections import ParticleEdit
 
         spec = self._shown_analysis()
+        if getattr(self, "seg_page_name", "") == "train" and self._rois():
+            spec = self._training_region_at(edit)
+            if spec is None:
+                self.say(tr("这里不在任何训练区域里：在区域里面点选，或先框选一个训练区域"))
+                return None
         if spec is None or spec.recipe != "particles":
             self.say(tr("先在“自动测量”里选中一次颗粒测量"))
             return None
@@ -519,8 +548,7 @@ class SemTrainMixin:
         self._auto_select = spec.id
         self._changed()
         self.start_correcting(spec.id)
-        self.say(tr("核对区域里的颗粒：删掉错的，SAM 点选或画笔补上漏掉的；核对完点“本区域已标完”") if src is not None
-                 else tr("标出区域里的全部颗粒：SAM 点选每个颗粒，画笔补上漏掉的；标完后点“本区域已标完”"))  # fmt: skip
+        self.say(tr(f"已加入 {spec.name}"))  # what to do next: the line under ③ and the ⓘ of ②
         return spec
 
     def _roi_selected(self, row: int) -> None:
@@ -699,13 +727,13 @@ class SemTrainMixin:
         if running:
             self.train_info.setText("")
         elif not rois:
-            self.train_info.setText(tr("先框选第一个训练区域") + (tr("：区域里保留自动结果，删掉错的、补上漏的") if self._finetune_spec() is not None else ""))
+            self.train_info.setText(tr("先框选第一个训练区域"))
         elif sel is not None and not usable(sel):
-            self.train_info.setText(tr("标出这个区域里的全部颗粒，然后点“本区域已标完”；只标一部分时，用“背景”画笔涂出确定是背景的地方"))
+            self.train_info.setText(tr("标完这个区域后点“本区域已标完”"))
         elif not ready and done >= need:
-            self.train_info.setText(tr("至少要有一个标完的区域（点“本区域已标完”）：用它检验新模型"))
+            self.train_info.setText(tr("还要一个标完的区域，用来检验新模型"))
         elif not ready:
-            self.train_info.setText(tr(f"再框选 {need - done} 个不同的区域（密的、疏的、对比不同的）"))
+            self.train_info.setText(tr(f"再框选 {need - done} 个区域"))
         else:
             est = self._train_estimate()
             self.train_info.setText(tr("可以训练") + (" · " + tr(est) if est else ""))
@@ -891,8 +919,8 @@ class SemTrainMixin:
             return ""
         s = ts.summary()
         if not s["regions"]:
-            return tr("训练集还是空的：训练时会把这张图的区域加入")
-        text = tr(f"训练集：{s['images']} 张图、{s['regions']} 个区域，其中测试图 {s['test_images']} 张（{s['test_objects']} 个看过的颗粒）")
+            return tr("训练集：空")
+        text = tr(f"训练集：{s['images']} 张图、{s['regions']} 个区域 · 测试图 {s['test_images']} 张")
         sha = self.ms.image.get("sha256") if self.ms is not None else None
         if sha and sha in ts.images:
             text += tr("；这张图是测试图") if ts.split_of(sha) == "test" else tr("；这张图在训练集里")

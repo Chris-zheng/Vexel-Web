@@ -1007,6 +1007,8 @@ def test_sem_window_materials_chart_pooling_and_report(app, tmp_path, monkeypatc
     w.open_path(paths[0], wait=True)
     an = w.run_analysis("particles")
     assert an.error is None and "class" in an.objects.columns
+    from vexel.ui.workflow import TAB_RESULTS
+    w.tabs.setCurrentIndex(TAB_RESULTS)  # the results are on ④ 结果 (12-21)
     w.details_section.set_open(True)  # the table and the distribution are under 详细结果
     assert w.auto_chart.isVisibleTo(w) and w.auto_chart.xq.currentData().startswith("eq_diameter")
     for i in range(w.auto_chart.scale.count()):  # linear, log, log-log draw without errors
@@ -1428,7 +1430,7 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     w.show()
     app.processEvents()
     # before an image: only "open"
-    assert w.start_panel.isVisible() and not w.tabs.isVisible() and not w.more_btn.isEnabled()
+    assert w.empty_state.isVisible() and not w.tabs.isVisible() and not w.more_btn.isEnabled()  # the drop zone (UI2)
     from qtpy.QtWidgets import QToolBar
 
     bar_tools = [t for t, a in w.tool_actions.items() if any(a in tb.actions() for tb in w.findChildren(QToolBar))]
@@ -1437,10 +1439,10 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     write_sem(p, "thermo", pixel_size=4e-9, rows=300, cols=400)
     assert w.open_path(p, wait=True)
     app.processEvents()
-    assert not w.start_panel.isVisible() and w.tabs.isVisible()
+    assert not w.empty_state.isVisible() and w.tabs.isVisible()
     # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
     # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
-    assert _visible_controls(w) <= 17
+    assert _visible_controls(w) <= 19  # 19 with 重做 and 适应窗口 on the toolbar, as in every module (UI2, 12-22)
     # every image opens on ② 预处理 → 标定 (2026-12-07); the data bar is the next page to check
     assert w.tabs.currentIndex() == TAB_CALIBRATION
     w.tabs.setCurrentIndex(TAB_DATABAR)
@@ -1468,8 +1470,13 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     w.recipe.setCurrentIndex(w.recipe.findData("particles"))
     w.run_analysis()
     app.processEvents()
-    # 2026-12-07: the result's details are folded under 详细结果; correcting it is expert mode
-    assert w.details_section.isVisible() and not w.fix_section.isVisible() and w.improve_btn.isVisible()
+    # 2026-12-07: the result's details are folded under 详细结果; correcting it is expert mode;
+    # both are on ④ 结果 (12-21)
+    assert w.improve_btn.isVisible()
+    from vexel.ui.workflow import TAB_RESULTS
+    w.tabs.setCurrentIndex(TAB_RESULTS)
+    app.processEvents()
+    assert w.details_section.isVisible() and not w.fix_section.isVisible() and not w.results_empty.isVisible()
     w.details_section.set_open(True)
     assert w.analyses and w.auto_list.isVisible() and w.method_save_btn.isVisible()
     w.advanced_act.setChecked(True)
@@ -1629,6 +1636,8 @@ def test_sem_outline_tool_wheel_and_particle_corrections(app, tmp_path, monkeypa
     n0 = count()
     w.advanced_act.setChecked(True)  # correcting a result particle by particle: expert mode
     w._update_fix_box()
+    from vexel.ui.workflow import TAB_RESULTS
+    w.tabs.setCurrentIndex(TAB_RESULTS)  # 修正与纠错 is on ④ 结果 (12-21)
     w.fix_section.set_open(True)  # folded by default
     assert w.fix_box.isVisibleTo(w)
     w.set_tool("fix_delete")
@@ -1755,7 +1764,7 @@ def test_sem_scale_bar_ends_step_buttons_and_method_tiles(app, tmp_path, monkeyp
     assert w.cal.source == "manual" and w.cal.pixel_size == pytest.approx(1e-6 / (x1 - x0)) and w.cal.scale_bar["ends"] == "placed"
     assert w.tabs.currentIndex() == TAB_DATABAR and not w.view.bar_editable and w.next_btn.text() == "确认，下一步 ›"
     w.go_step(1)
-    assert w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_MEASURE and w.next_btn.text() == "下一步 ›"
+    assert w.cal.crop_confirmed and w.tabs.currentIndex() == TAB_AUTO and not w.next_btn.isEnabled()  # ③ 分析: choose a method first
     w.go_step(-1)
     assert w.tabs.currentIndex() == TAB_DATABAR
     # a new length for the same bar keeps the confirmed data bar
@@ -2122,9 +2131,11 @@ def test_sem_panels_fold_away_and_3d_toggles_back(app, tmp_path, monkeypatch):
     w.run_analysis()
     app.processEvents()
     # 2026-12-07: no correction tools or model card on 分割; the way on is 标注与训练 (expert mode shows the corrections)
-    assert not w.fix_section.isVisible() and not w.my_model_card.isVisible() and w.improve_btn.isVisible() and not w.train_page.isVisible()
+    assert w.fix_section.isHidden() and not w.my_model_card.isVisible() and w.improve_btn.isVisible() and not w.train_page.isVisible()
     w.advanced_act.setChecked(True)
     w._update_fix_box()
+    from vexel.ui.workflow import TAB_RESULTS
+    w.tabs.setCurrentIndex(TAB_RESULTS)  # 修正与纠错 is on ④ 结果 (12-21)
     app.processEvents()
     assert w.fix_section.isVisible()
     was = w.fix_section.is_open()
@@ -2442,7 +2453,7 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     from qtpy.QtWidgets import QApplication
 
     from vexel.synthetic.sem import write_sem
-    from vexel.ui.sem_window import TAB_3D, TAB_AUTO, TAB_MEASURE, TAB_REPORT, SemWindow
+    from vexel.ui.sem_window import TAB_3D, TAB_AUTO, TAB_CALIBRATION, TAB_DATABAR, TAB_MEASURE, SemWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
     path = tmp_path / "t.tif"
@@ -2454,12 +2465,13 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     def pause() -> None:
         QTest.qWait(QApplication.doubleClickInterval() + 30)
 
-    w.tabs.setCurrentIndex(TAB_MEASURE)
+    w.tabs.setCurrentIndex(TAB_CALIBRATION)
     pause()
     QTest.mouseClick(w.next_btn, Qt.MouseButton.LeftButton)  # a double-click: click, then the second press
     QTest.mouseDClick(w.next_btn, Qt.MouseButton.LeftButton)
     QTest.mouseRelease(w.next_btn, Qt.MouseButton.LeftButton)
-    assert w.tabs.currentIndex() == TAB_AUTO
+    assert w.tabs.currentIndex() == TAB_DATABAR
+    w.tabs.setCurrentIndex(TAB_AUTO)
 
     pause()
     w.next_btn.click()  # no method chosen: stays
@@ -2470,13 +2482,13 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     w.next_btn.click()  # runs the method, stays to check the result
     assert w.tabs.currentIndex() == TAB_AUTO and w._results_of("particles") and w.next_btn.text() == "下一步 ›"
     pause()
-    w.next_btn.click()  # the 3D page (a preview) comes between when it is shown
-    assert w.tabs.currentIndex() == (TAB_3D if w.tabs.isTabVisible(TAB_3D) else TAB_REPORT)
+    w.next_btn.click()  # the 3D page (a preview) comes between when it is shown, then ④ 结果
+    assert w.tabs.currentIndex() == (TAB_3D if w.tabs.isTabVisible(TAB_3D) else TAB_MEASURE)
 
     w.tabs.setCurrentIndex(TAB_AUTO)  # skipping segmentation still leaves without running anything
     w.clear_live_preview()
     pause()
-    assert w.skip_step() is not None and w.tabs.currentIndex() == TAB_REPORT
+    assert w.skip_step() is not None and w.tabs.currentIndex() == TAB_MEASURE
     _dispose(w)
 
 
@@ -2503,9 +2515,7 @@ def test_sem_layer_panel_follows_the_annotations_and_folds_away(app, tmp_path, m
     w.show()
     assert w.open_path(p, wait=True)
     dock = w.layer_dock
-    assert not dock.isVisible()  # folded by default in SEM
-    dock.toggle_action.trigger()
-    assert dock.isVisible()
+    assert dock.isVisible()  # open by default in every module (12-21)
     assert list(dock.rows) == ["image"] + [k for k, _ in LAYERS] and not dock.rows["image"].eye.isVisibleTo(dock)
     assert "a.tif" in dock.rows["image"].note.text() and "4 nm" in dock.rows["image"].note.text()
     dock.rows["auto"].eye.setChecked(False)
@@ -2609,7 +2619,7 @@ def test_scale_bar_fit_button_and_sem_grey_value(app, tmp_path, monkeypatch):
     length, px = ex.bar()
     assert ex.pixel_m == pytest.approx(4e-9) and 50 <= px <= 200
     assert not ex.fit_btn.isVisible()
-    w.view.scale(2.0, 2.0)
+    w.view.scale(4.0, 4.0)  # far enough that a shorter round length fits whatever the view's width
     ex.changed()
     length2, px2 = ex.bar()
     assert length2 < length and 50 <= px2 <= 200 and ex.fit_btn.isVisible()
@@ -2656,7 +2666,7 @@ def test_sem_side_panel_is_an_accordion_with_counts(app, tmp_path, monkeypatch):
     assert not bar.summaries[WorkflowStep.PREPROCESS].isVisible()  # the open step shows its page, not a line
     w.tabs.setCurrentIndex(TAB_AUTO)
     w._update_steps()
-    assert order() == ["IMPORT", "PREPROCESS", "MEASURE", "SEGMENT", "PAGE", "PROGRESS", "REPORT"]
+    assert order() == ["IMPORT", "PREPROCESS", "ANALYZE", "PAGE", "PROGRESS", "RESULTS", "REPORT"]
     assert "nm/" in bar.summaries[WorkflowStep.PREPROCESS].text() and bar.summaries[WorkflowStep.PREPROCESS].isVisible()
     assert w.choose_method("particles")
     w.run_analysis()

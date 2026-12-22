@@ -135,26 +135,26 @@ def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path
     try:
         # First-screen control budget discipline preserved; every image opens on 标定 (2026-12-07)
         assert w.tabs.currentIndex() == TAB_CALIBRATION
-        assert _visible_controls(w) <= 17
+        assert _visible_controls(w) <= 19  # + 重做 and 适应窗口 on the toolbar (UI2)
         assert w.skip_btn.isVisible()
 
-        # Skip Preprocess without confirming databar -> jumps directly to Measure
+        # Skip Preprocess without confirming databar -> jumps directly to 分析
         nxt = w.skip_step()
         app.processEvents()
-        assert nxt == WorkflowStep.MEASURE
-        assert w.tabs.currentIndex() == TAB_MEASURE
+        assert nxt == WorkflowStep.ANALYZE
+        assert w.tabs.currentIndex() == TAB_AUTO
         assert w.workflow.is_skipped(WorkflowStep.PREPROCESS)
         assert not w.cal.crop_confirmed
 
-        # Skip Measure -> jumps to Segment
-        assert w.skip_step() == WorkflowStep.SEGMENT
-        assert w.tabs.currentIndex() == TAB_AUTO
-        assert w.workflow.is_skipped(WorkflowStep.MEASURE)
+        # Skip 分析 -> jumps to 结果 (the manual measurements are listed there)
+        assert w.skip_step() == WorkflowStep.RESULTS
+        assert w.tabs.currentIndex() == TAB_MEASURE
+        assert w.workflow.is_skipped(WorkflowStep.ANALYZE)
 
-        # Skip Segment -> jumps to Report
+        # Skip 结果 -> jumps to Report
         assert w.skip_step() == WorkflowStep.REPORT
         assert w.tabs.currentIndex() == TAB_REPORT
-        assert w.workflow.is_skipped(WorkflowStep.SEGMENT)
+        assert w.workflow.is_skipped(WorkflowStep.RESULTS)
 
         # Skip Report -> stays non-blocking and marks Report skipped
         assert w.skip_step() is None

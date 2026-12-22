@@ -110,7 +110,7 @@ class SemPanelBuildersMixin:
         from vexel.ui.sem_canvas import LAYERS
         from vexel.ui.shared.histogram_lut import HistogramLutWidget
 
-        dock = self.layer_dock = LayerDock(self, "sem", default_open=False)  # folded: the SEM steps keep the first screen small
+        dock = self.layer_dock = LayerDock(self, "sem")  # open by default, as in every module (12-21); folding is remembered
         img_ctl, iv = controls_box()
         iv.addWidget(QLabel(tr("直方图与窗宽窗位（仅影响显示）")))
         self.hist_lut = HistogramLutWidget(img_ctl)
@@ -204,6 +204,11 @@ class SemPanelBuildersMixin:
         bar.addSeparator()
         self.undo_act = bar.addAction(icon("undo"), tr("撤销"), self.undo)
         self.undo_act.setShortcut(QKeySequence.StandardKey.Undo)
+        from vexel.ui.shell.window import REDO_KEYS
+
+        self.redo_act = bar.addAction(icon("redo"), tr("重做"), self.redo)
+        self.redo_act.setShortcuts(list(REDO_KEYS))  # the same in every module
+        bar.addSeparator()
         self.clear_all_act = QAction(icon("clear"), tr("清空结果"), self)  # 编辑 menu: a destructive action does not sit next to 撤销
         self.clear_all_act.triggered.connect(self.clear_all_results)
         self.clear_all_act.setToolTip(tr("一键清除本图全部测量、分割结果与标注叠加层（可撤销）（Ctrl+Shift+Delete）"))
@@ -213,10 +218,7 @@ class SemPanelBuildersMixin:
         self.live_toolbar_act.setToolTip(tr("修改参数时实时更新图片预览结果"))
         self.export_act = QAction(tr("导出…"), self)  # File menu; the report step has the usual exports
         self.export_act.triggered.connect(self._export)
-        self.redo_act = QAction(tr("重做"), self)
-        self.redo_act.triggered.connect(self.redo)
-        self.redo_act.setShortcut(QKeySequence.StandardKey.Redo)
-        self.fit_act = QAction(tr("适应窗口"), self)
+        self.fit_act = QAction(icon("fit"), tr("适应窗口"), self)
         self.fit_act.triggered.connect(self.view.fit)
         self.fit_act.setShortcut(QKeySequence("Ctrl+0"))
         self.clear_meas_act = QAction(tr("一键删除全部测量"), self)
@@ -231,6 +233,7 @@ class SemPanelBuildersMixin:
         self.split_act.setCheckable(True)
         self.split_act.triggered.connect(self.toggle_compare_split)
         bar.addAction(self.split_act)  # one switch for every step (预处理, 测量, 分割, ...)
+        bar.addAction(self.fit_act)
         self.style_act = QAction(tr("切换分割显示样式（轮廓/填充/伪彩）"), self)
         self.style_act.triggered.connect(self.cycle_segmentation_style)
         self.wheel_mode_act = QAction(tr("滚轮调阈值模式"), self)
@@ -286,6 +289,8 @@ class SemPanelBuildersMixin:
         )
         self.models_act = m.addAction(tr("模型（导入、删除）…"))
         self.models_act.triggered.connect(self.open_models)
+        m.addSeparator()
+        m.addAction(tr("关闭窗口")).triggered.connect(self.close)
         m = menus.addMenu(tr("编辑"))
         m.addAction(self.undo_act)
         m.addAction(self.redo_act)
@@ -314,6 +319,9 @@ class SemPanelBuildersMixin:
         m.addAction(self.processing_act)
         m = menus.addMenu(tr("帮助"))
         m.addAction(self.shortcuts_act)
+        self.sample_act = m.addAction(tr("示例数据"))
+        self.sample_act.setToolTip(tr("打开一张为这个模块合成的小图，试一试整个流程"))
+        self.sample_act.triggered.connect(self.open_sample)
         self.ai_act = m.addAction(tr("AI 规划服务…"))
         self.ai_act.triggered.connect(self.open_ai_service)
         m.addAction(self.bug_act)
@@ -416,11 +424,13 @@ class SemPanelBuildersMixin:
         v.addWidget(meta_row)
 
     def _build_steps(self) -> QWidget:
-        """Five-step non-blocking workflow bar (导入 → 预处理 → 测量 → 分割 → 报告) with
-        contextual Preprocess sub-tabs (标定 / 信息栏 / 图像增强) and optional 3D button."""
+        """The shared five-step panel (导入 → 预处理 → 分析 → 结果 → 报告) with the 预处理
+        sub-links (标定 / 信息栏 / 图像增强) and the 三维 button in the 分析 row."""
+        from vexel.ui.workflow import KEY_STEP
+
         self.workflow_bar = WorkflowBar(self)
-        self.workflow_bar.step_clicked.connect(lambda s: self.jump_workflow(WorkflowStep(s)))
-        self.workflow_bar.substep_clicked.connect(self._open_prep_subtab)
+        self.workflow_bar.step_clicked.connect(lambda key: self.jump_workflow(KEY_STEP[key]))
+        self.workflow_bar.sub_clicked.connect(lambda href: self._open_prep_subtab(int(href)))
 
         # Compatibility map so legacy tests/scripts addressing step_buttons[TAB_*] keep working
         self.step_buttons: dict[int, QPushButton] = {
@@ -437,28 +447,19 @@ class SemPanelBuildersMixin:
         b3d.setProperty("done", False)
         b3d.clicked.connect(self._toggle_3d)
         b3d.hide()
-        self.workflow_bar.header_extra(WorkflowStep.SEGMENT).addWidget(b3d)  # 三维 sits in the 分割 row
+        self.workflow_bar.header_extra(WorkflowStep.ANALYZE).addWidget(b3d)  # 三维 sits in the 分析 row
         self.step_buttons[TAB_3D] = b3d
         return self.workflow_bar
 
     def _build_nav(self) -> QWidget:
-        """上一步 / 跳过此步 / 下一步 under the panel."""
-        bar = QWidget()
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(8, 6, 8, 8)
-        lay.setSpacing(6)
-        self.prev_btn = QPushButton(tr("‹ 上一步"))
+        """上一步 / 跳过此步 / 下一步 under the panel (the shared ``NavBar``)."""
+        from vexel.ui.shell.steps import NavBar
+
+        bar = NavBar()
+        self.prev_btn, self.skip_btn, self.next_btn = bar.prev_btn, bar.skip_btn, bar.next_btn
         self.prev_btn.clicked.connect(lambda: self._step_clicked(-1))
-        self.skip_btn = QPushButton(tr("跳过此步 ↷"))
-        self.skip_btn.setToolTip(tr("跳过当前步骤直接进入下一步，不强制确认（Alt+S）"))
         self.skip_btn.clicked.connect(lambda: self.skip_step())
-        self.next_btn = QPushButton(tr("下一步 ›"))
-        self.next_btn.setObjectName("primary")
         self.next_btn.clicked.connect(lambda: self._step_clicked(1))
-        lay.addWidget(self.prev_btn)
-        lay.addStretch(1)
-        lay.addWidget(self.skip_btn)
-        lay.addWidget(self.next_btn)
         return bar
 
     def _build_databar(self, v: QVBoxLayout) -> None:
@@ -508,7 +509,17 @@ class SemPanelBuildersMixin:
         v.addLayout(row)
 
     def _build_measurements(self, v: QVBoxLayout) -> None:
-        v.addWidget(with_info(heading(tr("测量")), "用上方工具栏在图上手动测量：长度、面积、角度、圆、计数、线剖面……结果列在下面的表里，点一行在图上高亮它。点选轮廓（S）点一下就勾出一个颗粒的轮廓；面积类测量自动给出面积、周长和圆形度。")[0])  # fmt: skip
+        """④ 结果: the segmentation results and their corrections (placed here by ``_build_auto``),
+        then the manual measurements."""
+        v.addWidget(with_info(heading(tr("结果")), "分割结果（每次运行一项，可以修正）和手动测量都在这里。在 ③ 分析 里运行工作流，或用上方工具栏在图上手动测量。")[0])  # fmt: skip
+        self.results_empty = muted(tr("还没有结果：在 ③ 分析 里运行，或用工具栏手动测量"))
+        v.addWidget(self.results_empty)
+        self.results_seg_box = QVBoxLayout()  # 详细结果 and 修正与纠错 (built with the 分析 page)
+        self.results_seg_box.setContentsMargins(0, 0, 0, 0)
+        self.results_seg_box.setSpacing(6)
+        v.addLayout(self.results_seg_box)
+        self.manual_title = with_info(heading(tr("手动测量")), "用上方工具栏在图上手动测量：长度、面积、角度、圆、计数、线剖面……结果列在下面的表里，点一行在图上高亮它。点选轮廓（S）点一下就勾出一个颗粒的轮廓；面积类测量自动给出面积、周长和圆形度。")[0]  # fmt: skip
+        v.addWidget(self.manual_title)
         # area and perimeter: two ways, side by side
         area_title = QLabel(tr("<b>面积与周长</b>"))
         area_title.hide()  # 点选轮廓 (S) and 画笔 (B) are on the toolbar; these two stay for scripts
@@ -1070,7 +1081,7 @@ class SemPanelBuildersMixin:
         self.method_auto.toggled.connect(self._method_auto_toggled)
         self.method_auto.hide()  # opening never runs anything (2026-12-07); kept for scripts
         self.details_section.addWidget(self.method_auto)
-        v.addWidget(self.details_section)
+        self.results_seg_box.addWidget(self.details_section)  # on the ④ 结果 page
         self.details_section.hide()
         # expert mode: correct the result itself (by example, or particle by particle)
         self.fix_section = Section("fix", "修正与纠错", info="点选纠错：在图上点几个应该测到（左键）和不该测到（右键）的对象，Vexel 换设置重测，给出几个候选。\n"
@@ -1114,7 +1125,7 @@ class SemPanelBuildersMixin:
         fl.addWidget(self.fix_checked)
         self.fix_section.addWidget(self.fix_box)
         self.fix_box.hide()
-        v.addWidget(self.fix_section)
+        self.results_seg_box.addWidget(self.fix_section)  # on the ④ 结果 page
         self.fix_section.hide()
         sp.addWidget(self.seg_preset)
         outer.addWidget(self.seg_page)

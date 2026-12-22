@@ -108,7 +108,7 @@ class FluoWorkflowMixin:
         self.workflow = key
         self._method_chosen = True
         self._update_step_summaries()
-        self.steps.open("fluo_analysis")
+        self.open_step("analysis")
         for k, b in self.workflow_buttons.items():
             b.setChecked(k == key)
         try:
@@ -289,12 +289,13 @@ class FluoWorkflowMixin:
     def _show_models(self) -> None:
         ok, why = models.available("cellsam")
         if ok:
-            text = tr("CellSAM（仅限非商业学术使用）已启用")
+            text, tip = tr("CellSAM 已启用"), tr("CellSAM：仅限非商业学术使用")
         else:
             others = [m for m in ("stardist", "instanseg") if models.available(m)[0]]
             fallback = " + ".join(models.MODELS[m].name for m in others) if others else tr("经典方法")
-            text = tr(f"CellSAM 未启用（{why}）；现在使用：{fallback}")
+            text, tip = tr(f"{fallback} · CellSAM 未启用"), tr(f"CellSAM 未启用：{why}")  # the why on hover, not in the panel
         self.model_label.setText(text)
+        self.model_label.setToolTip(tip)
     def cellsam_dialog(self) -> None:
         d = CellSamDialog(self)
         if d.exec():
@@ -389,7 +390,7 @@ class FluoWorkflowMixin:
             self.edit_btn.setChecked(False)
         self.edit_box.setVisible(res.dims == 2)
         self._update_step_summaries()
-        self.steps.open("fluo_results")
+        self.open_step("results")
     def _method_name(self, used: str) -> str:
         parts = []
         for p in used.split("+"):
@@ -497,6 +498,7 @@ class FluoWorkflowMixin:
         p = Path(path)
         record.save(self.result, p, image_path=self.path or None, workflow=self.workflow, changes=[c.text() for c in self.changes])
         self.statusBar().showMessage(tr(f"已导出 {p.name}"))
+        self._mark_reported()
         return p
 
     def _export_html_dialog(self) -> None:
@@ -524,5 +526,43 @@ class FluoWorkflowMixin:
         )
         self._audit("export_html_report", after={"path": str(out)})
         self.statusBar().showMessage(tr(f"已导出报告 {out.name}"))
+        self._mark_reported()
         return out
+
+    def _offer_earlier(self, path: Path) -> None:
+        """An exported result of this very image (``x.cells.summary.json`` beside it, same file
+        contents): 加载上次结果 runs its record again (settings and edited outlines as saved), or
+        从零开始. The record is the person's export: it stays where it is either way."""
+        from vexel.engine.provenance import content_sha256
+        from vexel.packs.fluo import record
+
+        rec_path = path.with_suffix(".cells.csv").with_suffix(".summary.json")
+        try:
+            rec = record.load(rec_path) if rec_path.is_file() else None
+            same = rec is not None and rec["inputs"][0].get("sha256") == content_sha256(path)
+        except (OSError, ValueError, KeyError, IndexError):
+            return
+        if not same:
+            return
+        n = (rec.get("summary") or {}).get("cells")
+        when = str(rec.get("created") or "")[:16].replace("T", " ")
+        text = tr(f"这张图以前分析过（{when}，{n} 个细胞）。加载上次结果，还是从零开始？") if n is not None else tr("这张图以前分析过。加载上次结果，还是从零开始？")
+        if not self._ask_load_earlier(text):
+            return
+        self.statusBar().showMessage(tr("正在按上次的记录重新计算…"))
+        try:
+            rep = record.replay(rec_path, image=path)
+        except Exception as e:  # noqa: BLE001
+            self._tell(tr(f"无法加载上次结果：{e}"))
+            return
+        wf = rec.get("workflow") or ""
+        if wf in an.WORKFLOWS:
+            self.choose_workflow(wf)
+        self._settings_to_widgets(an.Settings.from_dict(rec["settings"]))
+        self._done(rep.result)
+
+    def _mark_reported(self) -> None:
+        """⑤ 报告 ✓ once something was exported."""
+        self._reported = True
+        self._update_step_summaries()
 

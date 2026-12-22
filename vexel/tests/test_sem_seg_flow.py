@@ -76,6 +76,7 @@ def test_every_image_opens_on_calibration(sem):
 
 def test_segment_page_steps_in_order(sem, app):
     from vexel.ui.sem_window import TAB_AUTO
+    from vexel.ui.workflow import TAB_RESULTS
 
     w = sem
     w.tabs.setCurrentIndex(TAB_AUTO)
@@ -100,8 +101,10 @@ def test_segment_page_steps_in_order(sem, app):
     an = w.run_analysis()
     app.processEvents()
     assert an is not None and not an.error
-    assert w.details_section.isVisible() and not w.details_section.is_open()
     assert w.improve_btn.isVisible() and "·" in w.auto_summary.text() and w.auto_summary.text().count("<br>") == 0
+    w.tabs.setCurrentIndex(TAB_RESULTS)  # the details are on ④ 结果 (12-21)
+    app.processEvents()
+    assert w.details_section.isVisible() and not w.details_section.is_open()
     assert "<br>" in w.auto_summary_full.text()  # every number under 详细结果
 
 

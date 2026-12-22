@@ -41,6 +41,9 @@ class FluoSession:
     volume: Any = None  # the z-stack prepared for turning in 3D (made when first shown)
     cross: tuple[int, int] = (0, 0)  # orthogonal views: the row and column they cross at
     labels_in_3d: int = 0  # result_serial of the result whose objects the 3D view shows (0: none)
+    # the steps (UI1): ⑤ 报告 is done once something was exported; steps the person skipped
+    reported: bool = False
+    skipped: set[str] = field(default_factory=set)
 
     def new_image(self, img: Any, path: str | None) -> None:
         """A new image: its result, choices and undo history no longer apply."""
@@ -49,6 +52,7 @@ class FluoSession:
         self.undo.clear()
         self.editor, self.file_saturation, self.shown, self.volume, self.labels_in_3d = None, None, None, None, 0
         self.planes_cache = {}
+        self.reported, self.skipped = False, set()
 
     def new_result(self, result: Any) -> None:
         self.result = result
@@ -63,6 +67,7 @@ WINDOW_FIELDS = {
     "spot_choice": "spot_choice", "coloc_choice": "coloc_choice", "viability_choice": "viability_choice", "_cmd_stack": "undo",
     "_edit": "editor", "_mixing_source": "mixing_source", "_file_saturation": "file_saturation", "_shown": "shown",
     "_planes_cache": "planes_cache", "_volume": "volume", "_cross": "cross", "_labels_in_3d": "labels_in_3d",
+    "_reported": "reported", "_skipped": "skipped",
 }  # fmt: skip
 
 

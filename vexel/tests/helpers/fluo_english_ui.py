@@ -65,7 +65,7 @@ def main(folder: str) -> int:
         seen += texts(w) + [w.statusBar().currentMessage(), w.workflow_info.info_text(), w.task_bar.current_text()]
     d = CellSamDialog(w)
     seen += texts(d) + [d.windowTitle()]
-    bad = sorted({t for t in seen if t and CJK.search(t)})
+    bad = sorted({t for t in seen if t and CJK.search(t) and t != "中文"})  # 帮助 → 中文: the language's own name
     for t in bad:
         print(repr(t))
     for t in sorted(missing()):

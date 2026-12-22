@@ -42,6 +42,9 @@ class SemCalibrationMixin:
     # -- opening and calibrating --------------------------------------------------------
 
     def _choose(self) -> None:
+        if self.busy():  # the running training or segmentation belongs to this image
+            self.say(tr(f"{self.busy()}还在进行：完成或取消后再打开别的图片"))
+            return
         path, _ = QFileDialog.getOpenFileName(self, tr("打开 SEM 图片"), "", tr("图像 (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)"))
         if path:
             self.open_path(path)
@@ -86,10 +89,12 @@ class SemCalibrationMixin:
                 ctrl = self.open_pyramid(path)
                 h0, w0 = ctrl.source.base_shape
                 self.file_label.setText(tr(f"{path.name}：{w0}×{h0} 像素（金字塔模式）"))
+                self.file_label.show()
                 self.say(tr(f"已以多分辨率金字塔模式打开 {path.name}"))
                 return True
             except Exception as e:  # noqa: BLE001
                 self.file_label.setText(tr(f"无法读取：{e}"))
+                self.file_label.show()
                 QMessageBox.warning(self, tr("无法打开"), tr(f"无法读取这个文件：\n{e}"))
                 return False
 
@@ -98,6 +103,7 @@ class SemCalibrationMixin:
         except Exception as e:  # noqa: BLE001 - shown to the person
             why = str(e) if isinstance(e, ValueError) and str(e) else f"{type(e).__name__}: {e}"  # our refusals say it all
             self.file_label.setText(tr(f"无法读取：{why}"))
+            self.file_label.show()
             self.say(tr(f"无法打开 {path.name}"))
             QMessageBox.warning(self, tr("无法打开"), tr(f"无法读取这个文件：\n{why}"))
             return False
@@ -110,6 +116,7 @@ class SemCalibrationMixin:
         self.view.set_image(img)
         self._refresh_histogram(img)
         self.file_label.setText(tr(f"{path.name}：{img.shape[1]}×{img.shape[0]} 像素"))
+        self.file_label.hide()  # the ① 导入 line shows the name and size
         self.pixel.setText("…")
         self.state.setText(tr("正在读取元数据与信息栏…"))
         self.detail.setText("")
@@ -221,7 +228,7 @@ class SemCalibrationMixin:
 
             self.processor, self.result, self._result_key = Processor(self.image, cal.crop_rows), None, None
         if self.ms is None or self.ms.image.get("sha256") != cal.sha256:
-            self.ms = measure_io.load_record(cal.sha256) or measure_io.new_set(self.path, cal)
+            self.ms = self._earlier_record(cal, ask=not self._sync) or measure_io.new_set(self.path, cal)
             self.suggestions = []
             self._suggest_add_btn_update()
             if self.ms.scale.tilt:
@@ -256,7 +263,8 @@ class SemCalibrationMixin:
         self._opening = False
         # Opening never processes the image (2026-12-07): no saved method is applied, nothing is
         # planned, previewed or segmented, no preprocessing is switched on. A record made earlier
-        # is shown as it was; the person goes through the steps from 标定 and runs each one.
+        # is shown as it was if the person chose to load it (12-21: asked on open, see
+        # _earlier_record); the person goes through the steps from 标定 and runs each one.
         # Only the 推荐 tag is computed (offline recognition, nothing applied or drawn).
         empty = not self.ms.analyses and not self.ms.items and self.ms.tilt3d is None
         if empty and fresh:
@@ -265,6 +273,35 @@ class SemCalibrationMixin:
         after, self._after_open = self._after_open, None
         if after is not None:  # e.g. import this image's draft outlines (open_next_for_outlines)
             QTimer.singleShot(0, self, after)
+
+    def _earlier_record(self, cal: Any, *, ask: bool = True) -> Any:
+        """This image's earlier record, if any. When it holds work (measurements, automatic
+        results, a height map) and ``ask``, the person chooses: load it, or start from scratch
+        (None; the old record is set aside under ``earlier/``, not deleted). Without ``ask``
+        (scripts, tests, ``wait=True``) it is loaded as before."""
+        from vexel.packs.sem import measure_io
+
+        rec = measure_io.load_record(cal.sha256)
+        if not ask or not measure_io.has_work(rec):
+            return rec
+        done = []
+        if rec.analyses:
+            done.append(tr(f"{len(rec.analyses)} 次自动测量"))
+        if rec.items:
+            done.append(tr(f"{len(rec.items)} 个手动测量或标注"))
+        if rec.tilt3d is not None:
+            done.append(tr("倾转高度图"))
+        when = rec.modified[:16].replace("T", " ") if rec.modified else ""
+        summary = "，".join(done) + (tr(f"（最后保存 {when} UTC）") if when else "")
+        text = tr(f"这张图片以前处理过：{summary}。") + "\n\n" + tr("加载上次的处理结果吗？从零开始时，上次的结果会另存，不会删除。")
+        if self._ask_load_earlier(text):
+            return rec
+        moved = measure_io.set_aside_record(cal.sha256)
+        self._audit("start_from_scratch", before={"analyses": len(rec.analyses), "items": len(rec.items)},
+                    after={"set_aside": str(moved) if moved else None})  # fmt: skip
+        if moved is not None:
+            self.say(tr(f"从零开始：上次的结果已另存到 {moved.parent}"))
+        return None
 
     recommended: str | None = None  # the method recommended for this image (offline recognition), if any
 
@@ -365,7 +402,7 @@ class SemCalibrationMixin:
 
     def _set_buttons(self) -> None:
         has = self.path is not None
-        self.start_panel.setVisible(not has)
+        self._shell_show_image(has)  # before an image: the drop zone with 打开… and 示例数据
         self.tabs.setVisible(has)
         self.confirm_btn.setVisible(False)  # the calibration bar's 确认 and 确认，下一步 confirm: one place on screen, not three
         self.pick_btn.setEnabled(has)
@@ -473,6 +510,7 @@ class SemCalibrationMixin:
         self.batch_btn.setVisible(saved)
         results = [a for a in self.analyses if a.spec.purpose != "train"]
         self.details_section.setVisible(bool(results))
+        self.results_empty.setVisible(not results and not (self.ms is not None and self.ms.items))  # ④ 结果 with nothing yet
         self.improve_row.setVisible(any(a.spec.recipe == "particles" and not a.error for a in results) and not self.train_outcome.isVisible())
         self.pool_btn.setVisible(self.pool_btn.isEnabled())
         self.model_run_btn.setEnabled(ready and self._particle_model() is not None)

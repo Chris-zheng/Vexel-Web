@@ -90,6 +90,7 @@ from vexel.ui.sem.common import (
 from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.toast import WheelGuardFilter
+from vexel.ui.shell.window import ShellMixin
 from vexel.ui.workflow import (
     PREP_SUBTABS,
     SKIPPABLE_STEPS,
@@ -118,8 +119,10 @@ class SemWindow(
     SemExportMixin,
     SemBatchMixin,
     SemTilt3DMixin,
+    ShellMixin,
     QMainWindow,
 ):
+    SHELL_MODULE = "sem"  # 示例数据
     _last_step_at = 0.0
     _brush_size: float | None = None
     seg_page_name = "segment"
@@ -197,8 +200,9 @@ class SemWindow(
         self.image_stack.addWidget(self.view)
         self.surface_view = SurfaceView()
         self.image_stack.addWidget(self.surface_view)
-        cv.addWidget(self.image_stack, 1)
+        cv.addWidget(self._shell_image_area(self.image_stack, tr("SEM 图像：TIFF、PNG、JPEG、BMP（标定从仪器元数据或信息栏的比例尺自动读出）")), 1)
         self.task_bar = TaskBar(compact=True)
+        self.task_bar.changed.connect(lambda: self._update_steps() if hasattr(self, "workflow_bar") else None)  # lock / unlock the steps
         root.addWidget(canvas, 1)
         self.tabs = QTabWidget()
         from vexel.i18n import language
@@ -219,20 +223,10 @@ class SemWindow(
         self.sat_badge.linkActivated.connect(lambda _l: self.sat_show.setChecked(True))
         self.sat_badge.hide()
         sv.addWidget(self.sat_badge, 0, Qt.AlignmentFlag.AlignLeft)
-        self.start_panel = QFrame()
-        spv = QVBoxLayout(self.start_panel)
-        spv.setContentsMargins(16, 24, 16, 16)
-        spv.addWidget(with_info(heading(tr("开始")), "打开一张 SEM 图片：标定会自动完成（仪器元数据或信息栏的比例尺），然后自动规划测量。")[0])
-        self.start_btn = QPushButton(tr("打开 SEM 图片…"))
-        self.start_btn.setObjectName("primary")
-        self.start_btn.clicked.connect(self._choose)
-        spv.addWidget(self.start_btn)
-        spv.addStretch(1)
-        sv.addWidget(self.start_panel, 1)
         self.step_bar = self._build_steps()  # the accordion: one row per step, the current step's page under its row
         sv.addWidget(self.step_bar, 1)
         for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像增强"), self._build_processing),
-                             (tr("测量"), self._build_measurements), (tr("分割"), self._build_auto), (tr("报告"), self._build_report),
+                             (tr("结果"), self._build_measurements), (tr("分析"), self._build_auto), (tr("报告"), self._build_report),
                              (tr("三维"), self._build_3d)):  # fmt: skip
             scroll = _PanelScroll(side)
             panel = QFrame()
@@ -291,6 +285,9 @@ class SemWindow(
         self._install_wheel_guards(side)
         self._bind_phase3_shortcuts()
         self._apply_preferences(self._prefs, save=False)
+        from vexel.ui.shell.window import order_view_menu
+
+        order_view_menu(self.view_menu)  # the shared order
         root.addWidget(side)
         self.setCentralWidget(central)
         self._set_buttons()
@@ -417,8 +414,37 @@ class SemWindow(
             self.processing_act.setChecked(True)
         self.workflow.clear_skipped(WorkflowStep.PREPROCESS)
         self.tabs.setCurrentIndex(tab)
+    BLOCKING_TASKS = {"train": "训练", "auto": "分割", "process": "图像处理"}  # task bar keys: the steps wait for these
+
+    def busy(self) -> str:
+        """What is running that the other steps wait for ("" when nothing): training, segmenting
+        or processing the image. While it runs, the steps, 上一步 / 下一步 and opening another
+        image are locked (12-21: 下一步 could be clicked in the middle of training)."""
+        run = self.task_bar.running() if hasattr(self, "task_bar") else []
+        if getattr(self, "_train_thread", None) is not None and "train" not in run:
+            run = [*run, "train"]
+        return next((tr(name) for key, name in self.BLOCKING_TASKS.items() if key in run), "")
+
+    def _refuse_while_busy(self) -> bool:
+        b = self.busy()
+        if b:
+            self.say(tr(f"{b}还在进行：完成或取消后再继续"))
+        return bool(b)
+
+    def _next_blocked(self) -> str:
+        """Why 下一步 cannot be clicked on this page ("" when it can)."""
+        if self.busy():
+            return tr(f"{self.busy()}还在进行：完成或取消后再继续")
+        if self.tabs.currentIndex() == TAB_AUTO and getattr(self, "seg_page_name", "") == "train":
+            return tr("先完成训练（训练完会回到“分割”看新模型的结果）；不训练就点“分割”回去")
+        if self._pending_here() == "choose":
+            return tr("先选择一种分割方法；不需要分割时点“跳过此步”")
+        return ""
+
     def jump_workflow(self, step: WorkflowStep) -> None:
-        """Jump directly to any of the 5 workflow steps without blocking."""
+        """Jump directly to any of the 5 workflow steps (not while training or segmenting)."""
+        if self._refuse_while_busy():
+            return
         if step == WorkflowStep.IMPORT:
             self._choose()
             return
@@ -445,7 +471,10 @@ class SemWindow(
         self._update_steps()
     def skip_step(self) -> WorkflowStep | None:
         """Skip the current workflow step without forcing confirmation and advance to the next."""
-        if self.path is None:
+        if self.path is None or self._refuse_while_busy():
+            return None
+        if self.tabs.currentIndex() == TAB_AUTO and getattr(self, "seg_page_name", "") == "train":
+            self.say(self._next_blocked())
             return None
         cur = tab_to_workflow(self.tabs.currentIndex())
         if cur not in SKIPPABLE_STEPS:
@@ -464,17 +493,14 @@ class SemWindow(
         return None
     @staticmethod
     def _workflow_name(step: WorkflowStep) -> str:
-        names = {
-            WorkflowStep.IMPORT: "导入",
-            WorkflowStep.PREPROCESS: "预处理",
-            WorkflowStep.MEASURE: "测量",
-            WorkflowStep.SEGMENT: "分割",
-            WorkflowStep.REPORT: "报告",
-        }
-        return tr(names[step])
+        from vexel.ui.shell.steps import step_name
+        from vexel.ui.workflow import STEP_KEY
+
+        return step_name(STEP_KEY[WorkflowStep(step)])
     def _step_order(self) -> list[int]:
-        """The pages in workflow order: image processing (when shown) before measuring, 3D after segmentation."""
-        order = [TAB_CALIBRATION, TAB_DATABAR, TAB_PROCESSING, TAB_MEASURE, TAB_AUTO, TAB_3D, TAB_REPORT]
+        """The pages in workflow order: 预处理 (image enhancement when shown), 分析 (三维 when shown),
+        结果, 报告."""
+        order = [TAB_CALIBRATION, TAB_DATABAR, TAB_PROCESSING, TAB_AUTO, TAB_3D, TAB_MEASURE, TAB_REPORT]
         return [t for t in order if self.tabs.isTabVisible(t)]
     def _pending_here(self) -> str | None:
         """What 下一步 does first on the page shown: "calibration" or "databar" (confirm),
@@ -513,9 +539,13 @@ class SemWindow(
         no method chosen it stays and says so - 跳过此步 leaves without segmenting)."""
         order = self._step_order()
         tab = self.tabs.currentIndex()
-        if tab not in order:
+        if tab not in order or self._refuse_while_busy():
             return
         if delta > 0:
+            why = self._next_blocked()
+            if why:
+                self.say(why)
+                return
             pending = self._pending_here()
             if pending == "choose":
                 self.say(tr("先选择一种分割方法；不需要分割时点“跳过此步”"))
@@ -541,13 +571,30 @@ class SemWindow(
         tab = self.tabs.currentIndex()
         i = order.index(tab) if tab in order else -1
         self.nav_bar.setVisible(self.path is not None)
-        self.prev_btn.setEnabled(i > 0)
-        self.next_btn.setEnabled(0 <= i < len(order) - 1)
+        busy = self.busy()
+        why = self._next_blocked()
+        self.prev_btn.setEnabled(i > 0 and not busy)
+        self.prev_btn.setToolTip(why if busy else "")
+        self.next_btn.setEnabled(0 <= i < len(order) - 1 and not why)
+        self.next_btn.setToolTip(why)
         pending = self._pending_here()
         self.next_btn.setText(tr("运行分割 ›") if pending == "segment" else tr("确认，下一步 ›") if pending in ("calibration", "databar") else tr("下一步 ›"))
         cur = tab_to_workflow(tab)
+        training_page = tab == TAB_AUTO and getattr(self, "seg_page_name", "") == "train"
         self.skip_btn.setVisible(self.path is not None and cur in SKIPPABLE_STEPS)
+        self.skip_btn.setEnabled(not busy and not training_page)
+        self.skip_btn.setToolTip(why if busy or training_page else tr("跳过当前步骤直接进入下一步，不强制确认（Alt+S）"))
         self.skip_btn.setText(tr("跳过报告 ↷") if cur == WorkflowStep.REPORT else tr("跳过此步 ↷"))
+        # the steps above: only the current one while something runs
+        from vexel.ui.workflow import STEP_KEY, WORKFLOW_ORDER
+
+        no_image = tr("先打开一张图像") if self.path is None else ""
+        for step in WORKFLOW_ORDER:  # greyed out, the reason on hover; the open step stays usable
+            locked = why if busy else ("" if step == WorkflowStep.IMPORT else no_image)
+            self.workflow_bar.set_locked(STEP_KEY[step], locked)
+        for b in (getattr(self, "seg_page_btn", None), getattr(self, "train_page_btn", None)):
+            if b is not None:
+                b.setEnabled(not busy)
     def _step_shown(self, tab: int) -> None:
         if hasattr(self, "image_stack"):  # the 3D picture belongs to the 三维 page
             self._sync_image_stack()
@@ -579,13 +626,13 @@ class SemWindow(
         self.workflow.done[WorkflowStep.IMPORT] = self.path is not None
         self.workflow.done[WorkflowStep.PREPROCESS] = cal_done and bar_done
         self.workflow.auto_ready[WorkflowStep.PREPROCESS] = bool(cal is not None and (cal.ok or cal.crop_rows is not None or proc_done))
-        self.workflow.done[WorkflowStep.MEASURE] = meas_done
-        self.workflow.done[WorkflowStep.SEGMENT] = seg_done
+        self.workflow.done[WorkflowStep.ANALYZE] = seg_done
+        self.workflow.done[WorkflowStep.RESULTS] = meas_done or seg_done
         self.workflow.done[WorkflowStep.REPORT] = self._reported
-        if meas_done:
-            self.workflow.clear_skipped(WorkflowStep.MEASURE)
+        if meas_done or seg_done:
+            self.workflow.clear_skipped(WorkflowStep.RESULTS)
         if seg_done:
-            self.workflow.clear_skipped(WorkflowStep.SEGMENT)
+            self.workflow.clear_skipped(WorkflowStep.ANALYZE)
         if self._reported:
             self.workflow.clear_skipped(WorkflowStep.REPORT)
 
@@ -594,7 +641,7 @@ class SemWindow(
         for step, text in self._step_summaries().items():
             self.workflow_bar.set_summary(step, text)
         self.step_buttons[TAB_3D].setVisible(self.tabs.isTabVisible(TAB_3D))
-        self.step_bar.setVisible(self.path is not None)
+        self.step_bar.setVisible(True)  # the five rows show before an image too, as in every module
         if hasattr(self, "nav_bar"):
             self._update_nav()
         self._update_prep_summary()
@@ -621,11 +668,13 @@ class SemWindow(
         if ms is not None and ms.processing.active():
             prep.append(tr(f"{len(ms.processing.active())} 项增强"))
         out[WorkflowStep.PREPROCESS] = " · ".join(prep)
-        if ms is not None and ms.items:
-            out[WorkflowStep.MEASURE] = tr(f"{len(ms.items)} 项测量")
         done = [a for a in self.analyses if not getattr(a, "error", None)] if ms is not None else []
         if done:
-            out[WorkflowStep.SEGMENT] = self._analysis_count(done[-1]) + (" · " + tr(f"共 {len(done)} 次") if len(done) > 1 else "")
+            out[WorkflowStep.ANALYZE] = self._analysis_count(done[-1]) + (" · " + tr(f"共 {len(done)} 次") if len(done) > 1 else "")
+        res = [tr(f"{len(done)} 项分割结果")] if done else []
+        if ms is not None and ms.items:
+            res.append(tr(f"{len(ms.items)} 项测量"))
+        out[WorkflowStep.RESULTS] = " · ".join(res)
         if self._reported:
             out[WorkflowStep.REPORT] = tr("已导出")
         return out

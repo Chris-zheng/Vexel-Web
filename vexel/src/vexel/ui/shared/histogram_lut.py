@@ -7,6 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from vexel.i18n import tr
+
 
 @dataclass(frozen=True)
 class HistogramData:
@@ -67,6 +69,16 @@ def compute_histogram(
     )
 
 
+def display_decimals(span: float, *, integer: bool = False) -> int:
+    """Decimals that show a display window over ``span`` to about 1/1000 of it: none for
+    integer images; 3 for a 0–1 float image, 5 for 0–0.01, none from a span of 1000 up."""
+    if integer:
+        return 0
+    if not np.isfinite(span) or span <= 0:
+        return 3
+    return int(min(6, max(0, 3 - int(np.ceil(np.log10(span))))))
+
+
 def apply_window_lut(image: np.ndarray, lo: float, hi: float, gamma: float = 1.0) -> np.ndarray:
     """Map an arbitrary float/int array into ``[0, 1]`` using window ``[lo, hi]`` and ``gamma``."""
     a = np.asarray(image, dtype=np.float32)
@@ -86,7 +98,7 @@ try:
         QDoubleSpinBox,
         QHBoxLayout,
         QLabel,
-        QPushButton,
+        QToolButton,
         QVBoxLayout,
         QWidget,
     )
@@ -190,49 +202,73 @@ try:
             self._syncing = False
 
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setContentsMargins(2, 0, 2, 0)
             lay.setSpacing(4)
 
             self.canvas = _HistogramCanvas(self)
             self.canvas.window_dragged.connect(self._on_drag)
             lay.addWidget(self.canvas)
 
+            # The panel is narrow (the 图层 dock is ~230 px): Min and Max get a row of their own and
+            # no −/+ buttons, so a value like 65535 is never hidden behind them. Dragging the lines,
+            # the arrow keys and the mouse wheel still change the values.
             row1 = QHBoxLayout()
             row1.setSpacing(4)
             self.min_spin = QDoubleSpinBox()
             self.max_spin = QDoubleSpinBox()
             self.gamma_spin = QDoubleSpinBox()
+            for sp in (self.min_spin, self.max_spin, self.gamma_spin):
+                # no −/+: zero-width buttons (setButtonSymbols(NoButtons) under the theme's style
+                # sheet leaves the text field 1 px wide), and no room kept for them
+                sp.setStyleSheet(
+                    "QDoubleSpinBox { padding-left: 4px; padding-right: 4px; }"
+                    " QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0px; border: none; }"
+                    " QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow { image: none; width: 0px; height: 0px; }"
+                )
+                sp.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                sp.setKeyboardTracking(False)  # typing 65535 applies once, not at 6, 65, 655…
             for sp in (self.min_spin, self.max_spin):
-                sp.setRange(-1e9, 1e9)
+                sp.setRange(0.0, 1.0)
                 sp.setDecimals(2)
+                sp.setMinimumWidth(56)
+            self.min_spin.setToolTip(tr("显示下限（蓝线）：低于它的像素显示为黑"))
+            self.max_spin.setToolTip(tr("显示上限（橙线）：高于它的像素显示为白"))
             self.gamma_spin.setRange(0.2, 5.0)
             self.gamma_spin.setSingleStep(0.1)
             self.gamma_spin.setValue(1.0)
+            self.gamma_spin.setFixedWidth(46)
+            self.gamma_spin.setToolTip(tr("伽马：小于 1 时暗处更亮；只影响显示"))
             self.min_spin.valueChanged.connect(self._emit_controls)
             self.max_spin.valueChanged.connect(self._emit_controls)
             self.gamma_spin.valueChanged.connect(self._emit_controls)
             row1.addWidget(QLabel("Min"))
-            row1.addWidget(self.min_spin)
+            row1.addWidget(self.min_spin, 1)
+            row1.addSpacing(4)
             row1.addWidget(QLabel("Max"))
-            row1.addWidget(self.max_spin)
-            row1.addWidget(QLabel("γ"))
-            row1.addWidget(self.gamma_spin)
+            row1.addWidget(self.max_spin, 1)
             lay.addLayout(row1)
 
             row2 = QHBoxLayout()
             row2.setSpacing(6)
+            row2.addWidget(QLabel("γ"))
+            row2.addWidget(self.gamma_spin)
             self.log_check = QCheckBox("Log")
             self.log_check.toggled.connect(self._recompute)
-            self.auto_btn = QPushButton("Auto")
+            self.auto_btn = QToolButton()
+            self.auto_btn.setText("Auto")
             self.auto_btn.clicked.connect(self.auto_stretch)
-            self.reset_btn = QPushButton("Full")
+            self.reset_btn = QToolButton()
+            self.reset_btn.setText("Full")
             self.reset_btn.clicked.connect(self.reset_full)
-            self.qc_label = QLabel("")
             row2.addWidget(self.log_check)
+            row2.addStretch(1)
             row2.addWidget(self.auto_btn)
             row2.addWidget(self.reset_btn)
-            row2.addWidget(self.qc_label, 1)
             lay.addLayout(row2)
+            self.qc_label = QLabel("")  # its own line: "Sat 12.34%" does not squeeze the buttons
+            self.qc_label.setObjectName("muted")
+            self.qc_label.hide()
+            lay.addWidget(self.qc_label)
 
         def set_image(self, image: np.ndarray, *, saturation: float | None = None, auto: bool = True) -> None:
             self._image = image
@@ -250,14 +286,34 @@ try:
                 saturation=self._saturation,
                 underexposure=0.0,
             )
+            self._fit_spins(self._hist.data_min, self._hist.data_max)
             self.canvas.set_state(self._hist, self.min_spin.value(), self.max_spin.value())
             if self._hist.saturated_fraction > 1e-4:
                 self.qc_label.setText(f"Sat {self._hist.saturated_fraction * 100:.2f}%")
+                self.qc_label.show()
             else:
                 self.qc_label.setText("")
+                self.qc_label.hide()
+
+        def _fit_spins(self, lo: float, hi: float) -> None:
+            """Decimals, step and range for Min/Max from the image: whole numbers for integer
+            images, enough decimals for small float ranges (0–0.01 shows 0.00010, not 0.00)."""
+            integer = self._image is not None and np.issubdtype(np.asarray(self._image).dtype, np.integer)
+            span = max(float(hi) - float(lo), 1e-12)
+            decimals = display_decimals(span, integer=integer)
+            was = self._syncing
+            self._syncing = True  # re-ranging must not look like the person editing
+            for sp in (self.min_spin, self.max_spin):
+                cur = sp.value()
+                sp.setDecimals(decimals)
+                sp.setSingleStep(max(1.0, round(span / 100)) if integer else span / 100)
+                sp.setRange(min(float(lo) - span, cur), max(float(hi) + span, cur))
+            self._syncing = was
 
         def set_window(self, lo: float, hi: float, gamma: float = 1.0, *, emit: bool = True) -> None:
             self._syncing = True
+            for sp in (self.min_spin, self.max_spin):  # a window outside the data (e.g. the camera's full range) is kept
+                sp.setRange(min(sp.minimum(), float(lo)), max(sp.maximum(), float(hi)))
             self.min_spin.setValue(float(lo))
             self.max_spin.setValue(float(hi))
             self.gamma_spin.setValue(float(gamma))

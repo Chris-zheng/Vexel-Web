@@ -74,6 +74,23 @@ def _undo(p: QPainter, c: QColor) -> None:
     p.drawLine(QPointF(8, 9), QPointF(11.5, 12.5))
 
 
+def _redo(p: QPainter, c: QColor) -> None:
+    path = QPainterPath(QPointF(16, 9))
+    path.lineTo(9, 9)
+    path.cubicTo(QPointF(3, 9), QPointF(3, 18), QPointF(9, 18))
+    path.lineTo(15, 18)
+    p.drawPath(path)
+    p.drawLine(QPointF(16, 9), QPointF(12.5, 5.5))
+    p.drawLine(QPointF(16, 9), QPointF(12.5, 12.5))
+
+
+def _fit(p: QPainter, c: QColor) -> None:
+    for x, y, dx, dy in ((4, 4, 1, 1), (20, 4, -1, 1), (4, 20, 1, -1), (20, 20, -1, -1)):
+        p.drawLine(QPointF(x, y), QPointF(x + 5 * dx, y))
+        p.drawLine(QPointF(x, y), QPointF(x, y + 5 * dy))
+    p.drawRect(9, 9, 6, 6)
+
+
 def _clear(p: QPainter, c: QColor) -> None:
     p.drawLine(QPointF(4.5, 7), QPointF(19.5, 7))
     p.drawLine(QPointF(9.5, 7), QPointF(10, 4.5))
@@ -158,6 +175,7 @@ def _split(p: QPainter, c: QColor) -> None:
 
 PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
     "open": _open, "pan": _pan, "outline": _outline, "line": _line, "point": _point, "more": _more, "undo": _undo,
+    "redo": _redo, "fit": _fit,
     "clear": _clear, "live": _live, "polyline": _polyline, "polygon": _polygon, "freehand": _freehand, "brush": _brush,
     "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile, "split": _split,
 }  # fmt: skip

@@ -211,7 +211,7 @@ def test_cellsam_status_follows_terms_token_and_policy(window, monkeypatch, tmp_
     pol.write_text(json.dumps({"allow_noncommercial_models": False}))
     monkeypatch.setenv("VEXEL_POLICY", str(pol))
     w._show_models()
-    assert "组织策略" in w.model_label.text()
+    assert "组织策略" in w.model_label.toolTip()
 
 
 def test_cellsam_dialog_records_acceptance_and_token(app):
@@ -300,7 +300,7 @@ def test_z_stack_bar_views_and_analysis_plane(app, tmp_path, monkeypatch):
     w = FluoWindow()
     w.show()
     assert w.open_path(p)
-    assert w.z_bar.isVisibleTo(w) and w.analyse_row.isVisibleTo(w) and "12 层 z-stack" in w.image_label.text()
+    assert w.z_bar.isVisibleTo(w) and not w.analyse_row.isHidden() and "12 层 z-stack" in w.image_label.text()  # analyse_row: on ③ 分析
     assert w.z_slider.maximum() == 11 and not w.z_slider.isEnabled()
     w.z_mode.setCurrentIndex(w.z_mode.findData("plane"))
     w.z_slider.setValue(3)
@@ -401,10 +401,10 @@ def test_unknown_bit_depth_asks_the_user_and_the_choice_is_used(app):
     w.close()
 
 
-def test_panel_is_an_accordion_with_one_line_per_folded_step(app):
-    """U4: ① 图像 · ② 分析 · ③ 结果, one open at a time. Opening the image opens ① when the bit
-    depth must be chosen, else ②; choosing a workflow opens ②; a run opens ③. A folded step
-    shows one line of what it did."""
+def test_panel_is_an_accordion_with_one_line_per_folded_step(app, tmp_path):
+    """U4 → UI1: the five steps every module has, one open at a time. Opening the image opens
+    ② 预处理 when the bit depth must be chosen, else ③ 分析; choosing a workflow opens ③; a run
+    opens ④. A folded step shows one line of what it did."""
     from vexel.packs.fluo.io import from_array
     from vexel.ui.fluo_window import FluoWindow
 
@@ -413,21 +413,31 @@ def test_panel_is_an_accordion_with_one_line_per_folded_step(app):
     w.show()
     w.set_image(from_array(img, list(NAMES)))
     app.processEvents()
-    assert w.steps.current() == "fluo_image" and not w.step_image.badge.isVisible()  # the bit depth is to choose
-    w.steps.open("fluo_results")
-    assert [s.is_open() for s in w.steps.sections] == [False, False, True]
-    assert "128 × 128" in w.step_image.badge.text() and "位深待选" in w.step_image.badge.text()
+    assert w.steps.current() == "prep" and w.bit_hint.isVisible()  # the bit depth is to choose
+    assert w.steps.is_locked("results")  # nothing to show yet: greyed out, the reason on hover
+    w.open_step("analysis")
+    assert w.step_pages.currentIndex() == 1
+    assert "128 × 128" in w.steps.summary("import") and "位深待选" in w.steps.summary("prep")
     w.bit_combo.setCurrentIndex(w.bit_combo.findData(12))
-    assert "12 位" in w.step_image.badge.text()
+    assert "12 位" in w.steps.summary("prep")
     w.choose_workflow("cells")
-    assert w.steps.current() == "fluo_analysis" and not w.step_analysis.badge.isVisible()
+    assert w.steps.current() == "analysis" and w.next_btn.text() == "运行 ›"
     assert w.run(wait=True)
     app.processEvents()
-    assert w.steps.current() == "fluo_results"
+    assert w.steps.current() == "results"
     n = w.result.summary["cells"]
-    assert w.step_analysis.badge.text().startswith("细胞与强度") and f"{n} 个细胞" == w.steps._summaries["fluo_results"].split(" · ")[0]
-    w.steps.open("fluo_image")
-    assert w.step_results.badge.isVisibleTo(w) and f"{n} 个细胞" in w.step_results.badge.text()
+    assert w.steps.summary("analysis").startswith("细胞与强度") and f"{n} 个细胞" == w.steps.summary("results").split(" · ")[0]
+    w.open_step("prep")
+    lab = w.steps._summaries["results"]
+    assert lab.isVisibleTo(w) and f"{n} 个细胞" in lab.text()
+    # 下一步 walks the steps; ⑤ 报告 ✓ after an export
+    w.go_step(1)
+    w.go_step(1)
+    assert w.steps.current() == "results"
+    w.go_step(1)
+    assert w.steps.current() == "report" and not w.next_btn.isEnabled()
+    w.export_csv(tmp_path / "c.csv")
+    assert w._step_status()["report"] == "done"
     w.close()
 
 
@@ -482,7 +492,7 @@ def test_live_dead_workflow_in_the_window(app, nuclear):
     assert w.run(wait=True)
     rows = {w.summary_table.item(r, 0).text(): w.summary_table.item(r, 1).text() for r in range(w.summary_table.rowCount())}
     assert rows["存活率"].endswith("%") and int(rows["死细胞"]) >= 5
-    assert "存活率" in w.steps._summaries["fluo_results"]
+    assert "存活率" in w.steps.summary("results")
     header = [w.cell_table.horizontalHeaderItem(c).text() for c in range(w.cell_table.columnCount())]
     col = header.index("活/死")
     assert {w.cell_table.item(r, col).text() for r in range(w.cell_table.rowCount())} <= {"活", "死", "濒死（两种都有）", "未染色"}
@@ -533,11 +543,13 @@ def test_progress_is_shown_under_the_open_step(app):
     w.show()
     w.set_image(from_array(img, list(NAMES)))
     w.choose_workflow("cells")
-    assert w.task_bar.compact and w.task_bar.parentWidget() is w.step_analysis.content
-    body = w.step_analysis.body
-    assert body.indexOf(w.task_bar) == body.count() - 1
-    w.steps.open("fluo_results")
-    assert w.task_bar.parentWidget() is w.step_results.content
+    lay = w.steps.layout()
+    assert w.task_bar.compact and lay.indexOf(w.task_bar) == lay.indexOf(w.step_pages) + 1  # under the open page
+    assert lay.indexOf(w.step_pages) == lay.indexOf(w.steps._rows["analysis"]) + 1
+    w.run(wait=True)
+    assert w.steps.current() == "results"
+    assert lay.indexOf(w.step_pages) == lay.indexOf(w.steps._rows["results"]) + 1
+    assert lay.indexOf(w.task_bar) == lay.indexOf(w.step_pages) + 1
     w.task_bar.begin("x", "正在分割", 4)
     w.task_bar.progress("x", 1)
     assert w.task_bar.isVisible() and w.task_bar.bar.maximum() == 4

@@ -150,6 +150,14 @@ class Accordion:
         self._summaries[key] = text
         self._refresh()
 
+    def set_locked(self, key: str, why: str = "") -> None:
+        """A step that cannot be opened yet (``why``: what must happen first; "" unlocks it). The
+        open step stays open."""
+        for sec in self.sections:
+            if sec.key == key:
+                sec.head.setEnabled(not why or sec.is_open())
+                sec.head.setToolTip(why or (tr("收起") if sec.is_open() else tr("展开")))
+
     def set_footer(self, widget: Any) -> None:
         """A strip kept at the end of the open step (the progress of what is running)."""
         self._footer = widget

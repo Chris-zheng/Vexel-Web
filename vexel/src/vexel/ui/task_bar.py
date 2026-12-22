@@ -15,13 +15,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import Qt, QTimer, Signal
 from qtpy.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar
 
 from vexel.i18n import tr
 
 
 class TaskBar(QFrame):
+    changed = Signal()  # a task started or ended (windows lock their steps while one runs)
+
     def __init__(self, parent: Any = None, *, compact: bool = False) -> None:
         """``compact``: for the side panel, under the current step: the text on one line, the bar
         across the panel under it."""
@@ -76,6 +78,8 @@ class TaskBar(QFrame):
         else:
             self.tasks[key].update(text=text, total=int(total) or t["total"])
         self._show()
+        if t is None:
+            self.changed.emit()
         if repaint:  # work on the window's thread: show the text before it blocks
             self.repaint()
             QApplication.processEvents()
@@ -92,8 +96,10 @@ class TaskBar(QFrame):
         self._show()
 
     def end(self, key: str) -> None:
-        self.tasks.pop(key, None)
+        was = self.tasks.pop(key, None)
         self._show()
+        if was is not None:
+            self.changed.emit()
 
     def running(self) -> list[str]:
         return list(self.tasks)

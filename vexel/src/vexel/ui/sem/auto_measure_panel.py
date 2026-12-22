@@ -193,6 +193,7 @@ class SemAutoMeasureMixin:
             return
         if spec.recipe != "particles" or self.fix_box.isHidden() or not self._advanced():
             return
+        self.tabs.setCurrentIndex(TAB_MEASURE)  # 修正与纠错 is on ④ 结果
         self.fix_section.set_open(True)
         self.set_tool("fix_outline")
         self.say(tr("核对颗粒：点选添加（SAM）漏掉的，画笔添加或擦除，删除误检，合并、切开粘连的；修正后在“训练模型”里训练"))
@@ -245,6 +246,8 @@ class SemAutoMeasureMixin:
             self.set_tool("pan")
         self._redraw_auto()
         self._update_train_section()
+        if hasattr(self, "nav_bar"):
+            self._update_nav()  # 下一步 waits for training on 标注与训练
         if train and self.ms is not None and not self._rois() and self.view.tool != "train_roi":
             self.set_tool("train_roi")
             self.say(tr("框选一个训练区域（约 10–30 个颗粒）：在图上点两个对角"))
