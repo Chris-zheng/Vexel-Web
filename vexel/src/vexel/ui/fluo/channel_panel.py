@@ -154,7 +154,11 @@ class FluoChannelMixin:
             role.setToolTip(tr("这个通道在分析里的用途"))
             top.addWidget(role, 1)
             v.addLayout(top)
-            v.addWidget(QLabel(tr("显示范围")))
+            # 显示范围 and 伽马 as numbers: kept for scripts and in step with the histogram below, which has the
+            # same Min / Max / γ / Auto (as in SEM's image layer); hidden, so the panel is as wide as in every module (UI6)
+            range_label = QLabel(tr("显示范围"))
+            range_label.hide()
+            v.addWidget(range_label)
             lo, hi = QDoubleSpinBox(), QDoubleSpinBox()
             for sp, val in ((lo, self.ranges[i][0]), (hi, self.ranges[i][1])):
                 sp.setRange(-1e9, 1e9)
@@ -169,9 +173,13 @@ class FluoChannelMixin:
             auto.setText(tr("自动"))
             auto.clicked.connect(lambda _c=False, i=i: self._auto_range(i))
             rr.addWidget(auto)
-            v.addLayout(rr)
+            numbers = QWidget()
+            numbers.setLayout(rr)
+            numbers.hide()
+            v.addWidget(numbers)
             box, gamma = slider_row(tr("伽马"), 20, 300, 100, lambda _x, i=i: self._gamma_changed(i), suffix="", scale=0.01)
             gamma.setToolTip(tr("小于 1 时暗处的信号更亮；只影响显示"))
+            box.hide()
             v.addWidget(box)
             from vexel.ui.shared.histogram_lut import HistogramLutWidget
 

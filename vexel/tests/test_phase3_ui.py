@@ -135,7 +135,7 @@ def test_sem_workflow_five_steps_skippable_and_first_screen_budget(app, tmp_path
     try:
         # First-screen control budget discipline preserved; every image opens on 标定 (2026-12-07)
         assert w.tabs.currentIndex() == TAB_CALIBRATION
-        assert _visible_controls(w) <= 19  # + 重做 and 适应窗口 on the toolbar (UI2)
+        assert _visible_controls(w) <= 20  # + 重做 and 适应窗口 on the toolbar (UI2), + 标注 (UI6)
         assert w.skip_btn.isVisible()
 
         # Skip Preprocess without confirming databar -> jumps directly to 分析

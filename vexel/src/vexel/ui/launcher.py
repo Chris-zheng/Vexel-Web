@@ -37,12 +37,12 @@ def add_module_menu(window: Any) -> None:
     """A "模块" menu on a module window: switch to (open) another module, or show the launcher."""
     if not isinstance(window, QMainWindow) or getattr(window, "_module_menu", None) is not None:
         return
-    menu = window.menuBar().addMenu("模块")
+    menu = window.menuBar().addMenu(tr("模块"))
     for m in modules():
-        action = menu.addAction(m.name + ("（开发中）" if not m.ready else ""), lambda _c=False, mid=m.id: open_module(mid))
+        action = menu.addAction(module_name(m) + (tr("（开发中）") if not m.ready else ""), lambda _c=False, mid=m.id: open_module(mid))
         action.setEnabled(can_open(m))
     menu.addSeparator()
-    menu.addAction("选择模块…", show_launcher)
+    menu.addAction(tr("选择模块…"), show_launcher)
     window._module_menu = menu
 
 
@@ -126,15 +126,15 @@ def start(path: str | Path | None = None, module_id: str | None = None) -> Any:
         except KeyError:
             return show_launcher(path, f"没有名为“{module_id}”的模块，请选择。")
         if not can_open(m):
-            return show_launcher(path, f"“{m.name}”模块还在开发中：用 vexel gui --preview 启动（或设置环境变量 VEXEL_PREVIEW=1）即可打开预览版。")
+            return show_launcher(path, tr(f"“{module_name(m)}”模块还在开发中：用 vexel gui --preview 启动（或设置环境变量 VEXEL_PREVIEW=1）即可打开预览版。"))
         return open_module(module_id, path)
     if path is not None:
         m, _scores = for_path(path)
         if m is not None and can_open(m):
             return open_module(m.id, path)
         if m is not None:
-            return show_launcher(path, f"这个文件看起来属于“{m.name}”模块，该模块还在开发中（用 vexel gui --preview 启动可打开预览版）。可以选择其他模块打开。")
-        return show_launcher(path, "无法从文件判断用哪个模块，请选择。")
+            return show_launcher(path, tr(f"这个文件看起来属于“{module_name(m)}”模块，该模块还在开发中（用 vexel gui --preview 启动可打开预览版）。可以选择其他模块打开。"))
+        return show_launcher(path, tr("无法从文件判断用哪个模块，请选择。"))
     last = QSettings().value("last_module", "")
     if QSettings().value("skip_launcher", "false") == "true" and last:
         try:

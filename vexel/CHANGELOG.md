@@ -1,5 +1,32 @@
 # 更新记录
 
+## Unreleased
+
+**For testers**
+- 标注与训练 is the same page in all three windows (UI5). ③ 分析 starts with 分析 | 标注与训练; the page has ‹ 返回分析, then ① what is annotated, ② 标注 (the tools as a grid, three a row) and ③ 训练 (one primary button).
+  - SEM: the same tools as before, in the shared layout; the sub-page that was 分割 is called 分析.
+  - 液滴: brush training happens in the window, no separate window. 液滴画笔 · 背景画笔 · 橡皮 paint on the frame in the image area (the 帧 slider moves to another frame), the preview is drawn over it, and 用于分析 saves the training file and chooses 画笔训练. Choosing 画笔训练 or clicking 训练… opens the page. `vexel brush` opens the droplet window on this page.
+  - 荧光细胞: 删除 · 合并 · 切开 · 添加 moved from ④ 结果 to this page (④ 结果 keeps a 修改轮廓… link; the toolbar's 改轮廓 also opens it). Changes not yet applied wait when you go back to 分析. ③ 训练 is greyed: training fluorescence models is not there yet.
+- 文件 → 最近打开 in all three windows: the last ten files of that module (示例数据 is not kept), with 清除列表.
+- The three windows look the same in more places (UI6):
+  - the toolbar ends 适应窗口 · 标注 (H) and then the module's own view switch (SEM 卷帘, 荧光 并排), with icons;
+  - the layer panel opens at the same width, and long layer names wrap instead of being cut;
+  - the droplet window has a status bar saying what to do, like the others;
+  - 荧光's channel layer shows the shared histogram (Min / Max / γ / Auto) as SEM's image layer does; the duplicate 显示范围 and 伽马 rows are gone;
+  - on SEM's 标注与训练 page, 更多 and the class "…" button look like the buttons beside them;
+  - 荧光's toolbar 改轮廓 is no longer left highlighted after leaving 标注与训练.
+- SEM: keys 3 and 4 open ③ 分析 and ④ 结果 (since the steps were renamed they were the other way round). 偏好设置 → step after opening an image: ② 预处理 or straight to ③ 分析 (an older "③ 测量" choice opens ③ 分析). The next button on ③ says 运行分析 ›.
+- 液滴: ④ 结果 shows the result folder as `<名>_vexel/<时间>` beside the recording (the whole path on hover); the status bar says when a run finished, failed or was cancelled.
+- English interface: about 200 more texts translated — the 规划模型设置 dialog, the 模块 menu, the SEM shortcut list in 偏好设置, batch, live monitor and review messages, chart placeholders, training progress (shown untranslated until now). ①②③ step headings read "1." "2." "3." in English; "Annotate & train" is no longer shown as "Annotate_train".
+- `docs/screenshots`: new screenshots of the three windows (0.8, empty window, opened, analysed, 标注与训练, 报告); the 0.6 ones are removed. User manual chapter 3 describes the five-step droplet window.
+
+**Development**
+- `vexel.ui.shell.annotate`: `PageSwitch`, `AnnotatePage`, `ToolGrid`, `TrainRow`, `class_row`, `step_head`. `vexel.ui.brush.BrushSession` is the brush logic without a window (`BrushWindow` is gone); `FrameView` paints (`set_painting`, `stroke`, `set_overlay`); the droplet page is `vexel.ui.droplet.annotate`. `DropletWindow.brush_trained` is emitted by 用于分析.
+- `vexel.ui.shell.recent` keeps 最近打开 in `~/.vexel/recent.json`; tests write it to their own folder (`tests/conftest.py`).
+- The conformance test checks the shared page and 最近打开 in every module, and (UI6) the toolbar's 适应窗口 · 标注 pair and the status bar before an image.
+- `scripts/ui_screenshots.py OUT [--lang en]`: the three windows in the same five states, and `compare_<state>.png` side by side (UI6).
+- English checks: `tests/helpers/english_texts.py` collects every visible text including submenus and ⓘ explanations, for the SEM, 荧光 and 液滴 checks; they now also visit 标注与训练, the 模块 menu and 规划模型设置.
+
 ## 0.8.0b5 — fifth 0.8 tester build (2026-12-22)
 
 0.8.0b4 was not released on its own: its changes (the shared SEM and 荧光细胞 window, UI1–UI3) are in this build.

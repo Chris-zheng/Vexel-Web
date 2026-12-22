@@ -488,7 +488,7 @@ class ReviewWindow(QMainWindow):
             self.train_progress.setFormat(tr("正在取消…"))
 
     def _train_log(self, line: str) -> None:
-        self.status.setText(line)
+        self.status.setText(tr(line))
 
     def _train_epoch(self, k: int, n: int) -> None:
         self.train_progress.setRange(0, n)

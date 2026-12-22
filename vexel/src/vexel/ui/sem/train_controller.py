@@ -182,24 +182,31 @@ class SemTrainMixin:
     MIN_TRAIN_ROIS = 3
 
     def _build_train_section(self, v: QVBoxLayout) -> None:
-        """标注与训练: ① training regions (at least three) → ② every particle in each region outlined
-        with SAM clicks or the brush → ③ trained on this computer or the online GPU."""
-        from qtpy.QtWidgets import QButtonGroup, QProgressBar, QToolButton
+        """标注与训练, on the shared page (``vexel.ui.shell.annotate``): ① training regions (at least
+        three) → ② every particle in each region outlined with SAM clicks or the brush → ③ trained on
+        this computer or the online GPU."""
+        from qtpy.QtGui import QShortcut
 
-        from vexel.ui.section import Section
+        from vexel.ui.shell.annotate import AnnotatePage, ToolGrid, TrainRow, class_row
+        from vexel.ui.train_panel import cloud_possible
 
-        back = QPushButton(tr("‹ 返回分割"))
-        back.setFlat(True)
-        back.setObjectName("link")
-        back.clicked.connect(lambda: self.set_seg_page("segment"))
-        v.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
-        self.train_section = Section("train", "训练模型", default_open=True)
-        self.train_section.set_open(True)
-        self.train_section.head.hide()  # the page is the section: no folding
-        ts = self.train_section
+        online = cloud_possible()
+        train = TrainRow("开始训练", online=online,
+                         online_tip="在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号" if online
+                         else "还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）")  # fmt: skip
+        page = AnnotatePage(
+            ("训练区域", "在图上点两个对角框出一个区域（约 10–30 个颗粒）。至少框 3 个不同的区域：密的、疏的、对比不同的。"
+                         "有三个以上时留出其中一个不参与训练，用来比较新模型和经典方法。"),
+            ("标注", "选中一个区域，标出里面的颗粒：先选类别，再 SAM 点选（点一下颗粒）、画笔涂出漏掉的，擦除或删除多余的。"
+                     "标完的区域（点“本区域已标完”）里没标的都当作背景。没标完的区域也能用：用“背景”画笔涂出确定是背景的地方，"
+                     "没涂也没标的部分不参与训练。“改类别”点一下颗粒，把它改成当前类别。“检查漏圈”用其他方法找可能漏掉的颗粒。"),
+            ("训练", "本机：在这台电脑上训练，图像不离开本机，几分钟。在线 GPU：上传到训练服务器训练（更大的训练），"
+                     "训练完即删除；客户的图像需要该组织同意。训练完成后自动用新模型分割这张图，回到“分析”看结果。"),
+            train,
+        )  # fmt: skip
+        self.annotate_page = self.train_section = page
+        page.back.connect(lambda: self.set_seg_page("segment"))
         # ① regions
-        ts.addWidget(self._step_head("①", "训练区域", "在图上点两个对角框出一个区域（约 10–30 个颗粒）。至少框 3 个不同的区域：密的、疏的、对比不同的。"
-                                                   "有三个以上时留出其中一个不参与训练，用来比较新模型和经典方法。"))  # fmt: skip
         rrow = QHBoxLayout()
         self.roi_add_btn = QPushButton(tr("+ 框选区域"))
         self.roi_add_btn.clicked.connect(lambda: self.start_roi_annotation())
@@ -214,80 +221,43 @@ class SemTrainMixin:
         rrow.addWidget(self.roi_suggest_btn)
         rrow.addWidget(self.roi_delete_btn)
         rrow.addWidget(self.roi_count, 1)
-        ts.addLayout(rrow)
+        page.scope_box.addLayout(rrow)
         self.roi_suggest_add_btn = QPushButton(tr("加为训练区域"))
         self.roi_suggest_add_btn.setToolTip(tr("把分歧最大的建议框加为训练区域"))
         self.roi_suggest_add_btn.clicked.connect(lambda: self.add_suggested_region(0))
         self.roi_suggest_add_btn.hide()
-        ts.addWidget(self.roi_suggest_add_btn)
+        page.scope_box.addWidget(self.roi_suggest_add_btn)
         self.roi_list = QListWidget()
         self.roi_list.currentRowChanged.connect(self._roi_selected)
-        ts.addWidget(self.roi_list)
-        from qtpy.QtGui import QShortcut
-
+        page.scope_box.addWidget(self.roi_list)
         for key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             sc = QShortcut(QKeySequence(key), self.roi_list)
             sc.setContext(Qt.ShortcutContext.WidgetShortcut)
             sc.activated.connect(lambda: self.delete_training_roi())
         # ② outlining the particles of the selected region
-        ts.addWidget(self._step_head("②", "标注颗粒", "选中一个区域，标出里面的颗粒：先选类别，再 SAM 点选（点一下颗粒）、画笔涂出漏掉的，擦除或删除多余的。"
-                                                   "标完的区域（点“本区域已标完”）里没标的都当作背景。没标完的区域也能用：用“背景”画笔涂出确定是背景的地方，"
-                                                   "没涂也没标的部分不参与训练。“改类别”点一下颗粒，把它改成当前类别。“检查漏圈”用其他方法找可能漏掉的颗粒。"))  # fmt: skip
-        krow = QHBoxLayout()
-        krow.addWidget(QLabel(tr("类别")))
-        self.class_pick = QComboBox()
-        self.class_pick.setToolTip(tr("新标出的颗粒属于这个类别；背景总是有的（类别 0）。数字键 1–9 也可以切换"))
+        krow, self.class_pick, kmore = class_row("类别", "新标出的颗粒属于这个类别；背景总是有的（类别 0）。数字键 1–9 也可以切换",
+                                                 [("添加类别…", lambda: self.add_class()), ("重命名当前类别…", lambda: self.rename_class()),
+                                                  ("删除当前类别…", lambda: self.remove_class())])  # fmt: skip
         self.class_pick.currentIndexChanged.connect(lambda *_: self._class_chosen())
-        self.class_pick.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.class_pick.setMinimumContentsLength(6)
-        krow.addWidget(self.class_pick, 1)
         cb = QPushButton(tr("改类别"))
         cb.setCheckable(True)
         cb.setToolTip(TOOL_HINTS["fix_classify"])
-        cb.toggled.connect(lambda on: self._fix_toggled("fix_classify", on))
         krow.addWidget(cb)
-        kmore = QToolButton()
-        kmore.setText("…")
-        kmore.setToolTip(tr("管理类别"))
-        kmore.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        kmenu = QMenu(kmore)
-        kmenu.addAction(tr("添加类别…"), lambda: self.add_class())
-        kmenu.addAction(tr("重命名当前类别…"), lambda: self.rename_class())
-        kmenu.addAction(tr("删除当前类别…"), lambda: self.remove_class())
-        kmore.setMenu(kmenu)
         krow.addWidget(kmore)
-        ts.addLayout(krow)
+        page.mark_box.addLayout(krow)
         for n in range(1, 10):
-            ksc = QShortcut(QKeySequence(str(n)), self.train_page)
+            ksc = QShortcut(QKeySequence(str(n)), page)
             ksc.setContext(Qt.ShortcutContext.WindowShortcut)
             ksc.activated.connect(lambda k=n: self._class_key(k))
-
-        grid = QGridLayout()
-        grid.setSpacing(4)
-        for col in range(3):
-            grid.setColumnStretch(col, 1)
-        self.annot_buttons: dict[str, QPushButton] = {}
-        for i, (tool, label) in enumerate(self.ANNOTATE_TOOLS):
-            b = QPushButton(tr(label))
-            b.setCheckable(True)
-            b.setToolTip(TOOL_HINTS[tool])
-            b.toggled.connect(lambda on, t=tool: self._fix_toggled(t, on))
-            grid.addWidget(b, i // 3, i % 3)
-            self.annot_buttons[tool] = b
-        self.annot_buttons["fix_classify"] = cb  # in the class row, enabled with the others
-        more = QToolButton()
-        more.setText(tr("更多"))
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(more)
-        for tool, label in self.ANNOTATE_MORE:
-            menu.addAction(tr(label), lambda t=tool: self.set_tool(t))
-        menu.addSeparator()
-        menu.addAction(tr("确认本区域全部自动颗粒…"), lambda: self.confirm_roi_all())
-        more.setMenu(menu)
-        more.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        n = len(self.ANNOTATE_TOOLS)
-        grid.addWidget(more, n // 3, n % 3)
-        ts.addLayout(grid)
+        self.annot_grid = ToolGrid([(t, label, TOOL_HINTS[t]) for t, label in self.ANNOTATE_TOOLS], self.ANNOTATE_MORE)
+        self.annot_grid.adopt("fix_classify", cb)  # in the class row, enabled with the others
+        self.annot_grid.toggled.connect(lambda t, on: self._fix_toggled(t, on))
+        self.annot_grid.picked.connect(lambda t: self.set_tool(t))
+        assert self.annot_grid.more_menu is not None
+        self.annot_grid.more_menu.addSeparator()
+        self.annot_grid.more_menu.addAction(tr("确认本区域全部自动颗粒…"), lambda: self.confirm_roi_all())
+        self.annot_buttons: dict[str, QPushButton] = self.annot_grid.buttons
+        page.mark_box.addWidget(self.annot_grid)
         crow = QHBoxLayout()
         self.roi_check_btn = QPushButton(tr("检查漏圈"))
         self.roi_check_btn.setToolTip(tr("用另外几种分割方法找这个区域里还没圈的对象，在图上用绿圈标出"))
@@ -303,29 +273,10 @@ class SemTrainMixin:
         crow.addWidget(self.roi_check_btn)
         crow.addWidget(self.roi_confirm_btn)
         crow.addWidget(self.roi_done_btn)
-        ts.addLayout(crow)
+        page.mark_box.addLayout(crow)
         # ③ training
-        ts.addWidget(self._step_head("③", "训练", "本机：在这台电脑上训练，图像不离开本机，几分钟。在线 GPU：上传到训练服务器训练（更大的训练），"
-                                                 "训练完即删除；客户的图像需要该组织同意。训练完成后自动用新模型分割这张图，回到“分割”看结果。"))  # fmt: skip
-        wrow = QHBoxLayout()
-        self.train_local_btn = QPushButton(tr("本机"))
-        self.train_online_btn = QPushButton(tr("在线 GPU"))
-        self._train_where = QButtonGroup(self)
-        for b in (self.train_local_btn, self.train_online_btn):
-            b.setObjectName("toggle")
-            b.setCheckable(True)
-            self._train_where.addButton(b)
-            wrow.addWidget(b)
-        self.train_local_btn.setChecked(True)
-        from vexel.ui.train_panel import cloud_possible
-
-        online = cloud_possible()
-        self.train_online_btn.setEnabled(online)
-        self.train_online_btn.setToolTip(tr("在更强的 GPU 上训练（Modal 或训练服务器），图像上传后训练完即删除；第一次会请你连接 Modal 账号") if online
-                                         else tr("还没有设置在线训练：安装 modal（uv sync --extra cloud）后可连接 Modal 账号，或设置训练服务器（VEXEL_TRAIN_WORKER_URL）"))  # fmt: skip
-        ts.addLayout(wrow)
+        self.train_local_btn, self.train_online_btn, self._train_where = train.local_btn, train.online_btn, train.where
         self._train_where.buttonToggled.connect(lambda *_: self._update_train_section())
-        row = QHBoxLayout()
         self.train_quality = QComboBox()
         self.train_quality.addItem(tr("快速（几分钟）"), "quick")
         self.train_quality.addItem(tr("标准（更准，时间约三倍）"), "standard")
@@ -335,15 +286,10 @@ class SemTrainMixin:
         self.train_quality.setMinimumContentsLength(6)
         self.train_quality.setVisible(self._advanced())  # how long to train: expert mode
         self.train_quality.currentIndexChanged.connect(lambda *_: self._update_train_section())
-        self.train_btn = QPushButton(tr("开始训练"))
-        self.train_btn.setObjectName("primary")
+        train.add_option(self.train_quality)
+        self.train_btn = train.train_btn
         self.train_btn.clicked.connect(lambda: self.train_model())
-        row.addWidget(self.train_quality, 1)
-        row.addWidget(self.train_btn, 1)
-        ts.addLayout(row)
-        self.train_info = muted("")
-        self.train_info.setWordWrap(True)
-        ts.addWidget(self.train_info)
+        self.train_info = train.info
         srow = QHBoxLayout()
         self.trainset_info = muted("")
         self.trainset_info.setWordWrap(True)
@@ -354,27 +300,15 @@ class SemTrainMixin:
         self.trainset_add_btn.clicked.connect(lambda: self.add_to_trainset())
         srow.addWidget(self.trainset_info, 1)
         srow.addWidget(self.trainset_add_btn)
-        ts.addLayout(srow)
-        prow = QHBoxLayout()
-        self.train_progress = QProgressBar()
-        self.train_progress.setTextVisible(True)
-        self.train_cancel_btn = QPushButton(tr("取消"))
+        train.extra.addLayout(srow)
+        self.train_progress, self.train_cancel_btn, self.train_progress_row = train.progress, train.cancel_btn, train.progress_row
         self.train_cancel_btn.clicked.connect(self.cancel_training)
-        prow.addWidget(self.train_progress, 1)
-        prow.addWidget(self.train_cancel_btn)
-        self.train_progress_row = QWidget()
-        self.train_progress_row.setLayout(prow)
-        self.train_progress_row.hide()
-        ts.addWidget(self.train_progress_row)
-        self.train_result = muted("")
-        self.train_result.setWordWrap(True)
-        self.train_result.hide()
-        ts.addWidget(self.train_result)
+        self.train_result = train.result
         self.train_use_btn = QPushButton(tr("用新模型重测本图"))
         self.train_use_btn.clicked.connect(lambda: self.run_model_particles())
         self.train_use_btn.hide()
-        ts.addWidget(self.train_use_btn)
-        v.addWidget(self.train_section)
+        page.train_box.addWidget(self.train_use_btn)
+        v.addWidget(page)
 
     def _train_quality_choice(self) -> str:
         """Where and how long to train: the online GPU when chosen, else the quality (expert mode) or quick."""
@@ -944,7 +878,7 @@ class SemTrainMixin:
             self.train_progress.setFormat(tr("正在取消…"))
 
     def _train_log(self, line: str) -> None:
-        self.statusBar().showMessage(line, 8000)
+        self.statusBar().showMessage(tr(line), 8000)
 
     def _train_epoch(self, k: int, n: int) -> None:
         self.train_progress.setRange(0, n)

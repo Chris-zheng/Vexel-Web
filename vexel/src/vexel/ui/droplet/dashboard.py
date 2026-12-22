@@ -141,7 +141,9 @@ class DashboardMixin:
         self.notes.setText("\n".join(tr(n) for n in notes))
         self.notes.setVisible(bool(notes))
         self.result_title.setText(tr("预览结果") if preview else tr("分析结果"))
-        self.result_path.setText(tr("临时目录，关闭程序后删除") if preview else str(run_dir))
+        # beside the recording: "<名>_vexel/<时间>"; the whole path on hover (no user names in a shared screenshot)
+        self.result_path.setText(tr("临时目录，关闭程序后删除") if preview else f"{Path(run_dir).parent.name}/{Path(run_dir).name}")
+        self.result_path.setToolTip("" if preview else str(run_dir))
         self.result_line.setText(self._result_line(s, unit, enc, fluo))
         self.run_dir = run_dir
         self.review_btn.setVisible(not preview)  # a preview is temporary: nothing to correct

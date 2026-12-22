@@ -8,6 +8,7 @@ from typing import Any
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from vexel.agent import models
+from vexel.i18n import tr
 from vexel.ui.widgets import heading, muted
 
 PRIVACY = {
@@ -24,17 +25,17 @@ PRIVACY = {
 class ModelSettingsDialog(QDialog):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("规划模型设置")
+        self.setWindowTitle(tr("规划模型设置"))
         self.resize(620, 400)
         self.cfg = models.load_config(policy=False)  # the person's own settings; the policy is applied when used
         v = QVBoxLayout(self)
-        v.addWidget(heading("自动规划时请哪个大模型帮忙"))
-        v.addWidget(muted("模型只帮助理解你的目标、在固定范围内建议设置；结果仍由 Vexel 的算子计算，方案由你确认。"
-                          "所选模型不可用时（没有密钥、断网、拒答等）自动改用离线规则引擎。"))  # fmt: skip
+        v.addWidget(heading(tr("自动规划时请哪个大模型帮忙")))
+        v.addWidget(muted(tr("模型只帮助理解你的目标、在固定范围内建议设置；结果仍由 Vexel 的算子计算，方案由你确认。"
+                             "所选模型不可用时（没有密钥、断网、拒答等）自动改用离线规则引擎。")))  # fmt: skip
         form = QFormLayout()
         self.provider = QComboBox()
         for name in models.PROVIDERS:
-            self.provider.addItem(models.LABELS[name], name)
+            self.provider.addItem(tr(models.LABELS[name]), name)
         from vexel.policy import load_policy
 
         self.policy = load_policy()
@@ -54,23 +55,23 @@ class ModelSettingsDialog(QDialog):
         self.key_label = QLabel()
         for edit in (self.model_edit, self.url_edit):
             edit.setMinimumWidth(400)
-        self.images_check = QCheckBox("同时发送降采样的四宫格诊断图（默认只发数字）")
-        form.addRow("模型来源", self.provider)
-        form.addRow("模型名", self.model_edit)
-        form.addRow("服务地址", self.url_edit)
+        self.images_check = QCheckBox(tr("同时发送降采样的四宫格诊断图（默认只发数字）"))
+        form.addRow(tr("模型来源"), self.provider)
+        form.addRow(tr("模型名"), self.model_edit)
+        form.addRow(tr("服务地址"), self.url_edit)
         form.addRow("API Key", self.key_label)
         form.addRow("", self.images_check)
         v.addLayout(form)
         self.privacy = muted("")
         v.addWidget(self.privacy)
-        self.test_btn = QPushButton("测试连接")
+        self.test_btn = QPushButton(tr("测试连接"))
         self.test_btn.clicked.connect(self.test)
         v.addWidget(self.test_btn)
         self.result = muted("")
         v.addWidget(self.result)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr("保存"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("取消"))
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
@@ -93,13 +94,13 @@ class ModelSettingsDialog(QDialog):
         self.images_check.setChecked(bool(tier.get("send_images")))
         env = tier.get("api_key_env") or ("ANTHROPIC_API_KEY" if name == "claude" else "")
         if env:
-            state = "已设置" if os.environ.get(env) else "未设置"
-            extra = "（或已用 ant auth login 登录）" if name == "claude" else ""
-            self.key_label.setText(f"环境变量 {env}：{state}{extra}")
+            state = tr("已设置") if os.environ.get(env) else tr("未设置")
+            extra = tr("（或已用 ant auth login 登录）") if name == "claude" else ""
+            self.key_label.setText(tr(f"环境变量 {env}：{state}{extra}"))
         else:
-            self.key_label.setText("不需要" if name in ("rules", "local") else "按服务要求设置环境变量，并在配置文件里写 api_key_env")
+            self.key_label.setText(tr("不需要") if name in ("rules", "local") else tr("按服务要求设置环境变量，并在配置文件里写 api_key_env"))
         keys = "API 密钥只从环境变量读取，Vexel 不保存。" if env else ""
-        self.privacy.setText(PRIVACY.get(name, "") + keys)
+        self.privacy.setText(tr(PRIVACY.get(name, "")) + (" " if keys else "") + tr(keys))
         self.result.setText("")
 
     def _collect(self) -> dict[str, Any]:
@@ -120,18 +121,18 @@ class ModelSettingsDialog(QDialog):
         tier = models.tiers(cfg)[0]
         host = models.tier_host(tier.name, cfg)
         if host is not None and not self.policy.host_allowed(host):
-            self.result.setText(f"不可用：管理员策略禁止访问 {host}")
+            self.result.setText(tr(f"不可用：管理员策略禁止访问 {host}"))
             return False
         ok, why = tier.available()
         if not ok:
-            self.result.setText(f"不可用：{why}")
+            self.result.setText(tr(f"不可用：{why}"))
             return False
         try:
             proposal = tier.propose({"stage": "draft", "goal": "数每个液滴里的细胞", "valid_keys": []})
         except models.ModelUnavailable as e:
-            self.result.setText(f"连接失败：{e}")
+            self.result.setText(tr(f"连接失败：{e}"))
             return False
-        self.result.setText(f"连接成功：{proposal.model or proposal.tier} 理解为 数细胞 = {proposal.cells}")
+        self.result.setText(tr(f"连接成功：{proposal.model or proposal.tier} 理解为 数细胞 = {proposal.cells}"))
         return True
 
     def save(self) -> None:

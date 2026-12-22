@@ -1,4 +1,4 @@
-"""Open the fluorescence window in English, run every workflow, and print every visible text that
+"""Open the fluorescence window in English, run every workflow, open 标注与训练, and print every visible text that
 still contains Chinese (one per line), then every text that had no translation. Run in its own
 process: the language is chosen at import."""
 
@@ -13,33 +13,12 @@ os.environ["VEXEL_LANG"] = "en"
 os.environ["VEXEL_OFFLINE"] = "1"
 
 import tifffile  # noqa: E402
-from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QGroupBox, QLabel, QLineEdit, QTableWidget, QWidget  # noqa: E402
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).parent))
+from english_texts import texts  # noqa: E402
 
 from vexel.i18n import CJK, missing  # noqa: E402
-
-
-def texts(root: QWidget) -> list[str]:
-    out = [root.windowTitle()]
-    for w in root.findChildren(QWidget):
-        out.append(w.toolTip())
-        if isinstance(w, QLabel):
-            out.append(w.text())
-        elif isinstance(w, QAbstractButton):
-            out.append(w.text())
-        elif isinstance(w, QGroupBox):
-            out.append(w.title())
-        elif isinstance(w, QComboBox):
-            out += [w.itemText(i) for i in range(w.count())]
-        elif isinstance(w, QLineEdit):
-            out += [w.placeholderText(), w.text()]
-        elif isinstance(w, QTableWidget):
-            out += [w.horizontalHeaderItem(c).text() for c in range(w.columnCount()) if w.horizontalHeaderItem(c)]
-            out += [w.item(r, c).text() for r in range(w.rowCount()) for c in range(w.columnCount()) if w.item(r, c)]
-    for m in root.menuBar().actions() if hasattr(root, "menuBar") else []:
-        out.append(m.text())
-        if m.menu():
-            out += [a.text() for a in m.menu().actions()] + [a.toolTip() for a in m.menu().actions()]
-    return out
 
 
 def main(folder: str) -> int:
@@ -63,6 +42,16 @@ def main(folder: str) -> int:
         w.run(wait=True)
         app.processEvents()
         seen += texts(w) + [w.statusBar().currentMessage(), w.workflow_info.info_text(), w.task_bar.current_text()]
+    w.choose_workflow("cells")
+    w.run(wait=True)
+    w.edit_link.click()  # 标注与训练
+    app.processEvents()
+    seen += texts(w)
+    for tool in ("delete", "merge", "split", "add"):
+        w.set_edit_tool(tool)
+        seen += [w.edit_hint.text(), w.edit_status.text()]
+    w.page_switch.buttons["analyze"].click()
+    seen += texts(w)
     d = CellSamDialog(w)
     seen += texts(d) + [d.windowTitle()]
     bad = sorted({t for t in seen if t and CJK.search(t) and t != "中文"})  # 帮助 → 中文: the language's own name

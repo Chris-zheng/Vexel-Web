@@ -172,3 +172,11 @@ def _preview_switch_restored():
         os.environ.pop("VEXEL_PREVIEW", None)
     else:
         os.environ["VEXEL_PREVIEW"] = before
+
+
+@pytest.fixture(autouse=True)
+def _recent_files_apart(tmp_path, monkeypatch):
+    """文件 → 最近打开 writes to the test's folder, never to the person's ~/.vexel."""
+    from vexel.ui.shell import recent
+
+    monkeypatch.setattr(recent, "recent_path", lambda: tmp_path / "recent.json")

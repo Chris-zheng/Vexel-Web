@@ -31,8 +31,10 @@ class SettingsMixin:
             return False
         self.path = path
         self.volume = volume
+        self._shell_remember(path)
         self.settings.setValue("last_dir", str(path.parent))
         self.brush = None  # trained on other data
+        self.reset_brush()
         self.plan_extra = {}
         self.brush_btn.setText(tr("训练…"))
         self.seg_combo.setCurrentIndex(0)
@@ -66,6 +68,7 @@ class SettingsMixin:
         self._sync_layers()
         self._shell_show_image(True)
         self.show_page("image")
+        self.statusBar().showMessage(tr("核对标定，然后在 ③ 分析 里选择分析，先预览检查红线"))
         self._set_ready(True)
         self._audit("open_recording", after={"file": path.name, "shape": list(volume.data.shape)})
         self.open_step("prep")
@@ -145,22 +148,9 @@ class SettingsMixin:
             self.open_brush()
         self._update_step_summaries()
 
-    def open_brush(self) -> None:
-        from vexel.ui.brush import BrushWindow
-
-        if self.path is None:
-            return
-        try:
-            self.brush_window = BrushWindow(self.path, channel=int(self.channel_combo.currentData() or 0))
-        except Exception as e:  # noqa: BLE001
-            self.warn(tr("无法训练"), f"{type(e).__name__}: {e}")
-            return
-        self.brush_window.trained.connect(self._on_brush_trained)
-        self.brush_window.show()
-        self.brush_window.raise_()
-
     def _on_brush_trained(self, path: str, sha: str, n_frames: int) -> None:
         self.brush = (path, sha)
+        self.brush_trained.emit(path, sha, n_frames)
         if self.seg_combo.currentData() != "brush":
             self.seg_combo.setCurrentIndex(self.seg_combo.findData("brush"))
         self.brush_btn.setText(tr("重新训练…"))

@@ -389,6 +389,7 @@ class FluoWorkflowMixin:
         if self.edit_btn.isChecked():
             self.edit_btn.setChecked(False)
         self.edit_box.setVisible(res.dims == 2)
+        self._edit_scope()
         self._update_step_summaries()
         self.open_step("results")
     def _method_name(self, used: str) -> str:
@@ -470,6 +471,7 @@ class FluoWorkflowMixin:
         self.edit_box.hide()
         self.result = None
         self._stale = False
+        self._edit_scope()
         self.view.clear_results()
         self.volume_view.set_labels(None)
         self._labels_in_3d = 0

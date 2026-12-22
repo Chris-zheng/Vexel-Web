@@ -593,8 +593,14 @@ def test_edit_cell_outlines_on_the_picture_then_apply(app, tmp_path):
     assert w.run(wait=True)
     n0 = w.result.summary["cells"]
     assert not w.edit_box.isHidden() and w.edit_tools.isHidden()
-    w.edit_btn.setChecked(True)
+    w.edit_link.click()  # ④ 结果 → 修改轮廓…: ③ 分析 → 标注与训练 (UI5)
+    assert w.page_switch.page() == "annotate" and w.annotate_page.isVisible() and not w.analyze_page.isVisible()
+    assert w.annotate_page.titles == ["范围", "标注", "训练"] and not w.annotate_page.train.train_btn.isEnabled()
     assert not w.edit_tools.isHidden() and w.view.edit_tool == "delete" and not w.side_by_side_act.isEnabled()
+    w.show_analysis_page("analyze")  # away and back: the tools stop, the editor waits
+    assert w.view.edit_tool is None and w._edit is not None
+    w.page_switch.buttons["annotate"].click()
+    assert w.view.edit_tool == "delete"
     cells = w.result.segmentation.cells
     ids = sorted(set(np.unique(cells)) - {0})
     centre = lambda k: tuple(int(v) for v in np.argwhere(cells == k).mean(axis=0))  # noqa: E731
@@ -616,6 +622,7 @@ def test_edit_cell_outlines_on_the_picture_then_apply(app, tmp_path):
     assert w.apply_edits()
     assert w.result.summary["cells"] == n0 - 1 + 1  # one deleted, one cut in two
     assert "edited" in w.result.segmentation.used and w.edit_tools.isHidden() and w.view.edit_tool is None
+    assert w.page_switch.page() == "analyze" and w.step_pages.currentIndex() == 2  # the new numbers under ④ 结果
     assert w.cell_table.rowCount() == w.result.summary["cells"]
     edited = w.result
     rec = w.export_csv(tmp_path / "e.cells.csv").with_suffix(".summary.json")

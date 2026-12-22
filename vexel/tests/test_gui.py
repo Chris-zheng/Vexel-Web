@@ -159,7 +159,7 @@ def test_previous_results_can_be_reopened(window, droplet_dataset):
     runs = sorted((droplet_dataset / "droplets_vexel").iterdir())
     assert runs, "depends on test_full_run_matches_cli_and_is_saved_next_to_data"
     assert window.load_results(runs[-1])
-    assert window.result_path.text() == str(runs[-1])
+    assert window.result_path.text() == f"{runs[-1].parent.name}/{runs[-1].name}" and window.result_path.toolTip() == str(runs[-1])
 
 
 def test_cell_counting_switches_recipe_and_shows_encapsulation(window, cells_dataset):
@@ -498,31 +498,39 @@ def test_review_button_on_results(window, hard_run):
 # -- brush training and the guide ---------------------------------------------------------------
 
 
-def test_brush_window_trains_previews_and_saves(app, droplet_dataset, tmp_path):
+def test_brush_training_on_the_annotate_page(window, droplet_dataset, tmp_path):
+    """UI5: brush training is ③ 分析 → 标注与训练 in the window (no window of its own): strokes on the
+    frame in the image area train the classifier, the preview is drawn over the frame, and 用于分析
+    saves the training file, chooses 画笔训练 and goes back to 分析."""
     import sys
 
     sys.path.insert(0, str(Path(__file__).parent))
     from test_brush import strokes_from_truth
 
     from vexel.ops.classify import train
-    from vexel.ui.brush import BrushWindow
+    from vexel.ui.shell.annotate import ANALYZE, ANNOTATE
 
-    w = BrushWindow(droplet_dataset / "droplets.ome.tif", out_dir=tmp_path / "brush")
-    assert not w.done_btn.isEnabled()
+    window.open_path(droplet_dataset / "droplets.ome.tif")
+    window.seg_combo.setCurrentIndex(window.seg_combo.findData("brush"))  # not trained yet: the page opens
+    assert window.page_switch.page() == ANNOTATE and window.annotate_page.isVisibleTo(window) and not window.analyze_page.isVisibleTo(window)
+    assert window.frame_view.painting and window.brush_tools.current() == "object" and not window.brush_use_btn.isEnabled()
+    assert window.annotate_page.titles == ["帧", "标注", "训练"]
+    window.frame_bar.slider.setValue(20)
     _, strokes = strokes_from_truth(droplet_dataset, frames=(20,))
-    w.show_frame(20)
-    w.strokes[20] = strokes[20].copy()
-    w.retrain()
-    assert w.model is not None and w.done_btn.isEnabled() and "已在 1 帧上画" in w.frame_label.text()
-    prob, labels = w.segment(20)
+    window.brush_session.strokes[20] = strokes[20].copy()
+    window._brush_stroke_done()
+    s = window.brush_session
+    assert s.model is not None and window.brush_use_btn.isEnabled() and "已在 1 帧上画" in window.brush_frames_label.text()
+    assert window.frame_view._overlay_data is not None and window.frame_view._overlay_data[..., 3].any()
+    _prob, labels = s.segment(20)
     assert labels.max() >= 3
-    got = []
-    w.trained.connect(lambda p, sha, n: got.append((p, sha, n)))
-    path, sha = w.finish()
-    assert got == [(path, sha, 1)] and Path(path).exists()
+    path, sha = window.use_brush()
+    assert Path(path).exists() and window.brush == (path, sha) and window.seg_combo.currentData() == "brush"
+    assert window.page_switch.page() == ANALYZE and not window.frame_view.painting and window.frame_view._overlay_data is None
     # the preview the person saw is exactly what the saved file gives
-    np.testing.assert_array_equal(train(path).probabilities(w.image(20)), w.model.probabilities(w.image(20)))
-    _dispose(w)
+    np.testing.assert_array_equal(train(path).probabilities(s.image(20)), s.model.probabilities(s.image(20)))
+    window.open_path(droplet_dataset / "droplets.ome.tif")  # another recording: the strokes go
+    assert window.brush_session is None and window.brush is None
 
 
 def test_main_window_uses_brush_training(window, droplet_dataset, tmp_path):
@@ -1467,7 +1475,7 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     assert not w.empty_state.isVisible() and w.tabs.isVisible()
     # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
     # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
-    assert _visible_controls(w) <= 19  # 19 with 重做 and 适应窗口 on the toolbar, as in every module (UI2, 12-22)
+    assert _visible_controls(w) <= 20  # 19 with 重做 and 适应窗口 on the toolbar (UI2, 12-22); 20 with 标注 (H), as in every module (UI6)
     # every image opens on ② 预处理 → 标定 (2026-12-07); the data bar is the next page to check
     assert w.tabs.currentIndex() == TAB_CALIBRATION
     w.tabs.setCurrentIndex(TAB_DATABAR)
@@ -2508,7 +2516,7 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     w.next_btn.click()  # no method chosen: stays
     assert w.tabs.currentIndex() == TAB_AUTO and not w.ms.analyses
     w.choose_method("particles")
-    assert w.next_btn.text() == "运行分割 ›"
+    assert w.next_btn.text() == "运行分析 ›"
     pause()
     w.next_btn.click()  # runs the method, stays to check the result
     assert w.tabs.currentIndex() == TAB_AUTO and w._results_of("particles") and w.next_btn.text() == "下一步 ›"

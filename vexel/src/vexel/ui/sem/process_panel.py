@@ -483,8 +483,8 @@ class SemProcessMixin:
         workflow_slots = [
             ("step_import", lambda: self._safe_workflow_shortcut(WorkflowStep.IMPORT)),
             ("step_preprocess", lambda: self._safe_workflow_shortcut(WorkflowStep.PREPROCESS)),
-            ("step_measure", lambda: self._safe_workflow_shortcut(WorkflowStep.MEASURE)),
-            ("step_segment", lambda: self._safe_workflow_shortcut(WorkflowStep.SEGMENT)),
+            ("step_measure", lambda: self._safe_workflow_shortcut(WorkflowStep.ANALYZE)),  # key 3: ③ 分析
+            ("step_segment", lambda: self._safe_workflow_shortcut(WorkflowStep.RESULTS)),  # key 4: ④ 结果
             ("step_report", lambda: self._safe_workflow_shortcut(WorkflowStep.REPORT)),
             ("skip_step", lambda: self.skip_step()),
             ("next_step", lambda: self.go_step(1)),

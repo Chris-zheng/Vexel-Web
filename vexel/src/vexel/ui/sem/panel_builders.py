@@ -232,8 +232,9 @@ class SemPanelBuildersMixin:
         self.split_act.setToolTip(tr("左右对比卷帘：黄线左侧显示原图，右侧显示处理后的图；在每个步骤都可以开关，切换步骤时保持"))
         self.split_act.setCheckable(True)
         self.split_act.triggered.connect(self.toggle_compare_split)
-        bar.addAction(self.split_act)  # one switch for every step (预处理, 测量, 分割, ...)
+        self.main_toolbar = bar  # 标注 (H) goes between 适应窗口 and 卷帘 once it exists (sem_window)
         bar.addAction(self.fit_act)
+        bar.addAction(self.split_act)  # 卷帘: one switch for every step (预处理, 分析, ...)
         self.style_act = QAction(tr("切换分割显示样式（轮廓/填充/伪彩）"), self)
         self.style_act.triggered.connect(self.cycle_segmentation_style)
         self.wheel_mode_act = QAction(tr("滚轮调阈值模式"), self)
@@ -262,6 +263,7 @@ class SemPanelBuildersMixin:
         menus = self.menuBar()
         m = menus.addMenu(tr("文件"))
         m.addAction(self.open_act)
+        self._shell_recent_menu(m)
         m.addAction(self.load_act)
         m.addAction(self.export_act)
         m.addSeparator()
@@ -701,14 +703,10 @@ class SemPanelBuildersMixin:
         v.addLayout(orow)
 
     def _step_head(self, number: str, title: str, info: str = "") -> QWidget:
-        """A numbered step heading on the 分割 page (one short line; the explanation behind ⓘ)."""
-        mark = f"<span style='font-weight:700'>{number}</span>&nbsp; " if number else ""  # unnumbered: an option of the step above
-        lab = QLabel(f"{mark}<span style='font-weight:650'>{tr(title)}</span>")
-        lab.setObjectName("stepHead")
-        lab.setTextFormat(Qt.TextFormat.RichText)
-        if info:
-            return with_info(lab, info)[0]
-        return lab
+        """A numbered step heading on the 分析 page (one short line; the explanation behind ⓘ)."""
+        from vexel.ui.shell.annotate import step_head
+
+        return step_head(number, title, info)
 
     def _build_auto(self, v: QVBoxLayout) -> None:
         """④ 分割, two sub-pages:
@@ -723,22 +721,13 @@ class SemPanelBuildersMixin:
         from qtpy.QtWidgets import QButtonGroup
 
         from vexel.ui.section import Section
+        from vexel.ui.shell.annotate import ANALYZE, PageSwitch
 
-        head = QHBoxLayout()
-        head.addWidget(with_info(heading(tr("分割")), "选工作流 → 选模型 → 选区域 → 运行。结果不满意时，在“标注与训练”里用 SAM 或画笔标出几个区域里的颗粒，"
-                                                     "训练一个适合这类图的模型，再回到这里看新结果。")[0])  # fmt: skip
-        head.addStretch(1)
-        self.seg_page_btn = QPushButton(tr("分割"))
-        self.train_page_btn = QPushButton(tr("标注与训练"))
-        self._page_group = QButtonGroup(self)
-        for b, page in ((self.seg_page_btn, "segment"), (self.train_page_btn, "train")):
-            b.setObjectName("toggle")
-            b.setCheckable(True)
-            self._page_group.addButton(b)
-            b.clicked.connect(lambda _c=False, p=page: self.set_seg_page(p))
-            head.addWidget(b)
-        self.seg_page_btn.setChecked(True)
-        v.addLayout(head)
+        self.page_switch = PageSwitch(with_info(heading(tr("分析")), "选工作流 → 选模型 → 选区域 → 运行。结果不满意时，在“标注与训练”里用 SAM 或画笔标出几个区域里的颗粒，"
+                                                     "训练一个适合这类图的模型，再回到这里看新结果。")[0])
+        self.page_switch.switched.connect(lambda key: self.set_seg_page("segment" if key == ANALYZE else "train"))
+        self.seg_page_btn, self.train_page_btn = self.page_switch.buttons.values()
+        v.addWidget(self.page_switch)
         outer = v
 
         # == the 分割 sub-page ==========================================================================

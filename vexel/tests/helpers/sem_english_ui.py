@@ -1,4 +1,4 @@
-"""Open the SEM window in English, use every tab, and print every visible text that still
+"""Open the SEM window in English, use every tab and 标注与训练, and print every visible text that still
 contains Chinese (one per line). Run in its own process: the language is chosen at import."""
 
 from __future__ import annotations
@@ -13,36 +13,12 @@ os.environ["VEXEL_OFFLINE"] = "1"
 
 import numpy as np  # noqa: E402
 import tifffile  # noqa: E402
-from qtpy.QtWidgets import (QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QListWidget, QTableWidget, QTabWidget,  # noqa: E402
-                            QToolBar, QWidget)
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).parent))
+from english_texts import texts  # noqa: E402
 
 from vexel.i18n import CJK, missing  # noqa: E402
-
-
-def texts(root: QWidget) -> list[str]:
-    out = [root.windowTitle()]
-    for w in root.findChildren(QWidget):
-        out.append(w.toolTip())
-        if isinstance(w, QLabel):
-            out.append(w.text())
-        elif isinstance(w, QAbstractButton):
-            out.append(w.text())
-        elif isinstance(w, QComboBox):
-            out += [w.itemText(i) for i in range(w.count())] + [str(w.itemData(i, 3) or "") for i in range(w.count())]
-        elif isinstance(w, QLineEdit):
-            out += [w.placeholderText(), w.text()]
-        elif isinstance(w, QListWidget):
-            out += [w.item(i).text() for i in range(w.count())] + [w.item(i).toolTip() for i in range(w.count())]
-        elif isinstance(w, QTableWidget):
-            out += [w.horizontalHeaderItem(c).text() for c in range(w.columnCount()) if w.horizontalHeaderItem(c)]
-            out += [w.item(r, c).text() for r in range(w.rowCount()) for c in range(w.columnCount()) if w.item(r, c)]
-        elif isinstance(w, QTabWidget):
-            out += [w.tabText(i) for i in range(w.count())]
-        elif isinstance(w, QToolBar):
-            out += [a.text() for a in w.actions()] + [a.toolTip() for a in w.actions()]
-        if hasattr(w, "suffix"):
-            out.append(w.suffix())
-    return out
 
 
 def main(folder: str) -> int:
@@ -70,6 +46,13 @@ def main(folder: str) -> int:
         w.tabs.setCurrentIndex(i)
         app.processEvents()
         seen += texts(w)
+    w.set_seg_page("train")  # 标注与训练
+    app.processEvents()
+    seen += texts(w)
+    w.add_training_roi([20, 20, 200, 160])
+    app.processEvents()
+    seen += texts(w)
+    w.set_seg_page("segment")
     w.auto_plan(accept=True, wait=True)
     seen += texts(w)
     for name in ("lines", "holes", "particles", "layers", "profile", "tip"):

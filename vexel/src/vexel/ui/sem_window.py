@@ -249,6 +249,11 @@ class SemWindow(
         self.overlay_act.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）"))
         self.overlay_act.toggled.connect(self.view.set_overlays_visible)
         self.view.overlay_btn.toggled.connect(self.overlay_act.setChecked)
+        from vexel.ui.icons import icon as _icon
+
+        self.overlay_act.setIcon(_icon("outline"))
+        self.overlay_act.setIconText(tr("标注"))
+        self.main_toolbar.insertAction(self.split_act, self.overlay_act)  # 适应窗口 · 标注 (H) · 卷帘, as in every module
         self.view_menu.insertAction(self.processing_act, self.overlay_act)  # each kind of annotation: the 图层 panel
         self.addAction(self.overlay_act)
         self._build_layer_dock()
@@ -578,7 +583,7 @@ class SemWindow(
         self.next_btn.setEnabled(0 <= i < len(order) - 1 and not why)
         self.next_btn.setToolTip(why)
         pending = self._pending_here()
-        self.next_btn.setText(tr("运行分割 ›") if pending == "segment" else tr("确认，下一步 ›") if pending in ("calibration", "databar") else tr("下一步 ›"))
+        self.next_btn.setText(tr("运行分析 ›") if pending == "segment" else tr("确认，下一步 ›") if pending in ("calibration", "databar") else tr("下一步 ›"))
         cur = tab_to_workflow(tab)
         training_page = tab == TAB_AUTO and getattr(self, "seg_page_name", "") == "train"
         self.skip_btn.setVisible(self.path is not None and cur in SKIPPABLE_STEPS)

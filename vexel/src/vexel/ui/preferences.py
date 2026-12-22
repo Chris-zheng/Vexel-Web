@@ -49,7 +49,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "overlay_style": DEFAULT_OVERLAY_STYLE,  # "outline" | "fill" | "pseudocolor" (default: neighbor-distinct 60% fill + outlines)
     "overlay_opacity": DEFAULT_OVERLAY_OPACITY,
     "mask_fill_opacity": DEFAULT_MASK_FILL_OPACITY,  # independent mask fill opacity (0.0..0.95, default 0.60)
-    "open_default_step": "preprocess",  # "preprocess" (标定 page) | "measure" | "segment"; an old "auto" reads as "preprocess"
+    "open_default_step": "preprocess",  # "preprocess" (标定 page) | "segment" (③ 分析); an old "auto" reads as "preprocess", an old "measure" as "segment"
     "shortcut_preset": "vexel",  # "vexel" | "imagej"
     "custom_shortcuts": {},
 }
@@ -64,8 +64,8 @@ SENSITIVITY_FACTOR: dict[str, float] = {
 SHORTCUT_CATALOG: tuple[tuple[str, str, str, str, str], ...] = (
     ("step_import", "工作流", "切换到 ① 导入", "1", "1"),
     ("step_preprocess", "工作流", "切换到 ② 预处理", "2", "2"),
-    ("step_measure", "工作流", "切换到 ③ 测量", "3", "3"),
-    ("step_segment", "工作流", "切换到 ④ 分割", "4", "4"),
+    ("step_measure", "工作流", "切换到 ③ 分析", "3", "3"),  # ids kept from before the steps were renamed
+    ("step_segment", "工作流", "切换到 ④ 结果", "4", "4"),
     ("step_report", "工作流", "切换到 ⑤ 报告", "5", "5"),
     ("skip_step", "工作流", "跳过当前步骤", "Alt+S", "Alt+S"),
     ("next_step", "工作流", "下一步", "Alt+Right", "Alt+Right"),
@@ -225,8 +225,7 @@ class PreferencesDialog(QDialog):
         self.mask_fill_opacity.setDecimals(2)
         self.open_step = QComboBox()
         self.open_step.addItem(tr("② 预处理 · 标定（默认）"), "preprocess")
-        self.open_step.addItem(tr("跳过预处理，直接进入 ③ 测量"), "measure")
-        self.open_step.addItem(tr("跳过预处理与测量，直接进入 ④ 分割"), "segment")
+        self.open_step.addItem(tr("跳过预处理，直接进入 ③ 分析"), "segment")
         # the result's drawing style and opacities: 视图 → 图层面板 (kept from there), not a second copy here
         for wdg in (self.overlay_style, self.overlay_opacity, self.mask_fill_opacity):
             wdg.setParent(t_disp)
@@ -295,7 +294,7 @@ class PreferencesDialog(QDialog):
         self.overlay_style.setCurrentIndex(max(0, self.overlay_style.findData(prefs.get("overlay_style", DEFAULT_OVERLAY_STYLE))))
         self.overlay_opacity.setValue(float(prefs.get("overlay_opacity", DEFAULT_OVERLAY_OPACITY)))
         self.mask_fill_opacity.setValue(float(prefs.get("mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)))
-        self.open_step.setCurrentIndex(max(0, self.open_step.findData(prefs.get("open_default_step", "preprocess"))))
+        self.open_step.setCurrentIndex(max(0, self.open_step.findData({"measure": "segment"}.get(prefs.get("open_default_step", "preprocess"), prefs.get("open_default_step", "preprocess")))))
         self.preset_box.blockSignals(True)
         self.preset_box.setCurrentIndex(max(0, self.preset_box.findData(prefs.get("shortcut_preset", "vexel"))))
         self.preset_box.blockSignals(False)

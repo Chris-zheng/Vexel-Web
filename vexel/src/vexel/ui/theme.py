@@ -185,6 +185,9 @@ QPushButton {{
 QPushButton:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
 QPushButton:pressed {{ background: {c['accent_soft2']}; }}
 QPushButton:checked {{ background: {c['accent_soft2']}; border-color: {c['accent']}; color: {c['accent']}; font-weight: 600; }}
+QPushButton::menu-indicator {{ subcontrol-origin: padding; subcontrol-position: right center; right: 6px; }}
+QPushButton#dotsButton::menu-indicator {{ image: none; width: 0px; }}
+QPushButton#dotsButton {{ padding-left: 8px; padding-right: 8px; }}
 QPushButton:disabled {{ color: {c['faint']}; background: {c['surface2']}; border-color: {c['border']}; }}
 QPushButton#primary {{ background: {c['accent']}; color: {c['on_accent']}; border: 1px solid {c['accent']}; font-weight: 600; padding: 6px 16px; }}
 QPushButton#primary:hover {{ background: {c['accent_hover']}; border-color: {c['accent_hover']}; }}

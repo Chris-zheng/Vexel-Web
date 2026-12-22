@@ -244,6 +244,34 @@ class ShellMixin:
         self.open_act.setShortcut(QKeySequence.StandardKey.Open)
         return bar
 
+    def _shell_recent_menu(self, file_menu: QMenu) -> QMenu:
+        """文件 → 最近打开, right after 打开… (``vexel.ui.shell.recent``)."""
+        self.recent_menu = file_menu.addMenu(tr("最近打开"))
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        self._fill_recent()
+        return self.recent_menu
+
+    def _fill_recent(self) -> None:
+        from vexel.ui.shell import recent
+
+        m = self.recent_menu
+        m.clear()
+        paths = recent.load(self.SHELL_MODULE)
+        for p in paths:
+            act = m.addAction(p.name, lambda p=p: self.open_dropped(p))
+            act.setToolTip(str(p))
+        if not paths:
+            m.addAction(tr("（还没有）")).setEnabled(False)
+            return
+        m.addSeparator()
+        m.addAction(tr("清除列表"), lambda: (recent.clear(self.SHELL_MODULE), self._fill_recent()))
+
+    def _shell_remember(self, path: str | Path) -> None:
+        """An image opened: first in 最近打开."""
+        from vexel.ui.shell import recent
+
+        recent.remember(self.SHELL_MODULE, path)
+
     def _shell_help_menu(self) -> QMenu:
         """帮助, the same in every module."""
         m = self.menuBar().addMenu(tr("帮助"))

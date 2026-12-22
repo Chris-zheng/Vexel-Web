@@ -3,7 +3,9 @@
 ``FrameView`` shows one frame of one channel (grey, contrast from a few frames' percentiles) with
 what a run found drawn over it: each droplet's outline in that frame (from the run's
 ``measure.table.csv``), the flagged ones in orange, and the counting line. ``FrameBar`` under it
-moves through the frames (like the fluorescence window's Z bar).
+moves through the frames (like the fluorescence window's Z bar). On 标注与训练 the view paints:
+with ``painting`` on, a left drag sends ``stroke`` segments (image pixels) and ``stroke_done`` at the
+end, and ``set_overlay`` lays the brush preview (RGBA) over the frame.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ class FrameView(ImageCanvas):
     """One frame of a recording, with the run's droplets drawn over it (see the module docstring)."""
 
     frame_changed = Signal(int)
+    stroke = Signal(float, float, float, float)  # y0, x0, y1, x1 in image pixels
+    stroke_done = Signal()
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -45,6 +49,11 @@ class FrameView(ImageCanvas):
         self.n_frames = 0
         self._range = (0.0, 1.0)
         self._pixmap = self.scene().addPixmap(QPixmap())
+        self._overlay = self.scene().addPixmap(QPixmap())
+        self._overlay.setZValue(1)
+        self.painting = False
+        self._press: tuple[float, float] | None = None
+        self._overlay_data: np.ndarray | None = None
         self._marks: list[Any] = []
         self.rows: Any = None  # the run's per-frame droplets (pandas DataFrame) or None
         self.flagged: set[tuple[int, int]] = set()  # (frame, rounded x) of flagged droplets
@@ -167,6 +176,53 @@ class FrameView(ImageCanvas):
 
     def wheelEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self.zoom_by(event.angleDelta().y() / 120)
+
+    # -- painting (标注与训练) ------------------------------------------------------------------
+
+    def set_painting(self, on: bool) -> None:
+        self.painting = bool(on)
+        self._press = None
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+        if not on:
+            self.set_overlay(None)
+
+    def set_overlay(self, rgba: np.ndarray | None) -> None:
+        """The brush preview over the frame (RGBA, the frame's size), or none."""
+        if rgba is None:
+            self._overlay_data = None
+            self._overlay.setPixmap(QPixmap())
+            return
+        self._overlay_data = np.ascontiguousarray(rgba)
+        h, w = rgba.shape[:2]
+        img = QImage(self._overlay_data.data, w, h, 4 * w, QImage.Format.Format_RGBA8888)
+        self._overlay.setPixmap(QPixmap.fromImage(img.copy()))
+
+    def _image_point(self, event: Any) -> tuple[float, float]:
+        pos = event.position() if hasattr(event, "position") else event.pos()
+        p = self.mapToScene(int(pos.x()), int(pos.y()))
+        return float(p.y()), float(p.x())
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self.painting and self.volume is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._press = self._image_point(event)
+            self.stroke.emit(*self._press, *self._press)
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self.painting and self._press is not None:
+            here = self._image_point(event)
+            self.stroke.emit(*self._press, *here)
+            self._press = here
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        if self.painting and self._press is not None:
+            self._press = None
+            self.stroke_done.emit()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class FrameBar(QWidget):

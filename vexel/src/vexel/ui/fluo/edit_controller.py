@@ -63,38 +63,45 @@ class FluoEditMixin:
         ("add", "添加", "逐点点击新细胞的轮廓，双击或回车闭合"),
     )
 
-    def _build_edit_box(self) -> QWidget:
-        from qtpy.QtWidgets import QButtonGroup
+    def _build_analysis_pages(self, v: QVBoxLayout) -> QVBoxLayout:
+        """The 分析 | 标注与训练 switch at the top of ③ 分析 (UI5) and its two sub-pages; returns the
+        分析 page's layout. 标注与训练 is where outlines are corrected on the image (it was a box under
+        ④ 结果); training a fluorescence model from them is not there yet."""
+        from vexel.ui.info import with_info
+        from vexel.ui.shell.annotate import ANALYZE, AnnotatePage, PageSwitch, ToolGrid, TrainRow
 
-        self.edit_box = QWidget()
-        v = QVBoxLayout(self.edit_box)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
-        row = QHBoxLayout()
-        self.edit_btn = QPushButton(tr("在图上修改轮廓"))
+        self.page_switch = PageSwitch(with_info(heading(tr("分析")), "选工作流程和分割模型，再运行。轮廓不对时，到“标注与训练”在图上删除、合并、"
+                                                                   "切开或添加细胞，再重新测量。")[0])  # fmt: skip
+        self.page_switch.switched.connect(self.show_analysis_page)
+        v.addWidget(self.page_switch)
+        self.analyze_page = QWidget()
+        inner = QVBoxLayout(self.analyze_page)
+        inner.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self.analyze_page)
+        train = TrainRow("开始训练")
+        page = AnnotatePage(
+            ("范围", "修改的是整张图（二维）上分割出的细胞；z-stack 还不能改。"),
+            ("标注", "删除、合并、切开或添加细胞；改完点“应用并重新测量”，只重新测量，不重新分割。撤销 / 重做 也可以用 Ctrl+Z / Ctrl+Shift+Z。"),
+            ("训练", "荧光的模型训练还没做：改好的轮廓先用来重新测量，并随结果一起导出。"),
+            train,
+        )  # fmt: skip
+        train.unavailable("荧光的模型训练还没做：改好的轮廓先用来重新测量")
+        self.annotate_page = page
+        page.back.connect(lambda: self.show_analysis_page(ANALYZE))
+        self.edit_scope = muted("")
+        page.scope_box.addWidget(self.edit_scope)
+        self.edit_btn = QPushButton(tr("在图上修改轮廓"))  # on while an editor is open (not shown: the page is the switch)
         self.edit_btn.setCheckable(True)
-        self.edit_btn.setToolTip(tr("删除、合并、切开或添加细胞；改完点“应用”，只重新测量，不重新分割"))
         self.edit_btn.toggled.connect(self.start_editing)
-        row.addWidget(self.edit_btn)
-        self.edit_status = muted("")
-        row.addWidget(self.edit_status, 1)
-        v.addLayout(row)
+        self.edit_btn.hide()
+        page.scope_box.addWidget(self.edit_btn)
         self.edit_tools = QWidget()
         tv = QVBoxLayout(self.edit_tools)
         tv.setContentsMargins(0, 0, 0, 0)
-        tr_ = QHBoxLayout()
-        self.edit_group = QButtonGroup(self)
-        self.edit_group.setExclusive(True)
-        self.edit_tool_buttons: dict[str, QPushButton] = {}
-        for key, label, tip in self.EDIT_TOOLS:
-            b = QPushButton(tr(label))
-            b.setCheckable(True)
-            b.setToolTip(tr(tip))
-            b.clicked.connect(lambda _c=False, k=key: self.set_edit_tool(k))
-            self.edit_group.addButton(b)
-            self.edit_tool_buttons[key] = b
-            tr_.addWidget(b)
-        tv.addLayout(tr_)
+        self.edit_grid = ToolGrid([(k, label, tip) for k, label, tip in self.EDIT_TOOLS], columns=4)
+        self.edit_grid.toggled.connect(lambda k, on: self.set_edit_tool(k) if on else None)
+        self.edit_tool_buttons: dict[str, QPushButton] = self.edit_grid.buttons
+        tv.addWidget(self.edit_grid)
         self.edit_hint = muted("")
         self.edit_hint.setWordWrap(True)
         tv.addWidget(self.edit_hint)
@@ -105,18 +112,80 @@ class FluoEditMixin:
         self.edit_apply.setObjectName("primary")
         self.edit_apply.clicked.connect(self.apply_edits)
         self.edit_cancel = QPushButton(tr("放弃修改"))
-        self.edit_cancel.clicked.connect(lambda: self.edit_btn.setChecked(False))
+        self.edit_cancel.clicked.connect(self.discard_edits)
         for b in (self.edit_undo, self.edit_apply, self.edit_cancel):
             ar.addWidget(b)
         tv.addLayout(ar)
+        self.edit_status = muted("")
+        tv.addWidget(self.edit_status)
         self.edit_tools.hide()
-        v.addWidget(self.edit_tools)
-        self.edit_box.hide()
+        page.mark_box.addWidget(self.edit_tools)
+        page.hide()
+        v.addWidget(page)
         self._edit = None  # FluoSession.editor
         self.view.clicked.connect(self._edit_click)
         self.view.line_drawn.connect(self._edit_split)
         self.view.polygon_drawn.connect(self._edit_add)
+        return inner
+
+    def _build_edit_box(self) -> QWidget:
+        """Under ④ 结果: 修改轮廓… leads to ③ 分析 → 标注与训练 (shown for a two-dimensional result)."""
+        from vexel.ui.shell.annotate import ANNOTATE
+
+        self.edit_box = QWidget()
+        row = QHBoxLayout(self.edit_box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(muted(tr("轮廓不对？")), 1)
+        self.edit_link = QPushButton(tr("修改轮廓…"))
+        self.edit_link.setToolTip(tr("到 ③ 分析 → 标注与训练，在图上删除、合并、切开或添加细胞，再重新测量"))
+        self.edit_link.clicked.connect(lambda: self.show_analysis_page(ANNOTATE))
+        row.addWidget(self.edit_link)
+        self.edit_box.hide()
         return self.edit_box
+
+    def on_annotate(self) -> bool:
+        from vexel.ui.shell.annotate import ANNOTATE
+
+        return hasattr(self, "page_switch") and self.page_switch.page() == ANNOTATE
+
+    def show_analysis_page(self, key: str) -> None:
+        """分析 or 标注与训练. On 标注与训练 an editor opens on the result's outlines (two-dimensional
+        results); back on 分析 the tools stop, and changes not applied yet wait for the return."""
+        from vexel.ui.shell.annotate import ANNOTATE
+
+        self.page_switch.show_page(key)
+        annotate = key == ANNOTATE
+        self.analyze_page.setVisible(not annotate)
+        self.annotate_page.setVisible(annotate)
+        if annotate:
+            if self.img is not None:
+                self.open_step("analysis")
+            if self._edit is None and self.result is not None and self.result.dims == 2:
+                self.edit_btn.setChecked(True)
+            elif self._edit is not None:
+                self.set_edit_tool(self.edit_grid.current() or "delete")
+        elif self._edit is not None:
+            self.view.set_edit_tool(None)
+            self.edit_grid.none()
+        self._edit_scope()
+
+    def _edit_scope(self) -> None:
+        if not hasattr(self, "edit_scope"):
+            return
+        if self.result is None:
+            text = tr("先运行分析，再在图上修改轮廓")
+        elif self.result.dims != 2:
+            text = tr("z-stack 还不能修改轮廓")
+        else:
+            text = tr(f"整张图 · {int(self.result.summary.get('cells') or 0)} 个细胞")
+        self.edit_scope.setText(text)
+
+    def discard_edits(self) -> None:
+        """放弃修改: back to the result's outlines (the editor starts again on 标注与训练)."""
+        self.edit_btn.setChecked(False)
+        if self.on_annotate() and self.result is not None and self.result.dims == 2:
+            self.edit_btn.setChecked(True)
+
     def _result_labels(self) -> tuple[np.ndarray, np.ndarray | None]:
         assert self.result is not None
         seg = self.result.segmentation
@@ -142,14 +211,16 @@ class FluoEditMixin:
             self.edit_tools.hide()
             self.view.set_edit_tool(None)
             self.view.set_selection(None)
+            self.edit_grid.none()
             self._show_result_labels()
         self._edit_status()
+        self._edit_scope()
     def set_edit_tool(self, tool: str) -> None:
         if self._edit is None:
             return
         self._edit.first = 0
         self.view.set_selection(None)
-        self.edit_tool_buttons[tool].setChecked(True)
+        self.edit_grid.check(tool)
         self.view.set_edit_tool(tool)
         self.edit_hint.setText(tr(dict((k, t) for k, _l, t in self.EDIT_TOOLS)[tool]))
     def _edit_status(self) -> None:
@@ -201,11 +272,15 @@ class FluoEditMixin:
         self._result_serial += 1
         self._stale = False
         self.edit_btn.setChecked(False)  # leaves editing and shows the new labels
+        from vexel.ui.shell.annotate import ANALYZE
+
+        self.show_analysis_page(ANALYZE)  # the new numbers are under ④ 结果
         self._show_summary(res)
         self._show_cells(res)
         self._audit("edit_labels", reason=f"{n} changes", before={"cells": before}, after={"cells": res.summary.get("cells")})
         self.statusBar().showMessage(tr(f"已应用 {n} 处修改：{res.summary['cells']} 个细胞"))
         self._update_step_summaries()
+        self.open_step("results")
         return True
     def _active_label_plane(self, target: str = "cells") -> tuple[np.ndarray, int | None]:
         if self.result is None:

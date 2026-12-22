@@ -1,5 +1,5 @@
 """Open the droplet window in English, preview and run a sample recording with each analysis, plan one in
-words, open the charts, the review page and the windows opened from here (在线监控, 批量分析, 画笔训练), and
+words, open the charts, the review page and the windows opened from here (在线监控, 批量分析, 标注与训练, 模块, 规划模型设置), and
 print every visible text that still contains Chinese (one per line), then every text that had no
 translation. Run in its own process: the language is chosen at import."""
 
@@ -17,7 +17,7 @@ from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
 from qtpy.QtWidgets import QApplication  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fluo_english_ui import texts  # noqa: E402
+from english_texts import texts  # noqa: E402
 
 from vexel.i18n import CJK, missing  # noqa: E402
 
@@ -77,10 +77,20 @@ def main(folder: str) -> int:
     seen += texts(w.live_window)
     w.open_batch()
     seen += texts(w.batch_window)
-    w.seg_combo.setCurrentIndex(w.seg_combo.findData("brush"))
+    w.seg_combo.setCurrentIndex(w.seg_combo.findData("brush"))  # 标注与训练 (brush training)
     app.processEvents()
-    if getattr(w, "brush_window", None) is not None:
-        seen += texts(w.brush_window)
+    seen += texts(w) + [w.brush_status.text(), w.brush_frames_label.text()]
+    w.paint_brush("object", [(40.0, 40.0), (44.0, 44.0)])
+    seen += [w.brush_status.text(), w.brush_frames_label.text()]
+    from vexel.ui.launcher import add_module_menu
+    from vexel.ui.model_settings import ModelSettingsDialog
+
+    add_module_menu(w)  # 模块
+    seen += texts(w)
+    d = ModelSettingsDialog(w)  # 规划模型设置, every model source
+    for i in range(d.provider.count()):
+        d.provider.setCurrentIndex(i)
+        seen += texts(d)
     w.close()
     bad = sorted({t for t in seen if t and CJK.search(t) and t != "中文"})  # 帮助 → 中文: the language's own name
     for t in bad:

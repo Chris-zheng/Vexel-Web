@@ -42,7 +42,7 @@ class RunMixin:
             self.warn(tr("标定有误"), tr("像素尺寸、帧间隔和流道高度必须是正数，或留空。"))
             return False
         if self.seg_combo.currentData() == "brush" and self.brush is None:
-            self.warn(tr("还没有训练"), tr("选择了“画笔训练”，请先点“训练…”在图上标出液滴和背景。"))
+            self.warn(tr("还没有训练"), tr("选择了“画笔训练”，请先在“标注与训练”里用画笔标出液滴和背景，再点“用于分析”。"))
             return False
         recipe = self.build_recipe()
         try:
@@ -105,12 +105,14 @@ class RunMixin:
     def _on_finished(self, out_dir: str) -> None:
         self._stop_thread()
         self.status.setText(tr("预览完成。") if self._preview else tr("分析完成，结果已保存。"))
+        self.statusBar().showMessage(self.status.text())  # the status bar follows the work, as in every module
         self._audit("run_recipe", after={"recipe": self.recipe_name(), "preview": self._preview, "out_dir": str(out_dir)})
         self.load_results(Path(out_dir), preview=self._preview)
 
     def _on_failed(self, message: str, out_dir: str) -> None:
         self._stop_thread()
         self.status.setText(tr("分析未完成。"))
+        self.statusBar().showMessage(self.status.text())
         if out_dir:
             self.load_results(Path(out_dir), preview=self._preview)
         self.warn(tr("分析未完成"), tr(message))
@@ -118,6 +120,7 @@ class RunMixin:
     def _on_cancelled(self) -> None:
         self._stop_thread()
         self.status.setText(tr("已取消。"))
+        self.statusBar().showMessage(self.status.text())
 
     def _set_running(self, running: bool) -> None:
         for w in (

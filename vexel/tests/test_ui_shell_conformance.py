@@ -128,6 +128,24 @@ def test_toolbar_starts_with_open(window):
     assert bars and "打开" in bars[0].actions()[0].text()
 
 
+@pytest.mark.parametrize("window", MODULES, indirect=True)
+def test_toolbar_view_group_is_the_same(window):
+    """UI6: 适应窗口 then 标注 (H) next to it in every toolbar; a module's own view switch (卷帘, 并排) after them."""
+    from qtpy.QtWidgets import QToolBar
+
+    acts = [a for a in window.findChildren(QToolBar)[0].actions() if not a.isSeparator() and a.isVisible()]
+    texts = [a.iconText() for a in acts]
+    i = texts.index("适应窗口")
+    assert texts[i + 1] == "标注" and acts[i + 1].shortcut().toString() == "H" and acts[i + 1].isCheckable()
+
+
+@pytest.mark.parametrize("window", MODULES, indirect=True)
+def test_status_bar_says_what_to_open(window):
+    """UI6: before any image the status bar says what kind of file to open, in every module."""
+    assert window.statusBar().isVisible() or not window.isVisible()
+    assert "打开" in window.statusBar().currentMessage()
+
+
 def _items(menu) -> list[str]:
     return [a.text() for a in menu.actions() if not a.isSeparator() and a.isVisible()]
 
@@ -139,7 +157,7 @@ def _menu(window, title: str):
 @pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_shared_menu_items_in_their_places(window):
     file_items, edit_items = _items(_menu(window, "文件")), _items(_menu(window, "编辑"))
-    assert file_items[0] == "打开…" and file_items[-1] == "关闭窗口"
+    assert file_items[:2] == ["打开…", "最近打开"] and file_items[-1] == "关闭窗口"
     assert edit_items[:2] == ["撤销", "重做"] and edit_items[-1] == "偏好设置与快捷键…"
     view_items = _items(_menu(window, "视图"))
     shared = [t for t in view_items if t in ("图层面板", "适应窗口", "左右对比卷帘", "显示比例尺", "外观")]
@@ -257,3 +275,46 @@ def test_fluo_describe_in_words_picks_the_workflow():
     c = workflow_from_words("count spots in Cy5", ["DAPI", "GFP", "Cy5"])
     assert c.workflow == "spots" and c.channel == "Cy5"
 
+
+
+@pytest.mark.parametrize("window", MODULES, indirect=True)
+def test_annotate_page_is_the_same(window):
+    """UI5: ③ 分析 starts with 分析 | 标注与训练, and 标注与训练 is the shared page: ‹ 返回分析, then
+    ① what is annotated · ② 标注 · ③ 训练, the tools as a grid and one primary button in ③."""
+    from vexel.ui.shell.annotate import ANALYZE, ANNOTATE, AnnotatePage, PageSwitch, ToolGrid
+
+    assert isinstance(window.page_switch, PageSwitch) and isinstance(window.annotate_page, AnnotatePage)
+    assert [b.text() for b in window.page_switch.buttons.values()] == ["分析", "标注与训练"]
+    page = window.annotate_page
+    assert page.back_btn.text() == "‹ 返回分析" and page.titles[1:] == ["标注", "训练"]
+    assert page.train.train_btn.objectName() == "primary" and page.findChildren(ToolGrid)
+    shown = lambda: not page.isHidden() and not page.parentWidget().isHidden()  # noqa: E731 - SEM keeps it in a holder
+    assert window.page_switch.page() == ANALYZE and not shown()
+    if window.SHELL_MODULE == "sem":
+        window.set_seg_page("train")
+    else:
+        window.show_analysis_page(ANNOTATE)
+    assert window.page_switch.page() == ANNOTATE and shown()
+    page.back_btn.click()
+    assert window.page_switch.page() == ANALYZE and not shown()
+
+
+@pytest.mark.parametrize("window", MODULES, indirect=True)
+def test_recent_files(window, tmp_path):
+    """UI5: 文件 → 最近打开 lists what this module opened, newest first; 示例数据 is not kept."""
+    from vexel.ui.shell import recent
+
+    window._fill_recent()
+    assert [a.text() for a in window.recent_menu.actions()] == ["（还没有）"]
+    a, b = tmp_path / "a.tif", tmp_path / "b.tif"
+    a.write_bytes(b"x")
+    b.write_bytes(b"x")
+    window._shell_remember(a)
+    window._shell_remember(b)
+    window._shell_remember(a)
+    assert recent.load(window.SHELL_MODULE) == [a.resolve(), b.resolve()]
+    window._fill_recent()
+    assert [x.text() for x in window.recent_menu.actions() if not x.isSeparator()] == ["a.tif", "b.tif", "清除列表"]
+    assert recent.load("other") == []
+    window.open_sample()
+    assert recent.load(window.SHELL_MODULE) == [a.resolve(), b.resolve()]

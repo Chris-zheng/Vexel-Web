@@ -107,6 +107,7 @@ class FluoWindow(
         mb = self.menuBar()
         fm = mb.addMenu(tr("文件"))
         fm.addAction(self.open_act)
+        self._shell_recent_menu(fm)
         fm.addSeparator()
         self.export_act = fm.addAction(tr("导出每个细胞的结果（CSV）…"))
         self.export_act.triggered.connect(self._export_dialog)
@@ -202,9 +203,13 @@ class FluoWindow(
                 self.select_act.setChecked(True)  # nothing to edit yet: greyed rule, said in the status bar
                 self.statusBar().showMessage(tr("先在 ③ 分析 里运行一次（二维图像）"), 8000)
                 return
-            if on:
-                self.open_step("results")
-            self.edit_btn.setChecked(on)
+            from vexel.ui.shell.annotate import ANNOTATE
+
+            if on and not (self.on_annotate() and self._edit is not None):
+                self.show_analysis_page(ANNOTATE)  # UI5: the outline tools are on ③ 分析 → 标注与训练
+            elif not on and self._edit is not None:  # 选择: pan and zoom; unapplied changes wait
+                self.view.set_edit_tool(None)
+                self.edit_grid.none()
 
         self.edit_act.toggled.connect(edit)
         self.edit_btn.toggled.connect(lambda on: (self.edit_act if on else self.select_act).setChecked(True))
@@ -218,10 +223,20 @@ class FluoWindow(
         bar.addAction(self.fit_act)
         self.outline_act.setShortcut("H")  # 标注: as in every module
         self.outline_act.setIconText(tr("标注"))
+        self.outline_act.setIcon(icon("outline"))  # the same icon as 标注 in every module
         self.outline_act.setToolTip(tr("显示或隐藏细胞与核轮廓（H）；逐层在图层面板"))
         bar.addAction(self.outline_act)
         bar.addAction(self.side_by_side_act)
         self.side_by_side_act.setIconText(tr("并排"))
+        self.side_by_side_act.setIcon(icon("split"))
+
+    def show_analysis_page(self, key: str) -> None:
+        """As the mixin's, and the toolbar follows: back on 分析, 选择 is on, not 改轮廓 (UI6)."""
+        super().show_analysis_page(key)
+        from vexel.ui.shell.annotate import ANNOTATE
+
+        if key != ANNOTATE:
+            self.select_act.setChecked(True)
 
     def _snapshot_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
@@ -374,7 +389,7 @@ class FluoWindow(
         self._build_layer_dock()
 
         # workflows
-        pl = pages["analysis"]
+        pl = self._build_analysis_pages(pages["analysis"])
         pl.setSpacing(8)
         pl.addWidget(self.analyse_row)  # a z-stack: what the analysis measures
         from vexel.ui.recipe_icons import recipe_icon
@@ -560,6 +575,7 @@ class FluoWindow(
             self._tell(tr("无法打开") + f" {Path(path).name}: {e}")
             return False
         self.set_image(img, str(path))
+        self._shell_remember(path)
         self._offer_earlier(Path(path))
         return True
 

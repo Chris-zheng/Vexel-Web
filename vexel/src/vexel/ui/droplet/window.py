@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qtpy.QtCore import QSettings, Qt, QThread, QUrl
+from qtpy.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -41,6 +41,7 @@ from qtpy.QtWidgets import (
 )
 
 from vexel.i18n import tr
+from vexel.ui.droplet.annotate import DropletAnnotateMixin
 from vexel.ui.droplet.common import ADVANCED, AUTO_KEYS, PREVIEW_FRAMES, RECIPE_FLUO_CELLS, RECIPES, WORKFLOWS, number_edit, recipe_defaults
 from vexel.ui.droplet.dashboard import DashboardMixin
 from vexel.ui.droplet.frames import FrameBar, FrameView
@@ -57,8 +58,9 @@ KINDS = "液滴录像：TIFF / OME-TIFF、AVI / MP4 / MOV、图像序列文件�
 PAGE_KEYS = ("image", "charts", "review")
 
 
-class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, AuditQcMixin, ShellMixin, QMainWindow):
+class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixin, DropletStepsMixin, AuditQcMixin, ShellMixin, QMainWindow):
     SHELL_MODULE = "droplet"
+    brush_trained = Signal(str, str, int)  # training file, SHA-256, painted frames (用于分析)
 
     def _audit_identity(self) -> tuple[str, str, str] | None:
         if self.path is None:
@@ -106,7 +108,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, 
         lay.addWidget(self._shell_image_area(self._build_image_column(), tr(KINDS)), 1)
         side, pages = self._build_steps()
         self._build_prep(pages["prep"])
-        self._build_analysis(pages["analysis"])
+        self._build_analysis(self._build_analysis_pages(pages["analysis"]))
         self._build_results_page(pages["results"])
         self._build_report(pages["report"])
         for page in pages.values():
@@ -123,6 +125,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, 
         self._sync_tiles()
         self._set_ready(False)
         self.open_step("prep")
+        self.statusBar().showMessage(tr("打开一段液滴录像（TIFF / OME-TIFF、AVI / MP4 / MOV、图像序列）"))  # as in every module
 
     # -- menus and toolbar -------------------------------------------------------------------------
 
@@ -133,6 +136,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, 
         mb = self.menuBar()
         fm = mb.addMenu(tr("文件"))
         fm.addAction(self.open_act)
+        self._shell_recent_menu(fm)
         self.folder_act = fm.addAction(tr("图像序列文件夹…"), self._choose_folder)
         self.results_act = fm.addAction(tr("打开已有结果…"), self._choose_results)
         fm.addSeparator()
@@ -369,8 +373,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, 
         self._fill_models()
         self.seg_combo.currentIndexChanged.connect(self._seg_mode_changed)
         self.brush_btn = QPushButton(tr("训练…"))
-        self.brush_btn.setToolTip(tr("在图上用画笔标出液滴和背景"))
-        self.brush_btn.clicked.connect(self.open_brush)
+        self.brush_btn.setToolTip(tr("到“标注与训练”，在图上用画笔标出液滴和背景"))
+        self.brush_btn.clicked.connect(lambda: self.open_brush())
         self.brush_btn.hide()
         model_row.add(self.brush_btn)
         v.addWidget(model_row)
@@ -645,7 +649,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletStepsMixin, 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         if getattr(self, "batch_window", None) is not None and self.batch_window.is_running():
             self.batch_window.shutdown()
-        for name in ("live_window", "review_window", "batch_window", "brush_window"):
+        for name in ("live_window", "review_window", "batch_window"):
             if getattr(self, name, None) is not None:
                 getattr(self, name).close()
         if self._worker is not None:

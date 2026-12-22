@@ -91,6 +91,7 @@ class SemCalibrationMixin:
                 self.file_label.setText(tr(f"{path.name}：{w0}×{h0} 像素（金字塔模式）"))
                 self.file_label.show()
                 self.say(tr(f"已以多分辨率金字塔模式打开 {path.name}"))
+                self._shell_remember(path)
                 return True
             except Exception as e:  # noqa: BLE001
                 self.file_label.setText(tr(f"无法读取：{e}"))
@@ -108,6 +109,7 @@ class SemCalibrationMixin:
             QMessageBox.warning(self, tr("无法打开"), tr(f"无法读取这个文件：\n{why}"))
             return False
         self.path, self.image, self.cal, self.ms, self.values = path, img, None, None, {}
+        self._shell_remember(path)
         self.processor, self.result, self._result_key = None, None, None
         self.analyses, self._auto_key, self._pending_region = [], None, None
         self._unchoose_method()
@@ -247,14 +249,9 @@ class SemCalibrationMixin:
             self.workflow.reset()
             self._selected_objects.clear()
             pref_step = self._prefs.get("open_default_step", "preprocess")
-            if pref_step == "measure":
+            if pref_step in ("segment", "measure"):  # straight to ③ 分析 (an older "measure" too: ④ 结果 comes after it now)
                 if not cal.ok or cal.needs_confirmation or not cal.crop_confirmed:
                     self.workflow.mark_skipped(WorkflowStep.PREPROCESS)
-                self.tabs.setCurrentIndex(TAB_MEASURE)
-            elif pref_step == "segment":
-                if not cal.ok or cal.needs_confirmation or not cal.crop_confirmed:
-                    self.workflow.mark_skipped(WorkflowStep.PREPROCESS)
-                self.workflow.mark_skipped(WorkflowStep.MEASURE)
                 self.tabs.setCurrentIndex(TAB_AUTO)
             else:  # every image opens on ② 预处理 → 标定 (also an older "auto" preference)
                 self.tabs.setCurrentIndex(TAB_CALIBRATION)

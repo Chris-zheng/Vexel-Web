@@ -1473,7 +1473,6 @@ def cmd_brush(args: argparse.Namespace) -> int:
     from vexel.engine import Recipe
     from vexel.ops.classify import use_in_recipe
     from vexel.ui.app import app_icon, macos_app_name
-    from vexel.ui.brush import BrushWindow
 
     base = Recipe.load(args.recipe)
     app = QApplication.instance() or QApplication(_sys.argv[:1])
@@ -1482,7 +1481,13 @@ def cmd_brush(args: argparse.Namespace) -> int:
 
     apply_theme(app)
     app.setWindowIcon(app_icon())
-    window = BrushWindow(args.input, channel=args.channel)
+    from vexel.ui.droplet.window import DropletWindow
+
+    window = DropletWindow()  # the droplet window on ③ 分析 → 标注与训练 (UI5: no brush window of its own)
+    if not window.open_path(args.input):
+        return 1
+    if (i := window.channel_combo.findData(args.channel)) >= 0:
+        window.channel_combo.setCurrentIndex(i)
     written: list[Path] = []
 
     def save(path: str, sha: str, n: int) -> None:
@@ -1493,8 +1498,9 @@ def cmd_brush(args: argparse.Namespace) -> int:
         print(f"recipe    {recipe_path}")
         print(f"run with  vexel run {args.input} -r {recipe_path}")
 
-    window.trained.connect(save)
+    window.brush_trained.connect(save)
     window.show()
+    window.open_brush()
     app.exec()
     return 0 if written else 1
 

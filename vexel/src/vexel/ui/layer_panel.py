@@ -15,12 +15,13 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtWidgets import (
     QDockWidget,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMainWindow,
     QScrollArea,
     QStackedWidget,
     QToolButton,
@@ -79,9 +80,11 @@ class LayerRow(QFrame):
         text.setSpacing(0)
         self.name = QLabel(name)
         self.name.setObjectName("layerName")
+        self.name.setWordWrap(True)  # a longer (English) name wraps instead of being cut (UI6)
         text.addWidget(self.name)
         self.note = QLabel(note)
         self.note.setObjectName("muted")
+        self.note.setWordWrap(True)
         self.note.setVisible(bool(note))
         text.addWidget(self.note)
         h.addLayout(text, 1)
@@ -125,7 +128,8 @@ class LayerRow(QFrame):
 class LayerDock(QDockWidget):
     """The 图层 panel. ``window_key`` names the window in the config (``sem``, ``fluo``)."""
 
-    WIDTH = 230
+    WIDTH = 230  # the narrowest; every module opens at DEFAULT_WIDTH (UI6: the same in every window)
+    DEFAULT_WIDTH = 260
 
     def __init__(self, window: Any, window_key: str, *, default_open: bool = True) -> None:
         super().__init__(tr("图层"), window)
@@ -170,6 +174,17 @@ class LayerDock(QDockWidget):
         self.setVisible(bool(_config().get("layers_open", {}).get(window_key, default_open)))
         self.visibilityChanged.connect(self._remember)
 
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt: the width every module opens at, whatever its controls ask for
+        return QSize(self.DEFAULT_WIDTH, super().sizeHint().height())
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        """The first time it shows: DEFAULT_WIDTH in every module (a dock otherwise opens as wide as its
+        widest control asks: the 荧光 channel controls, the SEM histogram); dragging it changes it after."""
+        super().showEvent(event)
+        win = self.parentWidget()
+        if not getattr(self, "_sized", False) and isinstance(win, QMainWindow):
+            self._sized = True
+            win.resizeDocks([self], [self.DEFAULT_WIDTH], Qt.Orientation.Horizontal)
     def _remember(self, on: bool) -> None:
         if self.parent() is not None and self.parent().isVisible():  # not when the window itself closes
             _remember(self.window_key, on)
