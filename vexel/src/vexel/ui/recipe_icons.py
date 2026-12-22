@@ -1,5 +1,6 @@
-"""Icons for the SEM presets (the ready-made workflows): the kind of image each one is for, in grey,
-with what it measures drawn over it in colour, so a person sees at a glance which to pick.
+"""Icons for the ready-made workflows: SEM presets (the kind of image each one is for, in grey, with
+what it measures drawn over it in colour) and the fluorescence workflows (``fluo_<key>``: cells on a
+dark field in their stain colours), so a person sees at a glance which to pick.
 
 Painted with QPainter in a 64 x 64 frame (no image files); ``recipe_icon(name)`` is cached.
 """
@@ -313,11 +314,100 @@ def _other(p: QPainter) -> None:
     _arrow(p, (12, 32), (52, 32))
 
 
+BLUE, RED, YELLOW = QColor("#3b82f6"), QColor("#ef4444"), QColor("#facc15")
+_CELLS = [(18, 20, 11), (44, 18, 10), (22, 46, 10), (47, 45, 11)]  # (x, y, cell radius) on a 64 x 64 field
+
+
+def _dark(p: QPainter) -> None:
+    p.fillRect(QRectF(0, 0, 64, 64), QColor(12, 14, 20))
+
+
+def _blob(p: QPainter, x: float, y: float, r: float, fill: QColor, alpha: int = 255) -> None:
+    c = QColor(fill)
+    c.setAlpha(alpha)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(c))
+    p.drawEllipse(QPointF(x, y), r, r)
+
+
+def _ring(p: QPainter, x: float, y: float, r: float, c: QColor = GREEN, w: float = 1.4) -> None:
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(c, w))
+    p.drawEllipse(QPointF(x, y), r, r)
+
+
+def _fluo_nuclei(p: QPainter) -> None:
+    _dark(p)
+    for x, y, r in _CELLS + [(33, 32, 6)]:
+        _blob(p, x, y, r * 0.55, BLUE)
+        _ring(p, x, y, r * 0.55 + 1.5, YELLOW, 1.2)
+
+
+def _fluo_cells(p: QPainter) -> None:
+    _dark(p)
+    for x, y, r in _CELLS:
+        _blob(p, x, y, r, GREEN, 90)
+        _blob(p, x, y, r * 0.45, BLUE)
+        _ring(p, x, y, r, YELLOW, 1.2)
+
+
+def _fluo_positivity(p: QPainter) -> None:
+    _dark(p)
+    for i, (x, y, r) in enumerate(_CELLS):
+        on = i in (0, 3)
+        _blob(p, x, y, r, MAGENTA if on else _grey(70), 200 if on else 160)
+        _blob(p, x, y, r * 0.4, BLUE)
+    p.setPen(_pen(QColor("white"), 2.0))
+    p.drawLine(QPointF(55, 6), QPointF(55, 14))
+    p.drawLine(QPointF(51, 10), QPointF(59, 10))
+
+
+def _fluo_translocation(p: QPainter) -> None:
+    _dark(p)
+    _blob(p, 20, 32, 15, GREEN, 70)
+    _blob(p, 20, 32, 6, GREEN)
+    _ring(p, 20, 32, 6, BLUE, 1.2)
+    _blob(p, 46, 32, 15, GREEN, 200)
+    _blob(p, 46, 32, 6, BLUE, 200)
+    _arrow(p, (28, 56), (40, 56))
+
+
+def _fluo_spots(p: QPainter) -> None:
+    _dark(p)
+    dots = [(-4, -3), (3, -5), (5, 3), (-3, 5), (0, 1)]
+    for x, y, r in _CELLS:
+        _ring(p, x, y, r, _grey(110), 1.0)
+        _blob(p, x, y, r * 0.4, BLUE, 140)
+        for dx, dy in dots[: 2 + int(x + y) % 4]:
+            _blob(p, x + dx * r / 7, y + dy * r / 7, 1.8, RED)
+
+
+def _fluo_viability(p: QPainter) -> None:
+    _dark(p)
+    for i, (x, y, r) in enumerate(_CELLS):
+        if i == 2:
+            _blob(p, x, y, r * 0.5, RED)
+        else:
+            _blob(p, x, y, r * 0.85, GREEN, 210)
+    _blob(p, 34, 31, 4, RED)
+
+
+def _fluo_coloc(p: QPainter) -> None:
+    _dark(p)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+    _blob(p, 25, 30, 15, RED, 220)
+    _blob(p, 39, 34, 15, GREEN, 220)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+    _arrow(p, (10, 56), (54, 56))
+
+
 _PAINTERS: dict[str, Callable[[QPainter], None]] = {
     "lines": _lines, "holes": _holes, "particles": _particles, "pores": _pores, "fibres": _fibres, "traces": _traces,
     "layers": _layers, "profile": _profile, "nested": _nested, "tip": _tip,
     "particles_edge": _particles_edge, "particles_rim": _particles_rim, "layers_curved": _layers_curved, "nested_cell": _nested_cell,
     "particles_spheres": _particles_spheres,
+    "fluo_nuclei": _fluo_nuclei, "fluo_cells": _fluo_cells, "fluo_positivity": _fluo_positivity, "fluo_translocation": _fluo_translocation,
+    "fluo_spots": _fluo_spots, "fluo_viability": _fluo_viability, "fluo_coloc": _fluo_coloc,
 }  # fmt: skip
 
 

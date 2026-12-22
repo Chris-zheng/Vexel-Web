@@ -32,9 +32,15 @@
   - The same menus in the same places: 文件 starts with 打开… (Ctrl+O) and ends with 关闭窗口; 编辑 starts with 撤销 and 重做 (Ctrl+Shift+Z or Ctrl+Y in both) and ends with 偏好设置与快捷键…; 视图 starts with 图层面板 · 适应窗口 · 卷帘 · 比例尺 · 外观 and ends with 质控与审计; 帮助 is 快捷键速查 · 示例数据 · AI 规划服务 · 诊断包 · English.
   - 荧光细胞 now has a toolbar: 打开 | 选择 · 改轮廓 | 撤销 · 重做 | 适应窗口 · 标注 (H) · 并排. SEM's toolbar gains 重做 and 适应窗口.
   - 荧光细胞: opening an image whose result was exported beside it (`x.cells.summary.json`, same file contents) asks 加载上次结果 or 从零开始. Loading runs the saved record again (its settings and hand-edited outlines); the export is left where it is.
+- ③ 分析 and ⑤ 报告 are built from the same parts in SEM and 荧光细胞:
+  - 荧光细胞's seven workflow buttons are now icon tiles like SEM's, with ✦ 用文字描述 last: a sentence such as "count the FISH spots in each nucleus" chooses the workflow (and a channel it names) and fills it in without running. For now this uses offline keyword rules, not the AI service.
+  - 分割模型 is one drop-down with 管理… beside it. In 荧光细胞 the drop-down (自动 · 经典方法 · InstanSeg · StarDist · CellSAM) moved here from the expert settings, and 管理… opens the CellSAM settings; in SEM 管理… opens the model list.
+  - 运行 is the primary button in both.
+  - ⑤ 报告 in both: one line on what the report holds, 预览报告 (opens the HTML report in the browser) and 导出报告… · 导出表格… · 导出标注图…. A preview does not tick ⑤ in 荧光细胞; an export does.
 - Zeiss CZI, Nikon ND2 and Leica LIF: the readers are now an optional extra, `fluo-formats`, locked in `uv.lock` (`uv sync --extra fluo-formats`, or add `fluo-formats` to the extras when installing the wheel).
 
 **Development**
+- UI3: `vexel.ui.shell.pages` (`RecipeTiles`, `DescribeBox`, `ModelRow`, `RunRow`, `ExportStep`); the windows keep their attribute names as aliases. `vexel.packs.fluo.goal.workflow_from_words`; `recipe_icons` has `fluo_<workflow>` icons.
 - UI2: `vexel.ui.shell.window` (`ShellMixin`: empty state, drops, 示例数据 from the module registry, 帮助, the shared 视图 order, the load-earlier question; `ShortcutSheet` lists a window's own shortcuts). `ui/fluo/steps.py` holds the 荧光 step logic.
 - UI unification (`docs/plan_ui_unification.md`) UI0–UI1: `vexel.ui.shell.steps` (`StepPanel`, `NavBar`, the five step keys and names); the SEM `WorkflowBar` is built on it (`WorkflowStep.ANALYZE` / `RESULTS`; `SEGMENT` and `MEASURE` stay as aliases). `tests/test_ui_shell_conformance.py` checks each window against the shell; what later steps unify is marked xfail (strict) with the step that does it.
 - `scripts/eval_fluo_f0.py` scores fluorescence segmentation (classical, StarDist, InstanSeg) on the public CC0 sets BBBC039, BBBC038, S-BIAD634 and BBBC007; results in `docs/f0_results.md`. The data stays outside the repository.

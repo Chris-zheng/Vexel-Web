@@ -115,21 +115,8 @@ class SemAutoMeasureMixin:
 
     def _add_ai_tile(self) -> None:
         """The last tile: describe the measurement in words, AI generates the workflow."""
-        from qtpy.QtCore import QSize
-        from qtpy.QtWidgets import QToolButton
-
-        b = QToolButton()
-        b.setObjectName("recipeTile")
-        b.setCheckable(True)
-        b.setText("✦\n" + tr("用文字描述"))
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        b.setMinimumSize(QSize(0, 52))
-        b.setToolTip(tr("用一句话描述要测什么，由 AI 生成工作流（方法、设置、预处理和区域）"))
-        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        b.toggled.connect(lambda on: self._ai_tile_toggled(on))
-        n = len(self.recipe_tile)
-        self._tile_grid.addWidget(b, n // 4, n % 4)
-        self.ai_tile = b
+        self.ai_tile = self.recipe_tiles.add_describe(tr("用一句话描述要测什么，由 AI 生成工作流（方法、设置、预处理和区域）"))
+        self.recipe_tiles.describe_toggled.connect(lambda on: self._ai_tile_toggled(on))
 
     def _ai_tile_toggled(self, on: bool) -> None:
         self.ai_box.setVisible(on)
@@ -522,28 +509,12 @@ class SemAutoMeasureMixin:
 
     def _add_recipe_tile(self, name: str) -> None:
         """A method as a tile: an icon of the image it is for and what it measures, and its short name."""
-        from qtpy.QtCore import QSize
-        from qtpy.QtWidgets import QToolButton
-
         from vexel.ui.recipe_icons import recipe_icon
 
         pr = self._preset(name)
         label = tr(pr.label)
         short = tr(pr.short) if pr.short else label.split("（")[0].split(" (")[0]
-        b = QToolButton()
-        b.setObjectName("recipeTile")
-        b.setCheckable(True)
-        b.setIcon(recipe_icon(name, pr.recipe))
-        b.setIconSize(QSize(32, 32))
-        b.setText(short)
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        b.setToolTip(f"<b>{label}</b><br>" + self._preset_help(pr).replace("\n", "<br>"))
-        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        b.clicked.connect(lambda _c=False, n=name: self.choose_method(n))
-        n = len(self.recipe_tile)
-        self._tile_grid.addWidget(b, n // 4, n % 4)
-        self._tile_group.addButton(b)
-        self.recipe_tile[name] = b
+        self.recipe_tiles.add(name, short, recipe_icon(name, pr.recipe), f"<b>{label}</b><br>" + self._preset_help(pr).replace("\n", "<br>"))
 
     def _preset(self, key: str | None = None) -> Any:
         """The preset shown in the panel (or ``key``): a recipe with its settings and preprocessing."""

@@ -354,14 +354,7 @@ class SemCalibrationMixin:
             elif plan.recipe in PRESETS and sure:
                 self.recommended = plan.recipe
                 why = "；".join(plan.reasons[:2])
-        for key, b in self.recipe_tile.items():
-            on = key == self.recommended
-            if bool(b.property("recommended")) != on:
-                b.setProperty("recommended", on)
-                b.style().unpolish(b)
-                b.style().polish(b)
-            base = b.toolTip().split("<br><i>")[0]
-            b.setToolTip(base + (f"<br><i>{tr('推荐')}: {tr(why)}</i>" if on else ""))
+        self.recipe_tiles.set_recommended(self.recommended, tr(why))
         # only tagged: nothing is selected or previewed until the person picks a method
         return self.recommended
 

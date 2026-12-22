@@ -377,19 +377,22 @@ class FluoWindow(
         pl = pages["analysis"]
         pl.setSpacing(8)
         pl.addWidget(self.analyse_row)  # a z-stack: what the analysis measures
-        pl.addWidget(heading(tr("工作流程")))
-        wf = QGridLayout()
-        self.workflow_buttons: dict[str, QPushButton] = {}
-        for k, (key, w) in enumerate(an.WORKFLOWS.items()):
-            b = QPushButton(tr(w.name))
-            b.setCheckable(True)
-            b.setToolTip(tr(w.description))
-            b.clicked.connect(lambda _c=False, key=key: self.choose_workflow(key))
-            wf.addWidget(b, k // 3, k % 3)
-            self.workflow_buttons[key] = b
-        wfw = QWidget()
-        wfw.setLayout(wf)
-        pl.addWidget(wfw)
+        from vexel.ui.recipe_icons import recipe_icon
+        from vexel.ui.shell.pages import DescribeBox, ExportStep, ModelRow, RecipeTiles, RunRow
+
+        pl.addWidget(with_info(heading(tr("工作流程")), "点一个图标选择工作流程，或点“用文字描述”，用一句话说明要测什么。"
+                                                         "选定后下面一行是它用到的通道；参数在 视图 → 专家模式 里。")[0])  # fmt: skip
+        self.workflow_tiles = RecipeTiles(columns=4)
+        for key, w in an.WORKFLOWS.items():
+            self.workflow_tiles.add(key, tr(w.name), recipe_icon(f"fluo_{key}"), f"<b>{tr(w.name)}</b><br>{tr(w.description)}")
+        self.workflow_buttons = self.workflow_tiles.tiles
+        self.workflow_tiles.chosen.connect(lambda key: self.choose_workflow(key))
+        self.workflow_tiles.add_describe(tr("用一句话描述要测什么，选出对应的工作流程和通道（离线按关键词）"))
+        pl.addWidget(self.workflow_tiles)
+        self.describe_box = DescribeBox(tr("例如：数每个细胞核里的 FISH 斑点"), tr("按描述选出工作流程和通道，填到下面，还没有运行"))
+        self.workflow_tiles.describe_toggled.connect(lambda on: (self.describe_box.setVisible(on), on and self.describe_box.goal.setFocus()))
+        self.describe_box.generate.connect(lambda text: self.describe_workflow(text))
+        pl.addWidget(self.describe_box)
         row = QHBoxLayout()
         self.workflow_label = QLabel(tr("先选择一个工作流程"))
         self.workflow_label.setWordWrap(True)
@@ -434,10 +437,6 @@ class FluoWindow(
         # expert settings
         self.expert_box = QGroupBox(tr("参数"))
         ef = QFormLayout(self.expert_box)
-        self.method_combo = QComboBox()
-        for key, label in METHODS:
-            self.method_combo.addItem(tr(label), key)
-        ef.addRow(tr("分割方法"), self.method_combo)
         self.diameter_spin = QDoubleSpinBox()
         self.diameter_spin.setRange(0, 500)
         self.diameter_spin.setSpecialValueText(tr("自动"))
@@ -485,22 +484,22 @@ class FluoWindow(
         pl.addWidget(self.expert_box)
 
         # model
-        pl.addWidget(heading(tr("分割模型")))
-        mrow = QHBoxLayout()
-        self.model_label = QLabel("")
-        self.model_label.setWordWrap(True)
-        mrow.addWidget(self.model_label, 1)
-        self.cellsam_button = QToolButton()
-        self.cellsam_button.setText(tr("CellSAM 设置…"))
-        self.cellsam_button.clicked.connect(self.cellsam_dialog)
-        mrow.addWidget(self.cellsam_button)
-        pl.addLayout(mrow)
+        pl.addWidget(with_info(heading(tr("分割模型")), "自动：有可商用的 InstanSeg 或 StarDist 时用它们，否则用 CellSAM（启用时）或经典方法。"
+                                                         "“管理…”里设置 CellSAM（需要访问令牌，仅限非商业学术使用）。")[0])  # fmt: skip
+        model_row = ModelRow(self.cellsam_dialog, tr("CellSAM 的访问令牌与许可"))
+        self.method_combo, self.model_label, self.cellsam_button = model_row.combo, model_row.note, model_row.manage_btn
+        for i, (key, label) in enumerate(METHODS):  # the short name in the box, the whole on hover
+            self.method_combo.addItem(tr(label).split("（")[0].split(" (")[0], key)
+            self.method_combo.setItemData(i, tr(label), Qt.ItemDataRole.ToolTipRole)
+        model_row.note.show()
+        pl.addWidget(model_row)
         self._show_models()
 
-        self.run_button = QPushButton(tr("运行"))
+        run_row = RunRow()
+        pl.addWidget(run_row)
+        self.run_button = run_row.run_btn
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(lambda: self.run())
-        pl.addWidget(self.run_button)
 
         # results
         pl = pages["results"]
@@ -522,17 +521,14 @@ class FluoWindow(
         pl.addWidget(self.cell_table)
         # report: the exports (also in 文件)
         pl = pages["report"]
-        pl.addWidget(with_info(heading(tr("报告")), "每个细胞的结果表（CSV，旁边存一份可以重新运行的记录）、HTML 报告（通道预览、质控提示、汇总和审计记录），"
-                                                    "或现在显示的图（PNG）。")[0])  # fmt: skip
-        self.export_button = QPushButton(tr("导出 CSV…"))
-        self.export_button.setEnabled(False)
-        self.export_button.clicked.connect(self._export_dialog)
-        self.export_html_button = QPushButton(tr("导出 HTML 报告…"))
-        self.export_html_button.clicked.connect(self.export_html_act.trigger)
-        self.export_view_button = QPushButton(tr("导出当前显示的图（PNG）…"))
-        self.export_view_button.clicked.connect(self.export_view_act.trigger)
-        for b in (self.export_button, self.export_html_button, self.export_view_button):
-            pl.addWidget(b)
+        self.report_step = ExportStep("HTML 报告：通道预览、质控提示、汇总和审计记录，浏览器打开，可以打印成 PDF。"
+                                      "表格是每个细胞的结果（CSV），旁边存一份可以重新运行的记录。标注图是现在显示的图（PNG）。")  # fmt: skip
+        self.report_step.preview_btn.clicked.connect(lambda: self.preview_report())
+        self.export_html_button = self.report_step.add_export("导出报告…", self.export_html_act.trigger, tr("HTML 报告，浏览器打开，可打印成 PDF"))
+        self.export_button = self.report_step.add_export("导出表格…", self._export_dialog, tr("每个细胞的结果（CSV），旁边存一份可以重新运行的记录"))
+        self.export_view_button = self.report_step.add_export("导出标注图…", self.export_view_act.trigger, tr("现在显示的图和轮廓（PNG，原始像素）"))
+        self.report_step.set_ready(False)
+        pl.addWidget(self.report_step)
         for lay in pages.values():
             lay.addStretch(1)
 

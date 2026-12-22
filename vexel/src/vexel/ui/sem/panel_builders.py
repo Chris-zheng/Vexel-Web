@@ -488,25 +488,16 @@ class SemPanelBuildersMixin:
         v.addLayout(row)
 
     def _build_report(self, v: QVBoxLayout) -> None:
-        v.addWidget(with_info(heading(tr("报告")), "报告包括标定、图像处理、标注图、手动测量和分割结果及其分布：一个 HTML 文件，任何浏览器都能打开，"
-                                                   "也可以从浏览器打印成 PDF。完整的表格在 Excel 里。")[0])  # fmt: skip
-        self.report_info = QLabel("")
-        self.report_info.setWordWrap(True)
-        v.addWidget(self.report_info)
-        self.report_preview_btn = QPushButton(tr("预览报告"))
-        self.report_preview_btn.setObjectName("primary")
+        from vexel.ui.shell.pages import ExportStep
+
+        self.report_step = ExportStep("报告包括标定、图像处理、标注图、手动测量和分割结果及其分布：一个 HTML 文件，任何浏览器都能打开，"
+                                      "也可以从浏览器打印成 PDF。完整的表格在 Excel 里。")  # fmt: skip
+        self.report_info, self.report_preview_btn = self.report_step.info, self.report_step.preview_btn
         self.report_preview_btn.clicked.connect(lambda: self.preview_report())
-        v.addWidget(self.report_preview_btn)
-        row = QHBoxLayout()
-        self.report_html_btn = QPushButton(tr("导出报告…"))
-        self.report_html_btn.clicked.connect(lambda: self._export_as(".html"))
-        self.report_xlsx_btn = QPushButton(tr("导出表格…"))
-        self.report_xlsx_btn.clicked.connect(lambda: self._export_as(".xlsx"))
-        self.report_png_btn = QPushButton(tr("导出标注图…"))
-        self.report_png_btn.clicked.connect(lambda: self._export_as(".png"))
-        for b in (self.report_html_btn, self.report_xlsx_btn, self.report_png_btn):
-            row.addWidget(b)
-        v.addLayout(row)
+        self.report_html_btn = self.report_step.add_export("导出报告…", lambda: self._export_as(".html"), tr("HTML 报告，浏览器打开，可打印成 PDF"))
+        self.report_xlsx_btn = self.report_step.add_export("导出表格…", lambda: self._export_as(".xlsx"), tr("全部测量和分割结果（Excel）"))
+        self.report_png_btn = self.report_step.add_export("导出标注图…", lambda: self._export_as(".png"), tr("现在显示的图和标注（PNG）"))
+        v.addWidget(self.report_step)
 
     def _build_measurements(self, v: QVBoxLayout) -> None:
         """④ 结果: the segmentation results and their corrections (placed here by ``_build_auto``),
@@ -832,44 +823,22 @@ class SemPanelBuildersMixin:
         self.recipe.currentIndexChanged.connect(self._recipe_changed)
         self.recipe.hide()
         v.addWidget(self.recipe)
-        self.recipe_tiles = QWidget()
-        self._tile_grid = QGridLayout(self.recipe_tiles)
-        self._tile_grid.setContentsMargins(0, 0, 0, 0)
-        self._tile_grid.setSpacing(4)
-        self._tile_group = QButtonGroup(self)
-        self._tile_group.setExclusive(True)
-        self.recipe_tile: dict[str, Any] = {}
+        from vexel.ui.shell.pages import DescribeBox, ModelRow, RecipeTiles, RunRow
+
+        self.recipe_tiles = RecipeTiles(columns=4)
+        self._tile_grid, self._tile_group = self.recipe_tiles.grid, self.recipe_tiles.group
+        self.recipe_tile: dict[str, Any] = self.recipe_tiles.tiles
+        self.recipe_tiles.chosen.connect(lambda n: self.choose_method(n))
         for i in range(self.recipe.count()):
             self._add_recipe_tile(self.recipe.itemData(i))
         v.addWidget(self.recipe_tiles)
         self._add_ai_tile()
         # describing the workflow in words (the AI tile)
-        self.ai_box = QFrame()
-        self.ai_box.setObjectName("card")
-        al = QVBoxLayout(self.ai_box)
-        al.setContentsMargins(8, 6, 8, 8)
-        prow = QHBoxLayout()
-        self.goal = QLineEdit()
-        self.goal.setPlaceholderText(tr("例如：统计亮颗粒的粒径分布，忽略边缘的颗粒"))
-        self.goal.returnPressed.connect(lambda: self.generate_workflow())
-        self.plan_btn = QPushButton(tr("生成"))
-        self.plan_btn.setObjectName("primary")
-        self.plan_btn.setToolTip(tr("识别这张图，按描述选择方法、设置、预处理和区域，先试运行再填到下面；联网时用 AI，离线时按关键词规则"))
-        self.plan_btn.clicked.connect(lambda: self.generate_workflow())
-        prow.addWidget(self.goal, 1)
-        prow.addWidget(self.plan_btn)
-        al.addLayout(prow)
-        self.ai_status = muted("")
-        self.ai_status.setWordWrap(True)
-        self.ai_status_row = QWidget()
-        asr = QHBoxLayout(self.ai_status_row)
-        asr.setContentsMargins(0, 0, 0, 0)
-        asr.addWidget(self.ai_status, 1)
-        self.ai_info = InfoButton("")
-        asr.addWidget(self.ai_info, 0, Qt.AlignmentFlag.AlignTop)
-        self.ai_status_row.hide()
-        al.addWidget(self.ai_status_row)
-        self.ai_box.hide()
+        self.ai_box = DescribeBox(tr("例如：统计亮颗粒的粒径分布，忽略边缘的颗粒"),
+                                  tr("识别这张图，按描述选择方法、设置、预处理和区域，先试运行再填到下面；联网时用 AI，离线时按关键词规则"))  # fmt: skip
+        self.ai_box.generate.connect(lambda _t: self.generate_workflow())
+        self.goal, self.plan_btn = self.ai_box.goal, self.ai_box.plan_btn
+        self.ai_status, self.ai_status_row, self.ai_info = self.ai_box.status, self.ai_box.status_row, self.ai_box.info
         v.addWidget(self.ai_box)
         self.workflow_label = muted("")
         self.workflow_label.setWordWrap(True)
@@ -925,11 +894,10 @@ class SemPanelBuildersMixin:
         ml.setContentsMargins(0, 4, 0, 0)
         ml.addWidget(self._step_head("", "分割模型", "经典方法用这个工作流自己的算法；也可以选导入的或在“标注与训练”里训练的颗粒模型。"
                                                    "只有颗粒类的工作流可以用模型。"))  # fmt: skip
-        self.seg_model = QComboBox()
-        self.seg_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.seg_model.setMinimumContentsLength(8)
+        self.model_row = ModelRow(lambda: self.open_models(), tr("导入、删除模型；在“标注与训练”里训练的模型也在这里"))
+        self.seg_model = self.model_row.combo
         self.seg_model.currentIndexChanged.connect(lambda _i: self._seg_model_chosen())
-        ml.addWidget(self.seg_model)
+        ml.addWidget(self.model_row)
         self.model_step.hide()
         v.addWidget(self.model_step)
 
@@ -953,14 +921,12 @@ class SemPanelBuildersMixin:
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(int(self._prefs.get("live_debounce_ms", 120)))
         self._live_timer.timeout.connect(self._live_update)
-        arow = QHBoxLayout()
-        self.run_btn = QPushButton(tr("运行"))
-        self.run_btn.setObjectName("primary")
+        self.run_row = RunRow("实时预览", tr("改方法、参数、滚轮调阈值或框选区域后，实时更新图上结果（未加入记录，点“运行”加入）"))
+        self.run_btn, self.live_on = self.run_row.run_btn, self.run_row.preview
         self.run_btn.clicked.connect(lambda: self.run_analysis())
         self.rerun_btn = QPushButton(tr("用当前设置重算所选"))
         self.rerun_btn.clicked.connect(self._rerun_selected)
-        self.live_on = QCheckBox(tr("实时预览"))
-        self.live_on.setToolTip(tr("改方法、参数、滚轮调阈值或框选区域后，实时更新图上结果（未加入记录，点“运行”加入）"))
+        self.run_row.add(self.rerun_btn, before_preview=True)
         self.live_on.setChecked(bool(_config().get("sem_live_preview", True)))
         self.live_on.toggled.connect(self._sync_live_toggle)
         self.live_toolbar_act.toggled.connect(self._sync_live_toggle)
@@ -969,11 +935,8 @@ class SemPanelBuildersMixin:
                                       "需要在 文件 → 模型 导入 SAM；每个颗粒约 20 毫秒"))  # fmt: skip
         self.sam_refine.toggled.connect(self._sam_refine_toggled)
         self.sam_refine.hide()
-        arow.addWidget(self.run_btn, 1)
-        arow.addWidget(self.rerun_btn)
-        arow.addWidget(self.live_on)
-        arow.addWidget(self.sam_refine)
-        v.addLayout(arow)
+        self.run_row.add(self.sam_refine)
+        v.addWidget(self.run_row)
         self.preview_info = muted("")
         self.preview_info.setWordWrap(True)
         self.preview_info.hide()

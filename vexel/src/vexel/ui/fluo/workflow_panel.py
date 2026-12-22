@@ -379,7 +379,7 @@ class FluoWorkflowMixin:
         self.export_act.setEnabled(True)
         if hasattr(self, 'export_html_act'):
             self.export_html_act.setEnabled(True)
-        self.export_button.setEnabled(True)
+        self.report_step.set_ready(True, self._report_line())
         self._audit(
             "run_analysis",
             reason=str(self.workflow or "custom"),
@@ -480,7 +480,7 @@ class FluoWorkflowMixin:
         self.export_act.setEnabled(False)
         if hasattr(self, 'export_html_act'):
             self.export_html_act.setEnabled(False)
-        self.export_button.setEnabled(False)
+        self.report_step.set_ready(False)
         self._update_step_summaries()
     def _export_dialog(self) -> None:
         if self.result is None:
@@ -509,7 +509,7 @@ class FluoWorkflowMixin:
         if path:
             self.export_html_report(path)
 
-    def export_html_report(self, path: str | Path) -> Path:
+    def export_html_report(self, path: str | Path, mark: bool = True) -> Path:
         """Write a self-contained HTML report with channel preview, QC warnings, summary, and Audit Trail badge."""
         from vexel.packs.fluo import report as fluo_report
 
@@ -525,8 +525,9 @@ class FluoWorkflowMixin:
             changes=self.changes,
         )
         self._audit("export_html_report", after={"path": str(out)})
-        self.statusBar().showMessage(tr(f"已导出报告 {out.name}"))
-        self._mark_reported()
+        if mark:  # (a preview is not a report handed in)
+            self.statusBar().showMessage(tr(f"已导出报告 {out.name}"))
+            self._mark_reported()
         return out
 
     def _offer_earlier(self, path: Path) -> None:
@@ -560,6 +561,55 @@ class FluoWorkflowMixin:
             self.choose_workflow(wf)
         self._settings_to_widgets(an.Settings.from_dict(rec["settings"]))
         self._done(rep.result)
+
+    def _report_line(self) -> str:
+        """What ⑤ 报告 will hold, in one line: the workflow and how many cells."""
+        if self.result is None:
+            return ""
+        name = tr(an.WORKFLOWS[self.workflow].name) if self.workflow in an.WORKFLOWS else ""
+        n = len(self.result.cells) if getattr(self.result, "cells", None) is not None else None
+        return " · ".join(t for t in (name, tr(f"{n} 个细胞") if n is not None else "") if t)
+
+    def preview_report(self, open_it: bool = True) -> Path | None:
+        """Write the HTML report to a temporary file and open it in the browser."""
+        import tempfile
+
+        from qtpy.QtCore import QUrl
+        from qtpy.QtGui import QDesktopServices
+
+        if self.result is None or self.img is None:
+            return None
+        folder = Path(tempfile.gettempdir()) / "vexel-report"
+        folder.mkdir(exist_ok=True)
+        stem = Path(self.path).with_suffix("").name if self.path else "fluo"
+        out = self.export_html_report(folder / f"{stem}_report.html", mark=False)
+        if open_it:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+        return out
+
+    def describe_workflow(self, text: str) -> str | None:
+        """用文字描述: the sentence to a workflow (offline keyword rules), chosen and filled in, not run."""
+        from vexel.packs.fluo.goal import workflow_from_words
+
+        box = self.describe_box
+        if not text:
+            box.say(tr("先用一句话描述要测什么"))
+            return None
+        if self.img is None:
+            return None
+        names = list(self.img.names)
+        c = workflow_from_words(text, names)
+        why = "\n".join(tr(r) for r in c.reasons)
+        if c.workflow is None:
+            box.say(tr("没能从描述选出工作流程：换一种说法，或直接点一个图标"), why)
+            return None
+        if c.channel and c.workflow == "spots":
+            self.spot_choice = c.channel
+        if not self.choose_workflow(c.workflow):
+            box.say(tr("选不了这个工作流程：见状态栏"), why)
+            return None
+        box.say(tr(f"已选择：{tr(an.WORKFLOWS[c.workflow].name)}（离线规则）"), why)
+        return c.workflow
 
     def _mark_reported(self) -> None:
         """⑤ 报告 ✓ once something was exported."""

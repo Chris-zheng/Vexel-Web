@@ -121,6 +121,27 @@ def test_run_shows_outlines_summary_and_table_then_export(window, tmp_path):
     assert meta["workflow"] == "positivity" and meta["summary"]["cells"] == res.summary["cells"]
 
 
+def test_describe_in_words_chooses_the_workflow_and_report_preview_is_not_a_report(window):
+    """UI3: 用文字描述 picks the workflow (and the spot channel it names) without running; ⑤ 报告
+    previews the HTML report, which does not tick ⑤ (exporting does)."""
+    w = window
+    w.workflow_tiles.describe.click()
+    assert not w.describe_box.isHidden()
+    w.describe_box.goal.setText("今天天气不错")
+    w.describe_box.plan_btn.click()
+    assert w.workflow is None and "没能" in w.describe_box.status.text()
+    assert w.describe_workflow("count the spots in " + NAMES[-1]) == "spots"
+    assert w.workflow == "spots" and w.workflow_buttons["spots"].isChecked() and w.result is None
+    assert w.spot_choice == NAMES[-1] and "离线规则" in w.describe_box.status.text()
+    assert not w.report_step.preview_btn.isEnabled()
+    w.choose_workflow("nuclei")
+    assert w.run(wait=True)
+    assert w.report_step.preview_btn.isEnabled() and "细胞核计数" in w.report_step.info.text()
+    out = w.preview_report(open_it=False)
+    assert out is not None and out.exists() and out.suffix == ".html"
+    assert not w._reported
+
+
 def test_switching_workflow_asks_before_removing_results(window):
     w = window
     w.choose_workflow("cells")

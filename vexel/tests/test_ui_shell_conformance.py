@@ -189,3 +189,71 @@ def test_sample_data_opens_and_a_dropped_file_opens(window, app, tmp_path, monke
     window.dropEvent(ev)
     app.processEvents()
     assert str(window.path).endswith(target.name)
+
+
+# -- UI3: ③ 分析 and ⑤ 报告 built from the same parts (plan §3.4) --------------------------------------
+
+
+def _one(w, cls):
+    found = w.findChildren(cls)
+    assert len(found) == 1, (cls.__name__, len(found))
+    return found[0]
+
+
+@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+def test_workflows_are_icon_tiles_with_describe_last(window):
+    from vexel.ui.shell.pages import DESCRIBE, DescribeBox, RecipeTiles
+
+    tiles = _one(window, RecipeTiles)
+    assert len(tiles.tiles) >= 5 and all(not b.icon().isNull() for b in tiles.tiles.values())
+    assert tiles.describe is not None and tiles.describe.text().startswith(DESCRIBE) and "用文字描述" in tiles.describe.text()
+    positions = [tiles.grid.getItemPosition(tiles.grid.indexOf(b))[:2] for b in [*tiles.tiles.values(), tiles.describe]]
+    last = max(r * tiles.columns + c for r, c in positions[:-1])
+    r, c = positions[-1]
+    assert r * tiles.columns + c > last  # 用文字描述 is the last tile
+    box = _one(window, DescribeBox)
+    assert box.isHidden()
+    tiles.describe.click()
+    assert not box.isHidden() and box.plan_btn.objectName() == "primary"
+
+
+@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+def test_one_model_row_with_manage(window):
+    from vexel.ui.shell.pages import ModelRow
+
+    row = _one(window, ModelRow)
+    assert row.manage_btn.text() == "管理…" and row.manage_btn.toolTip()  # the drop-down fills once there is an image
+
+
+@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+def test_run_row_with_the_primary_run_button(window):
+    from vexel.ui.shell.pages import RunRow
+
+    row = _one(window, RunRow)
+    assert row.run_btn.text() == "运行" and row.run_btn.objectName() == "primary"
+
+
+@pytest.mark.parametrize("window", _params({"droplet": "UI4"}), indirect=True)
+def test_report_step_preview_and_the_same_exports(window):
+    from vexel.ui.shell.pages import ExportStep
+
+    step = _one(window, ExportStep)
+    assert step.preview_btn.text() == "预览报告" and step.preview_btn.objectName() == "primary"
+    assert [b.text() for b in step.exports] == ["导出报告…", "导出表格…", "导出标注图…"]
+
+
+def test_fluo_describe_in_words_picks_the_workflow():
+    from vexel.packs.fluo.goal import workflow_from_words
+
+    cases = {
+        "数一数有多少个细胞核": "nuclei", "count the nuclei": "nuclei", "每个细胞的平均强度和 CTCF": "cells",
+        "Ki67 阳性比例": "positivity", "NF-κB 入核": "translocation", "count FISH spots per nucleus": "spots",
+        "γH2AX 焦点": "spots", "活/死染色，算存活率": "viability", "Calcein and PI": "viability",
+        "两个通道的 Pearson 共定位": "coloc",
+    }  # fmt: skip
+    for text, key in cases.items():
+        assert workflow_from_words(text).workflow == key, text
+    assert workflow_from_words("今天天气不错").workflow is None
+    c = workflow_from_words("count spots in Cy5", ["DAPI", "GFP", "Cy5"])
+    assert c.workflow == "spots" and c.channel == "Cy5"
+
