@@ -144,6 +144,7 @@ class FluoWindow(
         self.export_any_act = fm.addAction(tr("导出…"), self._export_any)
         self.export_any_act.setEnabled(False)
         self.export_act.changed.connect(lambda: self.export_any_act.setEnabled(self.export_act.isEnabled()))
+        self.batch_act = fm.addAction(tr("批量分析（多张图、分组统计）…"), self.open_batch)
         self.models_act = fm.addAction(tr("模型…"), lambda: self.cellsam_dialog())
         self.models_act.setToolTip(tr("CellSAM 的访问令牌与许可（③ 分析 → 模型 → 管理… 也是这里）"))
         fm.addSeparator()

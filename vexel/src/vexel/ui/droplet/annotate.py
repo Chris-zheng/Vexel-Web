@@ -146,10 +146,14 @@ class DropletAnnotateMixin:
         tool = self.brush_tools.current()
         if self.brush_session is None or tool is None:
             return
+        if not getattr(self, "_brush_stroking", False):  # the drag's first segment: one 撤销 step per stroke
+            self.brush_session.begin(self.frame_view.frame)
+            self._brush_stroking = True
         self.brush_session.paint(self.frame_view.frame, TOOL_CLASS[tool], y0, x0, y1, x1, self.brush_size.value())
         self.frame_view.set_overlay(self.brush_session.overlay(self.frame_view.frame, preview=False))
 
     def _brush_stroke_done(self) -> None:
+        self._brush_stroking = False
         if self.brush_session is None:
             return
         self.brush_session.retrain()
@@ -165,6 +169,17 @@ class DropletAnnotateMixin:
         ok = self.brush_session.stroke(self.frame_view.frame, TOOL_CLASS[tool], points, size)
         self._show_brush()
         return ok
+
+    def brush_undo(self, redo: bool = False) -> int | None:
+        """编辑 → 撤销 / 重做 on 标注与训练: the last brush stroke (or 清除本帧笔画), on its frame."""
+        s = self.brush_session
+        if s is None or not self.on_annotate():
+            return None
+        t = s.redo() if redo else s.undo()
+        if t is not None and t != self.frame_view.frame:
+            self.frame_view.show_frame(t)
+        self._show_brush()
+        return t
 
     def clear_brush_frame(self) -> None:
         if self.brush_session is not None:
@@ -185,6 +200,13 @@ class DropletAnnotateMixin:
         self.brush_tools.set_enabled(has)
         self.brush_clear_btn.setEnabled(s is not None and self.frame_view.frame in s.strokes)
         self.brush_use_btn.setEnabled(s is not None and s.model is not None)
+        if hasattr(self, "undo_act"):
+            here = s is not None and self.on_annotate()
+            self.undo_act.setEnabled(here and s.can_undo())
+            self.redo_act.setEnabled(here and s.can_redo())
+            tip = tr("撤销、重做画笔笔画（每一笔一步）") if here else tr("液滴分析的设置直接改回即可；复核里的修改在复核页撤销")
+            for a in (self.undo_act, self.redo_act):
+                a.setToolTip(tip)
         painted = len(s.painted()) if s is not None else 0
         if not has:
             self.brush_frames_label.setText(tr("先打开一段录像"))

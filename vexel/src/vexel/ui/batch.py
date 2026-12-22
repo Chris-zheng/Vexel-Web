@@ -1,5 +1,6 @@
-"""Batch window: many recordings, one recipe (the main window's current settings), group
-statistics. Same engine as ``vexel batch run``; the batch folder can be resumed from either."""
+"""Batch window: many recordings (or still images), one recipe (the main window's current
+settings), group statistics. Same engine as ``vexel batch run``; the batch folder can be resumed
+from either. 液滴 opens it for recordings, 荧光 for images (``kind="image"``)."""
 
 from __future__ import annotations
 
@@ -69,8 +70,10 @@ class BatchWorker(QObject):
 
 
 class BatchWindow(QWidget):
-    def __init__(self, recipe: Recipe, recipe_label: str, pixel_um: float | None = None, interval_s: float | None = None) -> None:
+    def __init__(self, recipe: Recipe, recipe_label: str, pixel_um: float | None = None, interval_s: float | None = None,
+                 kind: str = "recording") -> None:  # fmt: skip
         super().__init__()
+        self.kind = kind  # "recording" (液滴: videos, stacks, image sequences) or "image" (each still image a file)
         self.setWindowTitle(tr("Vexel 批量分析"))
         self.resize(900, 640)
         self.recipe, self.pixel_um, self.interval_s = recipe, pixel_um, interval_s
@@ -82,11 +85,16 @@ class BatchWindow(QWidget):
 
         v = QVBoxLayout(self)
         v.addWidget(heading(tr("批量分析与分组统计")))
-        v.addWidget(muted(tr(f"所有文件使用同一套设置：{recipe_label}。在表里填写每个文件属于哪个组（实验条件）和哪个重复"
-                          "（独立的芯片、批次或日期；同组同一重复的多个文件先取平均）。统计以重复为单位，不以液滴为单位。")))  # fmt: skip
+        if kind == "image":
+            v.addWidget(muted(tr(f"所有图片使用同一套设置：{recipe_label}。在表里填写每张图属于哪个组（实验条件）和哪个重复"
+                              "（独立的样品、批次或日期；同组同一重复的多张图先取平均）。统计以重复为单位，不以单个细胞为单位。")))  # fmt: skip
+        else:
+            v.addWidget(muted(tr(f"所有文件使用同一套设置：{recipe_label}。在表里填写每个文件属于哪个组（实验条件）和哪个重复"
+                              "（独立的芯片、批次或日期；同组同一重复的多个文件先取平均）。统计以重复为单位，不以液滴为单位。")))  # fmt: skip
         row = QHBoxLayout()
         self.folder_btn = QPushButton(tr("选择文件夹…"))
-        self.folder_btn.setToolTip(tr("找出文件夹（含子文件夹）里所有录像；第一层子文件夹名作为组，第二层作为重复"))
+        self.folder_btn.setToolTip(tr("找出文件夹（含子文件夹）里所有图片；第一层子文件夹名作为组，第二层作为重复") if kind == "image"
+                                   else tr("找出文件夹（含子文件夹）里所有录像；第一层子文件夹名作为组，第二层作为重复"))  # fmt: skip
         self.folder_btn.clicked.connect(self._choose_folder)
         self.load_btn = QPushButton(tr("打开设计表…"))
         self.load_btn.clicked.connect(self._choose_design)
@@ -107,6 +115,7 @@ class BatchWindow(QWidget):
         if interval_s:
             calib.append(tr(f"帧间隔 {interval_s * 1000:g} ms"))
         v.addWidget(muted(tr("表里空着的标定用主窗口的值（{}）。".replace("{}", "，".join(calib))) if calib else
+                          tr("表里空着的像素尺寸按文件自带的元数据；没有时结果以像素为单位。") if kind == "image" else
                           tr("表里空着的标定按文件自带的元数据；没有时结果以像素和帧为单位。")))  # fmt: skip
         out_row = QHBoxLayout()
         out_row.addWidget(QLabel(tr("输出文件夹")))
@@ -142,7 +151,7 @@ class BatchWindow(QWidget):
         QMessageBox.warning(self, title, text)
 
     def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, tr("选择包含录像的文件夹"))
+        folder = QFileDialog.getExistingDirectory(self, tr("选择包含图片的文件夹") if self.kind == "image" else tr("选择包含录像的文件夹"))
         if folder:
             self.load_folder(folder)
 
@@ -153,14 +162,18 @@ class BatchWindow(QWidget):
 
     def load_folder(self, folder: str | Path) -> int:
         folder = Path(folder)
-        table = scan_folder(folder)
+        table = scan_folder(folder, images=self.kind == "image")
         if table.empty:
-            self.warn(tr("没有找到录像"), tr(f"{folder} 里没有找到视频、TIFF 或图像序列。"))
+            if self.kind == "image":
+                self.warn(tr("没有找到图片"), tr(f"{folder} 里没有找到 TIFF、PNG 或 JPG 图片。"))
+            else:
+                self.warn(tr("没有找到录像"), tr(f"{folder} 里没有找到视频、TIFF 或图像序列。"))
             return 0
         self.base, self.design_path = folder, None
         self._fill([(f, g, r, "", "") for f, g, r in table[["file", "group", "replicate"]].itertuples(index=False)])
         self._suggest_out(folder)
-        self.status.setText(tr(f"找到 {len(table)} 个录像。请检查“组”和“重复”两列，然后开始。"))
+        self.status.setText(tr(f"找到 {len(table)} 张图片。请检查“组”和“重复”两列，然后开始。") if self.kind == "image"
+                            else tr(f"找到 {len(table)} 个录像。请检查“组”和“重复”两列，然后开始。"))  # fmt: skip
         return len(table)
 
     def load_design(self, path: str | Path) -> int:

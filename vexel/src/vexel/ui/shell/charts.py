@@ -2,8 +2,9 @@
 go in the image area, the side panel is too narrow for them).
 
 - ``PageBar``: the row of toggle buttons (图像 · 图表, and 复核 in the droplet window).
-- ``ChartPage``: the 图表 page — a heading, one line on what is shown, and the module's chart
-  (SEM: the selected measurement's objects; 荧光: every cell; 液滴: its own dashboard).
+- ``ChartPage``: the 图表 page — a heading, one line on what is shown, a row of up to four
+  summary cards (``set_cards``, as the droplet dashboard's), and the module's chart (SEM: the
+  selected measurement's objects; 荧光: every cell; 液滴: its own dashboard).
 - ``ChartsMixin`` (part of ``ShellMixin``): ``_shell_pages`` puts the bar and the pages around the
   image widget, ``show_page`` switches, ``set_charts_ready`` greys 图表 out with a tooltip saying
   what to do first, and 视图 gets 图像 (Ctrl+1) · 图表 (Ctrl+2).
@@ -60,6 +61,13 @@ class ChartPage(QWidget):
         self.info = muted("")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
+        self.cards_row = QWidget()  # up to four summary cards (set_cards)
+        cr = QHBoxLayout(self.cards_row)
+        cr.setContentsMargins(0, 4, 0, 4)
+        cr.setSpacing(10)
+        self.cards = []
+        v.addWidget(self.cards_row)
+        self.cards_row.hide()
         self.chart = chart
         v.addWidget(chart, 1)
         self.empty = QLabel(tr(empty))
@@ -71,6 +79,24 @@ class ChartPage(QWidget):
     def set_info(self, title: str, info: str) -> None:
         self.heading.setText(title)
         self.info.setText(info)
+
+    def set_cards(self, items: list[tuple[str, str, str]]) -> None:
+        """The summary cards above the chart: (title, value, detail), at most four; none hides the row."""
+        from vexel.ui.widgets import Card
+
+        items = list(items)[:4]
+        lay = self.cards_row.layout()
+        while len(self.cards) < len(items):
+            card = Card("")
+            lay.addWidget(card, 1)
+            self.cards.append(card)
+        for i, card in enumerate(self.cards):
+            card.setVisible(i < len(items))
+            if i < len(items):
+                title, value, detail = items[i]
+                card.title.setText(title)
+                card.set(value, detail)
+        self.cards_row.setVisible(bool(items))
 
 
 class ChartsMixin:

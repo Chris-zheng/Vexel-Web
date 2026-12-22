@@ -445,12 +445,22 @@ class FluoWorkflowMixin:
             reasons = "\n".join(tr(r) for r in res.segmentation.note.split("；") if r)
             notes.append(tr("用经典方法分割：没有可用的分割模型（把鼠标放在这里查看原因）。"))
             model_reasons = reasons
+        self.chart_page.set_cards(self._summary_cards(res, rows))
         self.summary_table.setRowCount(len(rows))
         for r, (k, v) in enumerate(rows):
             self.summary_table.setItem(r, 0, QTableWidgetItem(k))
             self.summary_table.setItem(r, 1, QTableWidgetItem(v))
         self.notes_label.setText("\n".join(notes))
         self.notes_label.setToolTip(tr("模型没有用上的原因：") + "\n" + model_reasons if model_reasons else "")
+    @staticmethod
+    def _summary_cards(res: an.Result, rows: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+        """图表's cards (UI8): the cell count, then what the workflow is about, then the size."""
+        at_border = res.summary.get("at_border")
+        count = (rows[0][0], rows[0][1], tr(f"{at_border} 个在图像边缘") if at_border else "")
+        size = (rows[2][0], rows[2][1], "") if len(rows) > 2 else None
+        own = [(k, v, "") for k, v in rows[3:]]
+        return [count, *own[:2], *([size] if size else []), *own[2:]][:4]
+
     def _show_cells(self, res: an.Result) -> None:
         self._chart_cells(res)
         df = res.cells
@@ -570,6 +580,28 @@ class FluoWorkflowMixin:
             self.choose_workflow(wf)
         self._settings_to_widgets(an.Settings.from_dict(rec["settings"]))
         self._done(rep.result)
+        return True
+
+    def open_batch(self) -> bool:
+        """文件 → 批量分析: the shared batch window (``vexel.ui.batch``, as 液滴's) with this
+        window's settings on every image of a folder, group statistics by replicate."""
+        from vexel.packs.fluo.record import batch_recipe
+        from vexel.ui.batch import BatchWindow
+
+        if getattr(self, "batch_window", None) is not None and self.batch_window.is_running():
+            self.batch_window.show()
+            self.batch_window.raise_()
+            return True
+        if self.img is None or self.workflow is None:
+            self._tell(tr("批量分析用这张图上选好的工作流程和设置分析每张图：先打开一张图并选择工作流程。"))
+            return False
+        if self.img.z_planes > 1:
+            self._tell(tr("批量分析只用于二维图像：多层（Z）图像在批量里只能读第一层，与窗口里的投影不同，请逐张分析。"))
+            return False
+        recipe = batch_recipe(self.current_settings().to_dict(), len(self.img.names), self.workflow)
+        label = tr(f"工作流程“{tr(an.WORKFLOWS[self.workflow].name)}”") + tr("，通道按这张图的顺序（来自主窗口当前的选择）")
+        self.batch_window = BatchWindow(recipe, label, self.img.pixel_size, None, kind="image")
+        self.batch_window.show()
         return True
 
     def _load_record_file(self) -> None:

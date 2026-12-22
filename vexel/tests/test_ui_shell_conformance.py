@@ -430,6 +430,8 @@ def test_sem_and_fluo_charts_follow_the_result(app, tmp_path, monkeypatch):
     w.page_acts["charts"].trigger()
     assert w.current_page() == "charts" and w.auto_chart.xq.currentData().startswith("eq_diameter")
     assert "A1" in w.chart_page.heading.text() and "个对象" in w.chart_page.info.text()
+    cards = [c for c in w.chart_page.cards if not c.isHidden()]  # the summary cards, as the droplet dashboard's
+    assert 1 <= len(cards) <= 4 and all(c.value.text() not in ("", "–") for c in cards)
     w.show_page("image")
     assert w.current_page() == "image"
     w.close()
@@ -441,6 +443,8 @@ def test_sem_and_fluo_charts_follow_the_result(app, tmp_path, monkeypatch):
     assert f.run(wait=True)
     f.charts_link.click()
     assert f.current_page() == "charts" and f.cell_chart.xq.currentText().endswith("斑点数")
+    titles = [c.title.text() for c in f.chart_page.cards if not c.isHidden()]
+    assert titles[0] == "细胞数" and any("斑点" in t for t in titles) and len(titles) <= 4
     f.choose_workflow("nuclei")  # another workflow removes the results: back to 图像, 图表 greyed out
     assert f.current_page() == "image" and not f.page_bar.buttons["charts"].isEnabled()
     f.close()
@@ -576,3 +580,12 @@ def test_droplet_layer_rows(app):
     assert list(w.layer_dock.rows) == ["outlines", "cells", "positive", "flagged", "line", "channel", "marks", "frame"]
     assert not w.layer_dock.is_visible("channel") and w.layer_dock.rows["cells"].note.text() == "包裹计数运行后显示"
     w.close()
+
+
+@pytest.mark.parametrize("window", MODULES, indirect=True)
+def test_every_module_has_batch_analysis_in_the_file_menu(window):
+    """文件 → 批量分析… in all three windows (液滴 and 荧光: the shared batch window with group
+    statistics; SEM: 批量测量 with a saved method)."""
+    items = _items(_menu(window, "文件"))
+    batch = [t for t in items if t.startswith("批量分析")]
+    assert len(batch) == 1 and items.index(batch[0]) == items.index("导出…") + 1

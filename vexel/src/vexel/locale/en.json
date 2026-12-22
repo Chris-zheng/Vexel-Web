@@ -2942,5 +2942,22 @@
   "液滴旁是它的细胞数": "The number beside a droplet is its cell count",
   "绿圈：判为阳性的液滴": "Green ring: droplets called positive",
   "从录像的静止背景找出的流道": "The channel, found in the recording's still background",
-  "找不到流道边界，画的是液滴经过的范围": "No channel edge found: the band the droplets travelled through is drawn"
+  "找不到流道边界，画的是液滴经过的范围": "No channel edge found: the band the droplets travelled through is drawn",
+  "所有图片使用同一套设置：{}。在表里填写每张图属于哪个组（实验条件）和哪个重复（独立的样品、批次或日期；同组同一重复的多张图先取平均）。统计以重复为单位，不以单个细胞为单位。": "Every image uses the same settings: {}. In the table, give each image its group (experimental condition) and replicate (an independent sample, batch or day; images of the same group and replicate are averaged first). Statistics are by replicate, not by cell.",
+  "找出文件夹（含子文件夹）里所有图片；第一层子文件夹名作为组，第二层作为重复": "Find every image in the folder (and its sub-folders); the first sub-folder name is the group, the second the replicate",
+  "表里空着的像素尺寸按文件自带的元数据；没有时结果以像素为单位。": "Empty pixel sizes in the table come from each file's metadata; without it, results are in pixels.",
+  "选择包含图片的文件夹": "Choose the folder with the images",
+  "没有找到图片": "No images found",
+  "{} 里没有找到 TIFF、PNG 或 JPG 图片。": "No TIFF, PNG or JPG images found in {}.",
+  "找到 {} 张图片。请检查“组”和“重复”两列，然后开始。": "Found {} images. Check the Group and Replicate columns, then start.",
+  "批量分析用这张图上选好的工作流程和设置分析每张图：先打开一张图并选择工作流程。": "Batch analysis analyses every image with the workflow and settings chosen on this image: open an image and choose a workflow first.",
+  "批量分析只用于二维图像：多层（Z）图像在批量里只能读第一层，与窗口里的投影不同，请逐张分析。": "Batch analysis is for 2D images only: a batch reads only the first plane of a Z stack, unlike the projection in this window, so analyse these one at a time.",
+  "工作流程“{}”": "workflow “{}”",
+  "，通道按这张图的顺序（来自主窗口当前的选择）": ", channels in this image's order (from the main window's current choices)",
+  "批量分析（多张图、分组统计）…": "Batch analysis (many images, group statistics)…",
+  "批量分析（多张图）…": "Batch analysis (many images)…",
+  "用所选方案测量一批图片（与 ④ 结果的“批量测量…”相同）": "Measure a batch of images with the selected method (the same as Batch measure… under 4. Results)",
+  "{} 个在图像边缘": "{} at the image edge",
+  "{} 个碰到图像边缘": "{} touch the image edge",
+  "撤销、重做画笔笔画（每一笔一步）": "Undo or redo brush strokes (one stroke per step)"
 }

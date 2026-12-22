@@ -169,8 +169,10 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         self.redo_act = em.addAction(tr("重做"))
         self.redo_act.setShortcuts(list(REDO_KEYS))
         for a in (self.undo_act, self.redo_act):
-            a.setEnabled(False)  # the settings here are simply changed back; corrections undo on the 复核 page
+            a.setEnabled(False)  # brush strokes on 标注与训练 (UI unification); settings are changed back, 复核 has its own
             a.setToolTip(tr("液滴分析的设置直接改回即可；复核里的修改在复核页撤销"))
+        self.undo_act.triggered.connect(lambda: self.brush_undo())
+        self.redo_act.triggered.connect(lambda: self.brush_undo(redo=True))
         em.addSeparator()
         self.prefs_act = em.addAction(tr("偏好设置与快捷键…"))
         self.prefs_act.triggered.connect(self.open_preferences)

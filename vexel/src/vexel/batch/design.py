@@ -214,13 +214,16 @@ def _is_sequence(folder: Path) -> bool:
     return True
 
 
-def find_recordings(root: str | Path) -> list[Path]:
-    """Recordings under ``root``: videos, TIFF stacks, .npy, OME-Zarr folders, image-sequence folders."""
+def find_recordings(root: str | Path, images: bool = False) -> list[Path]:
+    """Recordings under ``root``: videos, TIFF stacks, .npy, OME-Zarr folders, image-sequence folders.
+    ``images``: still images (SEM, fluorescence), each file its own item and no folder read as a
+    sequence; no videos."""
     root = Path(root)
     found: list[Path] = []
+    kinds = (STACK | IMAGES) if images else (VIDEO | STACK)
 
     def walk(folder: Path) -> None:
-        if folder != root and _is_sequence(folder):
+        if not images and folder != root and _is_sequence(folder):
             found.append(folder)
             return
         for p in sorted(folder.iterdir()):
@@ -231,8 +234,8 @@ def find_recordings(root: str | Path) -> list[Path]:
                     found.append(p)
                 elif p.name.lower() not in SKIP_DIRS:
                     walk(p)
-            elif p.suffix.lower() in VIDEO or p.suffix.lower() in STACK:
-                if p.suffix.lower() in (".tif", ".tiff") and _is_sequence(p.parent) and p.parent != root:
+            elif p.suffix.lower() in kinds:
+                if not images and p.suffix.lower() in (".tif", ".tiff") and _is_sequence(p.parent) and p.parent != root:
                     continue
                 found.append(p)
 
@@ -240,13 +243,13 @@ def find_recordings(root: str | Path) -> list[Path]:
     return found
 
 
-def scan_folder(root: str | Path) -> pd.DataFrame:
-    """Draft a design table for every recording under ``root``. The group is the first
-    sub-folder name and the replicate the second, when the files are nested that deep;
-    edit the table before running."""
+def scan_folder(root: str | Path, images: bool = False) -> pd.DataFrame:
+    """Draft a design table for every recording under ``root`` (``images``: every still image,
+    see ``find_recordings``). The group is the first sub-folder name and the replicate the
+    second, when the files are nested that deep; edit the table before running."""
     root = Path(root)
     recs = []
-    for p in find_recordings(root):
+    for p in find_recordings(root, images):
         parts = p.relative_to(root).parts[:-1]
         recs.append({"file": p.relative_to(root).as_posix(), "group": parts[0] if parts else "",
                      "replicate": parts[1] if len(parts) >= 2 else "", "pixel_size_um": "", "frame_interval_s": "",

@@ -1478,6 +1478,7 @@ class SemAutoMeasureMixin:
             self.auto_notes.hide()
             self.auto_table.setRowCount(0)
             self.auto_table.setColumnCount(0)
+            self.chart_page.set_cards([])
             self._charts_for(None)
             self._update_fix_box()
             self._set_buttons()
@@ -1717,8 +1718,10 @@ class SemAutoMeasureMixin:
         from vexel.packs.sem.population import SIZE
 
         if an.error:
+            self.chart_page.set_cards([])
             self._charts_for(None)
             return
+        self.chart_page.set_cards(self._summary_cards(an, unit, f))
         if an.spec.recipe == "fibres" and an.extra.get("samples"):
             s = an.extra["samples"]
             d = f"diameter ({unit})"
@@ -1736,6 +1739,16 @@ class SemAutoMeasureMixin:
         self.auto_chart.set_columns(cols, prefer)
         self.auto_chart.weight.setVisible(an.spec.recipe == "particles")  # 按体积: diameter³, particles only
         self._charts_for(an, len(df))
+
+    def _summary_cards(self, an: Any, unit: str, f: float) -> list[tuple[str, str, str]]:
+        """图表's cards (UI8, as the droplet dashboard's): the measurement's first four numbers."""
+        vals = [(tr(lab), self._fmt(v, kind, unit, f)) for k, lab, v, kind in an.summary
+                if v is not None and k != "at_border" and not k.startswith("class_")]  # fmt: skip
+        at_border = next((v for k, _lab, v, _kind in an.summary if k == "at_border" and v), None)
+        cards = [(t, v, "") for t, v in vals[:4]]
+        if cards and at_border:
+            cards[0] = (cards[0][0], cards[0][1], tr(f"{at_border} 个碰到图像边缘"))
+        return cards
 
     def _charts_for(self, an: Any, n: int = 0, why: str = "先在 ③ 分析 运行一次自动测量") -> None:
         """图表 in the image area: the selected measurement (``an``), or greyed out saying why (UI8)."""

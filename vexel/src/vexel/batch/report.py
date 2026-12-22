@@ -70,21 +70,34 @@ def svg_groups(units: pd.DataFrame, m: Metric, groups: list[str]) -> str:
 # -- methods ------------------------------------------------------------------------------------
 
 
+def _module(out: Path) -> str:
+    """The module of the batch's frozen recipe (``recipe.json``): droplet, sem or fluo."""
+    from vexel.modules import for_recipe
+
+    p = out / "recipe.json"
+    try:
+        return for_recipe(json.loads(p.read_text(encoding="utf-8"))).id if p.exists() else "droplet"
+    except (OSError, ValueError, KeyError):
+        return "droplet"
+
+
 def batch_methods(out: Path, design: Design, a: Analysis, record: dict[str, Any]) -> tuple[list[str], list[str]]:
     ok = [f for f in record.get("files", []) if f["status"] in ("completed", "resumed")]
     n_groups = len({f["group"] for f in ok})
     unit_zh = "重复（设计表中的 replicate；同组同一重复的多个文件先取平均）" if a.unit_column == "replicate" else "文件（每个文件视为一个独立重复）"
     unit_en = "replicate (the design table's replicate column; files of the same group and replicate were averaged first)" if a.unit_column == "replicate" else "file (each file treated as an independent replicate)"
+    still = _module(out) != "droplet"  # SEM, fluorescence: still images, not recordings
+    item_zh, item_en = ("张图像", "image") if still else ("段录像", "recording")
     zh = [
-        f"{len(ok)} 段录像（共 {n_groups} 组）以同一配方 {record['recipe']['name']}（SHA-256 {record['recipe']['sha256'][:16]}…）逐个分析；"
-        f"每段录像得到一组汇总指标。统计单位为{unit_zh}。",
+        f"{len(ok)} {item_zh}（共 {n_groups} 组）以同一配方 {record['recipe']['name']}（SHA-256 {record['recipe']['sha256'][:16]}…）逐个分析；"
+        f"每{item_zh[0]}{item_zh[1:]}得到一组汇总指标。统计单位为{unit_zh}。",
         "各组以均值、标准差和均值的 95% 置信区间（t 分布）描述。两组比较用 Welch t 检验（不假定方差相等），报告均值差及其 95% 置信区间、"
         "Hedges' g 效应量，并以 Mann–Whitney U 检验作为不依赖正态假设的核对；三组及以上用 Welch 单因素方差分析与 Kruskal–Wallis 检验，"
         "报告 η²，再以 Welch t 检验做两两比较，并在两两比较之间做 Holm 校正。少于 2 个重复的组只作描述。检验均为双侧，α = 0.05。",
     ]
     en = [
-        f"{len(ok)} recordings ({n_groups} groups) were analysed one by one with the same recipe {record['recipe']['name']} "
-        f"(SHA-256 {record['recipe']['sha256'][:16]}…); each recording yields one set of summary metrics. The statistical unit is the {unit_en}.",
+        f"{len(ok)} {item_en}s ({n_groups} groups) were analysed one by one with the same recipe {record['recipe']['name']} "
+        f"(SHA-256 {record['recipe']['sha256'][:16]}…); each {item_en} yields one set of summary metrics. The statistical unit is the {unit_en}.",
         "Groups are described by mean, standard deviation and the 95% confidence interval of the mean (t distribution). Two groups were compared "
         "by Welch's t-test (unequal variances), reporting the mean difference with its 95% confidence interval and Hedges' g, with the Mann–Whitney "
         "U test as a check that does not assume normality; three or more groups by Welch's one-way ANOVA and the Kruskal–Wallis test, reporting "
@@ -249,13 +262,15 @@ def build_report(
                                     f"<td>{p}</td><td>{_p(r.p_nonparametric)}</td><td>g = {_fmt(r.effect, 2)}</td></tr>")  # fmt: skip
                 ctable = "<table><tr><th>比较</th><th>均值差（95% CI）</th><th>p（Welch）</th><th>p（非参数）</th><th>效应量</th></tr>" + "".join(crow) + "</table>"
             elif not m.test:
-                ctable = '<p class="meta">只作描述，不做检验（取决于录像长度或属于质控指标）。</p>'
+                ctable = '<p class="meta">只作描述，不做检验（取决于录像长度或图像大小，或属于质控指标）。</p>'
             body.append(f'<section class="metric"><h3>{_e(title)}</h3><div class="charts"><figure>{svg_groups(a.units, m, groups)}'
                         f'<figcaption class="meta">每个点是一个{"重复" if a.unit_column == "replicate" else "文件"}；横线为均值，竖虚线为均值的 95% 置信区间。</figcaption></figure>'
                         f"<div>{table}{ctable}</div></div></section>")  # fmt: skip
 
-    # files
-    head = ["#", "文件", "组", "重复", "状态", "直径", "CV %", "λ", "阳性比例", "质控", "报告"]
+    # files: the droplet columns, or the module's first group metrics
+    droplet = _module(out) == "droplet"
+    cols = [] if droplet else [m for m in a.metrics][:4]
+    head = ["#", "文件", "组", "重复", "状态", *(["直径", "CV %", "λ", "阳性比例"] if droplet else [m.zh for m in cols]), "质控", "报告"]
     rows = []
     status_zh = {"completed": "完成", "resumed": "完成（沿用）", "failed": "失败", "missing": "找不到文件", "stopped_by_qc": "质控中止"}
     res = pd.read_csv(out / "results.csv") if (out / "results.csv").exists() else pd.DataFrame()
@@ -265,9 +280,10 @@ def build_report(
         link = f'<a href="{_e(f["run_dir"])}/report.html">打开</a>' if (out / f["run_dir"] / "report.html").exists() else ""
         status = status_zh.get(f["status"], f["status"]) + (f"：{_e(f['error'][:160])}" if f.get("error") else "")
         rows.append(f"<tr><td>{f['row']}</td><td>{_e(Path(f['file']).name)}</td><td>{_e(f['group'])}</td><td>{_e(f['replicate'])}</td><td>{status}</td>"
-                    f"<td>{_fmt(r.get('droplets.diameter_mean'))}</td><td>{_fmt(r.get('droplets.diameter_cv_percent'), 3)}</td>"
-                    f"<td>{_fmt(r.get('encapsulation.lambda'), 3)}</td><td>{_fmt(r.get('positivity.positive_fraction'), 3)}</td>"
-                    f"<td>{len(f.get('qc_warnings') or [])}</td><td>{link}</td></tr>")  # fmt: skip
+                    + (f"<td>{_fmt(r.get('droplets.diameter_mean'))}</td><td>{_fmt(r.get('droplets.diameter_cv_percent'), 3)}</td>"
+                       f"<td>{_fmt(r.get('encapsulation.lambda'), 3)}</td><td>{_fmt(r.get('positivity.positive_fraction'), 3)}</td>" if droplet
+                       else "".join(f"<td>{_fmt(r.get(m.key), 3)}</td>" for m in cols))
+                    + f"<td>{len(f.get('qc_warnings') or [])}</td><td>{link}</td></tr>")  # fmt: skip
     body.append("<h2>文件</h2><table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "".join(rows) + "</table>")
 
     # industrial SPC control charts & Nelson rule alerts when spec limits are configured (P2 M2.2)

@@ -169,6 +169,27 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, run_mode
     return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), prov.compare_outputs(rec, got))
 
 
+def batch_recipe(settings: dict[str, Any], n_channels: int, workflow: str = "cells", name: str = "fluo_window") -> Any:
+    """A recipe that runs ``fluo.analyze`` with the window's ``settings`` (``Settings.to_dict()``)
+    on every channel of each image (at most 8; ``workflow`` is recorded with the results), for 文件 → 批量分析 (``vexel.batch``). A box
+    chosen on one image (``region``) is dropped: it belongs to that image."""
+    from vexel.engine import Recipe
+    from vexel.packs.fluo.ops import EXTRA
+
+    n = max(1, min(int(n_channels), len(EXTRA) + 1))
+    extra = EXTRA[: n - 1]
+    params = dict(settings)
+    params.pop("region", None)
+    return Recipe.model_validate({
+        "schema_version": 1, "name": name, "seed": 0,
+        "description": "Fluorescence: the fluorescence window's settings on every image (文件 → 批量分析).",
+        "input": {"channel": 0, "z": 0, "channels": {c: i + 1 for i, c in enumerate(extra)}},
+        "steps": [{"id": "fluo", "op": "fluo.analyze", "inputs": {"image": "source", **{c: f"source.{c}" for c in extra}},
+                   "params": {"workflow": workflow, "settings": params},
+                   "qc": [{"metric": "n_cells.min", "min": 1, "on_fail": "warn"}]}],
+    })  # fmt: skip
+
+
 def sample(folder: str | Path) -> Path:
     """A synthetic four-channel image (DAPI, Actin, GFP, Cy5) to try the module on."""
     from vexel.packs.fluo.io import from_array, write_ome_tiff
@@ -184,4 +205,4 @@ def settings_schema() -> dict[str, Any]:
     return TypeAdapter(an.Settings).json_schema()
 
 
-__all__ = ["Replay", "is_edited", "load", "mark_edited", "read_info", "replay", "sample", "save", "settings_schema"]
+__all__ = ["Replay", "batch_recipe", "is_edited", "load", "mark_edited", "read_info", "replay", "sample", "save", "settings_schema"]

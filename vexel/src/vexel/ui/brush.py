@@ -22,6 +22,9 @@ OBJECT, BACKGROUND, ERASE = 1, 2, 0
 COLORS = {OBJECT: (37, 99, 235), BACKGROUND: (234, 88, 12)}  # stroke colours per class
 
 
+UNDO_STEPS = 50  # strokes 撤销 can take back
+
+
 class BrushSession:
     """Strokes on the frames of one recording and the pixel classifier they train.
 
@@ -31,6 +34,8 @@ class BrushSession:
         self._frame = frame
         self.out_dir = Path(out_dir)
         self.strokes: dict[int, np.ndarray] = {}
+        self._undo: list[tuple[int, np.ndarray | None]] = []  # (frame, its strokes before the change)
+        self._redo: list[tuple[int, np.ndarray | None]] = []
         self.images: dict[int, np.ndarray] = {}
         self.model: Any = None
         self.message = tr("先在一个液滴里画一笔，再在背景上画一笔。")
@@ -54,13 +59,49 @@ class BrushSession:
             rr, cc = disk((y0 + (y1 - y0) * k / n, x0 + (x1 - x0) * k / n), r, shape=s.shape)
             s[rr, cc] = cls
 
+    def begin(self, t: int) -> None:
+        """A stroke (or a clear) on frame ``t`` starts: remember the frame's strokes for 撤销."""
+        s = self.strokes.get(t)
+        self._undo.append((t, None if s is None else s.copy()))
+        del self._undo[:-UNDO_STEPS]
+        self._redo.clear()
+
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> int | None:
+        """Put back the last stroke's frame as it was; returns the frame (None: nothing to undo)."""
+        return self._swap(self._undo, self._redo)
+
+    def redo(self) -> int | None:
+        return self._swap(self._redo, self._undo)
+
+    def _swap(self, take: list[tuple[int, np.ndarray | None]], give: list[tuple[int, np.ndarray | None]]) -> int | None:
+        if not take:
+            return None
+        t, before = take.pop()
+        now = self.strokes.get(t)
+        give.append((t, None if now is None else now.copy()))
+        if before is None:
+            self.strokes.pop(t, None)
+        else:
+            self.strokes[t] = before
+        self.retrain()
+        return t
+
     def stroke(self, t: int, cls: int, points: list[tuple[float, float]], size: float = 4) -> bool:
         """A polyline in image pixels, then re-training (tests, scripted demos)."""
+        self.begin(t)
         for (y0, x0), (y1, x1) in zip(points, points[1:] or points):
             self.paint(t, cls, y0, x0, y1, x1, size)
         return self.retrain()
 
     def clear(self, t: int) -> None:
+        if t in self.strokes:
+            self.begin(t)
         self.strokes.pop(t, None)
         self.retrain()
 

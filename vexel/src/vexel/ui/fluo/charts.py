@@ -41,6 +41,8 @@ class FluoChartsMixin:
         from vexel.ui.fluo.common import column_label
 
         df = None if res is None else res.cells
+        if res is None:
+            self.chart_page.set_cards([])
         if df is None or len(df) < 2:
             why = "先在 ③ 分析 运行一次" if df is None else "细胞少于两个，没有分布图"
             self.chart_page.set_info(tr("分布"), "")

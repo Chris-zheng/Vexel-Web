@@ -533,6 +533,35 @@ def test_brush_training_on_the_annotate_page(window, droplet_dataset, tmp_path):
     assert window.brush_session is None and window.brush is None
 
 
+def test_brush_strokes_undo_and_redo(window, droplet_dataset):
+    """编辑 → 撤销 / 重做 on 标注与训练 take back one brush stroke at a time (or 清除本帧笔画), on
+    the frame it was drawn on; elsewhere they stay greyed out."""
+    window.open_path(droplet_dataset / "droplets.ome.tif")
+    assert not window.undo_act.isEnabled()
+    window.seg_combo.setCurrentIndex(window.seg_combo.findData("brush"))
+    v = window.frame_view
+    v.show_frame(3)
+    for y in (40.0, 60.0):  # two strokes, each two segments
+        v.stroke.emit(y, 30.0, y, 50.0)
+        v.stroke.emit(y, 50.0, y, 70.0)
+        v.stroke_done.emit()
+    s = window.brush_session
+    assert window.undo_act.isEnabled() and not window.redo_act.isEnabled()
+    second = s.strokes[3].copy()
+    v.show_frame(5)
+    window.clear_brush_frame()  # nothing on frame 5: no step
+    window.undo_act.trigger()  # the second stroke goes, and the view goes back to frame 3
+    assert v.frame == 3 and s.strokes[3][60, 40] == 0 and s.strokes[3][40, 40] > 0 and window.redo_act.isEnabled()
+    window.redo_act.trigger()
+    np.testing.assert_array_equal(s.strokes[3], second)
+    window.clear_brush_frame()
+    assert 3 not in s.strokes
+    window.undo_act.trigger()
+    np.testing.assert_array_equal(s.strokes[3], second)
+    window.show_analysis_page("analyze")
+    assert not window.undo_act.isEnabled() and not window.redo_act.isEnabled()
+
+
 def test_main_window_uses_brush_training(window, droplet_dataset, tmp_path):
     import sys
 

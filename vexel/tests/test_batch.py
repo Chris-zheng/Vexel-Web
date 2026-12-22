@@ -202,3 +202,34 @@ def test_design_table_written_on_windows_loads_everywhere(tmp_path):
     assert d.rows[0].file.exists() and not d.missing()
     if os.sep == "/":
         assert scan_folder(tmp_path)["file"].tolist() == ["A/chip1/run.avi"]
+
+
+def test_fluorescence_images_batch_with_the_window_settings(tmp_path):
+    """文件 → 批量分析 in 荧光 (UI unification): every still image of a folder, the window's
+    settings as a recipe (``packs.fluo.record.batch_recipe``), group statistics, a report that
+    speaks of images and the module's metrics."""
+    from PIL import Image
+
+    from vexel.packs.fluo import analysis as an
+    from vexel.packs.fluo.record import batch_recipe, sample
+
+    for g in ("ctrl", "drug"):
+        for r in ("r1", "r2"):
+            (tmp_path / "data" / g / r).mkdir(parents=True)
+            sample(tmp_path / "data" / g / r)
+    seq = tmp_path / "data" / "ctrl" / "r1" / "pngs"  # five single-page images: not a sequence here
+    seq.mkdir()
+    for i in range(5):
+        Image.fromarray(np.zeros((8, 8), np.uint8)).save(seq / f"{i}.png")
+    table = scan_folder(tmp_path / "data", images=True)
+    assert len(table) == 9 and table["file"].str.endswith(".png").sum() == 5
+    assert len(scan_folder(tmp_path / "data")) == 5  # recordings: the PNG folder is one sequence
+    s = an.Settings()
+    s.region = [0, 0, 10, 10]
+    recipe = batch_recipe(s.to_dict(), 4, "cells")
+    assert "region" not in recipe.steps[0].params["settings"] and set(recipe.input.channels) == {"ch1", "ch2", "ch3"}
+    table = table[~table["file"].str.endswith(".png")]
+    res = run_batch(Design.from_frame(table, base=tmp_path / "data"), recipe, tmp_path / "out")
+    assert [o.status for o in res.outcomes] == ["completed"] * 4
+    report = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    assert "4 张图像" in report and "<th>细胞数</th>" in report and "录像" not in report and "液滴" not in report

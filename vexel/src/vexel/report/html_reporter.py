@@ -293,6 +293,12 @@ def _other_step(step: dict[str, Any], provenance: dict[str, Any], lang: str) -> 
     return text + "."
 
 
+def _is_droplet(recipe: dict[str, Any]) -> bool:
+    from vexel.modules import for_recipe
+
+    return for_recipe(recipe).id == "droplet"
+
+
 def methods_text(recipe: dict[str, Any], provenance: dict[str, Any]) -> list[str]:
     """A methods paragraph per step, generated from the frozen recipe."""
     out: list[str] = []
@@ -300,7 +306,10 @@ def methods_text(recipe: dict[str, Any], provenance: dict[str, Any]) -> list[str
     channels = inp.get("channels", {})
     if channels:
         names = "，".join(f"{k} 为通道 {v}" for k, v in channels.items())
-        out.append(f"液滴在通道 {inp.get('channel', 0)} 中分割；{names}（通道号从 0 起）。")
+        if _is_droplet(recipe):
+            out.append(f"液滴在通道 {inp.get('channel', 0)} 中分割；{names}（通道号从 0 起）。")
+        else:
+            out.append(f"主通道为通道 {inp.get('channel', 0)}；{names}（通道号从 0 起）。")
     for step in recipe.get("steps", []):
         p, op = step.get("params", {}), step["op"]
         if op == "preprocess.static_background":
@@ -406,7 +415,10 @@ def methods_text_en(recipe: dict[str, Any], provenance: dict[str, Any]) -> list[
     channels = inp.get("channels", {})
     if channels:
         names = ", ".join(f"{k} in channel {v}" for k, v in channels.items())
-        out.append(f"Droplets were segmented in channel {inp.get('channel', 0)}; {names} (channels numbered from 0).")
+        if _is_droplet(recipe):
+            out.append(f"Droplets were segmented in channel {inp.get('channel', 0)}; {names} (channels numbered from 0).")
+        else:
+            out.append(f"The main channel is channel {inp.get('channel', 0)}; {names} (channels numbered from 0).")
     for step in recipe.get("steps", []):
         p, op = step.get("params", {}), step["op"]
         if op == "preprocess.static_background":
