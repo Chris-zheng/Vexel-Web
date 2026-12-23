@@ -579,6 +579,7 @@ class FluoWorkflowMixin:
         if wf in an.WORKFLOWS:
             self.choose_workflow(wf)
         self._settings_to_widgets(an.Settings.from_dict(rec["settings"]))
+        self._prep_from_settings(an.Settings.from_dict(rec["settings"]))
         self._done(rep.result)
         return True
 

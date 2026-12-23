@@ -498,43 +498,62 @@ def multiscale_fusion(
 psf_sigma = _psf.edge_sigma  # the beam's Gaussian blur from the sharpest edges (shared implementation)
 
 
-def deconvolve(a: np.ndarray, *, sigma: float = 0.0, iterations: int = 15, damping: float = 0.5, impl: int = 1,
-               mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
-    """Richardson-Lucy deconvolution with a Gaussian beam profile: undoes part of the blur of a
-    finite electron-beam spot, so touching objects separate and edges sharpen before segmenting.
-    ``sigma`` 0 estimates the blur from the image's sharpest edges (``psf_sigma``). Noise is
-    amplified with every iteration: ``damping`` pre-smooths by that many noise-scale pixels and
-    blends the result back toward the input where the change is within the noise.
+LORENTZ_PER_SIGMA = 2.355 / 1.533  # Lorentzian half-width with the same FWHM as a Gaussian of sigma 1 (2-D Cauchy profile)
+WIENER_NOISE_GAIN = 10.0  # automatic Wiener balance = this x (relative noise)^2: with the default damping, as sharp as 15 Richardson-Lucy iterations
 
-    ``impl`` is the implementation a step was made with, kept so a record is rebuilt exactly:
-    1 (records made before 2026-12-23, and any step without the setting): scikit-image's
-    Richardson-Lucy, zero outside the image; 2 (steps made since): the FFT Richardson-Lucy in
+
+def deconvolve(a: np.ndarray, *, method: str = "rl", psf: str = "gaussian", sigma: float = 0.0, iterations: int = 15,
+               balance: float = 0.0, damping: float = 0.5, impl: int = 1, mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """Deconvolution with a model of the beam spot: undoes part of the blur of a finite
+    electron-beam spot, so touching objects separate and edges sharpen before segmenting.
+
+    - ``method``: ``rl`` (Richardson-Lucy, ``iterations`` times: the best result) or ``wiener``
+      (one Laplacian-regularised Wiener/Tikhonov pass, a few milliseconds: for production lines);
+      ``balance`` is Wiener's regularisation, 0 sets it from the image's noise.
+    - ``psf``: ``gaussian`` or ``lorentzian`` (a longer tail, closer to a beam with a halo).
+    - ``sigma``: the spot's width in pixels (for the Lorentzian: the Gaussian width with the same
+      FWHM); 0 estimates it from the image's sharpest edges (``psf_sigma``). A production-line
+      recipe fixes it, so every image gets the same correction.
+
+    Noise is amplified: ``damping`` blends the result back toward the input where the change is
+    within the noise and, for Richardson-Lucy, first pre-smooths by that many noise-scale pixels.
+
+    ``impl`` is the Richardson-Lucy implementation a step was made with, kept so a record is
+    rebuilt exactly: 1 (records made before 2026-12-23, and any step without the setting):
+    scikit-image's, zero outside the image; 2 (steps made since): the FFT Richardson-Lucy in
     ``vexel.ops.prep.decon`` with mirrored edges, several times faster. The two agree away from
-    the borders; within a few PSF widths of them 2 has no bright rim."""
+    the borders; within a few PSF widths of them 2 has no bright rim. Wiener and the Lorentzian
+    profile only exist in the shared implementation."""
     from scipy import ndimage as ndi
 
+    if method not in ("rl", "wiener") or psf not in ("gaussian", "lorentzian"):
+        raise ValueError(f"deconvolve: method must be rl or wiener and psf gaussian or lorentzian, not {method!r}, {psf!r}")
     arr = np.asarray(a, np.float32)
     s = float(sigma) if sigma > 0 else psf_sigma(arr, mask)
     lo, hi = np.percentile(arr, (0.1, 99.9))
     span = max(float(hi - lo), 1e-6)
     x = np.clip((arr - lo) / span, 0, 1) * 0.98 + 0.01  # strictly positive for the multiplicative update
-    if damping > 0:
+    noise = _noise.noise_sigma(arr, axis=1) / span  # pixel noise relative to the grey range
+    if damping > 0 and method == "rl":  # Wiener's regularisation already limits the noise: no pre-smoothing
         x = ndi.gaussian_filter(x, 0.6 * damping)
-    if int(impl) >= 2:
-        from vexel.ops.prep.decon import richardson_lucy as rl_fft
-
-        out = rl_fft(x, _psf.gaussian_psf(s), int(iterations), edges="reflect", init=0.5, dtype=np.float32)
-    else:
+    if method == "rl" and psf == "gaussian" and int(impl) < 2:
         from skimage.restoration import richardson_lucy
 
         r = int(math.ceil(3 * s))
         yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
-        psf = np.exp(-(xx**2 + yy**2) / (2 * s * s))
-        psf /= psf.sum()
-        out = richardson_lucy(x.astype(np.float64), psf, num_iter=int(iterations), clip=False).astype(np.float32)
+        kernel = np.exp(-(xx**2 + yy**2) / (2 * s * s))
+        kernel /= kernel.sum()
+        out = richardson_lucy(x.astype(np.float64), kernel, num_iter=int(iterations), clip=False).astype(np.float32)
+    else:
+        from vexel.ops.prep import decon
+
+        kernel = _psf.gaussian_psf(s) if psf == "gaussian" else _psf.lorentzian_psf(LORENTZ_PER_SIGMA * s)
+        if method == "wiener":
+            bal = float(balance) if balance > 0 else float(np.clip(WIENER_NOISE_GAIN * noise * noise, 1e-3, 1.0))
+            out = decon.wiener(x, kernel, bal, reg="laplacian", edges="reflect")
+        else:
+            out = decon.richardson_lucy(x, kernel, int(iterations), edges="reflect", init=0.5, dtype=np.float32)
     if damping > 0:  # within the noise: keep the input (no ringing on flat areas)
-        d = np.diff(arr, axis=1)
-        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2) / span
         change = ndi.gaussian_filter(np.abs(out - x), 1.0)  # a structure's sharpening is coherent, noise's is not
         k = max((2.0 + 2.0 * damping) * noise, 1e-6)  # changes below k are noise being amplified: kept out
         w = np.clip((change - k) / k, 0, 1)
@@ -615,12 +634,15 @@ OPS: dict[str, Op] = {
             Param("auto_adapt", "低对比度自适应", "bool", True, help="根据图像动态范围与信噪比自动调节增强力度"),
         ], help="融合细/中/粗三尺度局部对比度与带通结构特征，并门控平坦噪声；用于低对比度或光照不均样本的分割前预处理"),
         Op("deconvolve", "反卷积（去束斑模糊）", "prep", deconvolve, [
-            Param("sigma", "束斑模糊 σ（像素）", "float", 0.0, lo=0, hi=10, step=0.1, help="电子束斑造成的高斯模糊宽度；0：按图中最锐利的边缘自动估计"),
-            Param("iterations", "迭代次数", "int", 15, lo=1, hi=100, help="越多越锐，也越放大噪声"),
+            Param("method", "方法", "choice", "rl", (("rl", "Richardson–Lucy（迭代，效果好）"), ("wiener", "Wiener（一次计算，适合产线）"))),
+            Param("psf", "束斑形状", "choice", "gaussian", (("gaussian", "高斯"), ("lorentzian", "洛伦兹（拖尾长）"))),
+            Param("sigma", "束斑模糊 σ（像素）", "float", 0.0, lo=0, hi=10, step=0.1, help="电子束斑造成的模糊宽度（洛伦兹时为半高宽相同的高斯宽度）；0：按图中最锐利的边缘自动估计；产线配方应固定此值"),
+            Param("iterations", "迭代次数", "int", 15, lo=1, hi=100, help="越多越锐，也越放大噪声；只用于 Richardson–Lucy"),
+            Param("balance", "Wiener 正则", "float", 0.0, lo=0, hi=1, step=0.005, help="0：按图的噪声自动设定；越大越平滑、越不锐；只用于 Wiener"),
             Param("damping", "噪声抑制", "float", 0.5, lo=0, hi=2, step=0.1, help="先轻度平滑并把噪声范围内的变化退回原图，防止振铃和噪点放大；0：不抑制"),
             Param("impl", "实现版本", "int", 1, lo=1, hi=2, hidden=True, new=2,
                   help="1：scikit-image（2026-12-23 以前的记录）；2：FFT、边缘镜像（新建的步骤）"),
-        ], help="Richardson–Lucy 反卷积：按高斯束斑去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；用于分割前，改变灰度值",
+        ], help="反卷积：按束斑模型（高斯或洛伦兹）去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；Richardson–Lucy 效果好，Wiener 一次算完、适合产线；用于分割前，改变灰度值",
            caution="会放大噪声；噪声大的图先去噪"),
         Op("contrast", "对比度", "display", contrast, [
             Param("low", "黑点（百分位）", "float", 0.5, lo=0, hi=50, step=0.5),

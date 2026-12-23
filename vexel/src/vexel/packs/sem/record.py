@@ -148,7 +148,9 @@ def batch_recipe(
     """A ``Recipe`` for ``文件 → 批量分析`` (``vexel.batch``) built from an SEM saved method or
     automatic measurement. Chains enabled correction processing steps (``sem.<op>``), computes
     ``sem.saturation_mask``, and runs ``sem.<recipe_name>`` as step ``measure`` (matching
-    ``SEM_METRICS``). Drops any single-image ``region`` box."""
+    ``SEM_METRICS``), with the enabled segmentation-only steps (role ``prep``: deconvolution,
+    local contrast, ...) as its own ``prep``, as the window segments. Drops any single-image
+    ``region`` box."""
     from vexel.engine import Recipe
     from vexel.ops.registry import get_op
     from vexel.packs.sem import analysis as sem_analysis
@@ -158,12 +160,16 @@ def batch_recipe(
     if recipe_name not in sem_analysis.RECIPES:
         raise ValueError(f"unknown SEM recipe {recipe_name!r}")
     recipe_steps: list[dict[str, Any]] = []
+    prep: list[dict[str, Any]] = []
     cur = "source"
     for i, st in enumerate(steps or ()):
         if not st.get("enabled", True):
             continue
         op_key = str(st.get("op") or "")
         op_def = sem_process.OPS.get(op_key)
+        if op_def is not None and op_def.role == "prep":
+            prep.append({"op": op_key, "params": dict(st.get("params") or {})})
+            continue
         if op_def is None or op_def.role != "correct":
             continue
         full_op = f"sem.{op_key}"
@@ -178,6 +184,8 @@ def batch_recipe(
     meas_spec = get_op(meas_op)
     allowed_m = set(meas_spec.params.model_fields) - {"region"}
     clean_m = {k: v for k, v in (params or {}).items() if k in allowed_m}
+    if prep:
+        clean_m["prep"] = prep
     recipe_steps.append({
         "id": "measure",
         "op": meas_op,

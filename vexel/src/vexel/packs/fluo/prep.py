@@ -3,6 +3,8 @@
 1. camera offset (or a dark image) is subtracted;
 2. flat field: uneven illumination is divided out (a measured flat image, or one estimated
    from a set of images of the same channel);
+2b. denoising and deconvolution (``Prep.apply``'s ``restore``, see ``fluo.restore``): on the
+   whole z-stack before it is projected; for segmentation only unless asked otherwise;
 3. bleed-through: part of one dye's light reaching another channel is removed, from
    coefficients measured on single-stained controls (or typed in); with as many channels as
    dyes this is linear unmixing;
@@ -255,27 +257,43 @@ class Prep:
     background_method: str = "rolling_ball"
     log: list[str] = field(default_factory=list)  # filled by apply(): what was done
 
-    def apply(self, channels: np.ndarray, *, measurement: bool = False) -> np.ndarray:
+    def apply(self, channels: np.ndarray, *, measurement: bool = False, stack: np.ndarray | None = None,
+              restore: Any = None, project: Any = None) -> np.ndarray:  # fmt: skip
         """The corrected channels. ``measurement=True`` gives the version intensities and
         colocalisation are measured on: no values clipped at 0 and no rolling-ball background
         (``measure`` subtracts the background level between cells instead), so the noise of the
         background stays symmetric, which Costes' thresholds and CTCF need. The default gives
-        the version segmentation and display use."""
+        the version segmentation and display use.
+
+        ``restore(data, log)``: denoising / deconvolution, applied after the offset and the flat
+        field and before everything else; with a ``stack`` ``(C, Z, Y, X)`` it runs on the whole
+        stack (offset and flat applied plane by plane, the automatic offset still taken from
+        ``channels``) and ``project(stack)`` makes the ``(C, Y, X)`` the later steps use."""
         c = np.asarray(channels, np.float32)
         clip = not measurement
         self.log = []
+        work = c if restore is None or stack is None else np.asarray(stack, np.float32)
+        offs = None
         if self.offset_auto:
-            offs = [estimate_offset(ch) for ch in c]
-            c = subtract_offset(c, np.array(offs), clip=clip)
+            offs = np.array([estimate_offset(ch) for ch in c])
             self.log.append("offset " + ", ".join(f"{o:.0f}" for o in offs))
         elif self.offset is not None:
-            c = subtract_offset(c, np.asarray(self.offset, np.float32), clip=clip)
+            offs = np.asarray(self.offset, np.float32)
             self.log.append(f"offset {self.offset}")
+        if offs is not None:
+            if offs.ndim == 1 and work.ndim == 4:
+                offs = offs.reshape(-1, 1, 1, 1)
+            work = subtract_offset(work, offs, clip=clip)
         if self.flat:
-            c = c.copy()
+            work = work.copy()
             for i, f in self.flat.items():
-                c[i] = apply_flatfield(c[i], f, clip=clip)
+                work[i] = apply_flatfield(work[i], f, clip=clip)
             self.log.append(f"flat field: channels {sorted(self.flat)}")
+        if restore is not None:
+            work = restore(work, self.log)
+            if work.ndim == 4:
+                work = np.ascontiguousarray(project(work), dtype=np.float32)
+        c = work
         if self.mixing is not None:
             c = unmix(c, self.mixing, clip=clip)
             self.log.append("bleed-through removed (linear unmixing)")

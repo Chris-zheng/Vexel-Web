@@ -5,9 +5,11 @@ colocalisation pairs, spot channels). ``WORKFLOWS`` are ready-made settings for 
 questions; ``adapt`` fits a workflow's sizes to the image (nucleus diameter, background radius,
 expansion) and says what it changed and why; ``run`` does the work and returns a ``Result``.
 
-Order (fixed): corrections (``prep``) -> segmentation on the corrected image -> measurements
+Order (fixed): corrections (``prep``; denoising and deconvolution of the z-stack before
+projection, ``restore``) -> segmentation on the corrected (and restored) image -> measurements
 on the measurement version of the corrected image (no clipping, background level between
-cells subtracted) -> gates, spots, colocalisation.
+cells subtracted; not denoised or deconvolved unless ``measure_deconvolved``) -> gates, spots,
+colocalisation.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from scipy import ndimage as ndi
 
 from vexel.packs.fluo import measure as ms
 from vexel.packs.fluo import prep as pp
+from vexel.packs.fluo import restore as rs
 from vexel.packs.fluo import segment as sg
 from vexel.packs.fluo.io import FluoImage
 
@@ -59,6 +62,18 @@ class Settings:
     bit_depth_override: int | None = None  # override detector bit depth (e.g. 12 for 12-bit camera stored in uint16)
     viability: dict[str, Any] | None = None  # live/dead stain: {"live": channel, "dead": channel, "live_gate", "dead_gate"}
     region: list[int] | None = None  # 框选区域 [y0, x0, y1, x1] (pixels): only cells whose centre is inside are measured; None: the whole image
+    flat_path: str | None = None  # a measured flat-field image (one channel for all, or one per channel)
+    denoise: str = "none"  # none, gaussian, median, nlm (before deconvolution; for segmentation)
+    denoise_strength: float = 1.0
+    decon: str = "none"  # none, rl (Richardson-Lucy), wiener; a z-stack in 3D before projection
+    decon_iterations: int = 30
+    decon_tv: float = 0.0  # total-variation regularisation of Richardson-Lucy (0: none; 0.001-0.01 typical)
+    psf_source: str = "theoretical"  # theoretical (from the optics) or file (psf_path)
+    psf_path: str | None = None
+    na: float | None = None  # optics overrides for the theoretical PSF (None: from the file's metadata)
+    immersion: str | None = None
+    modality: str | None = None  # widefield or confocal
+    measure_deconvolved: bool = False  # advanced: measure intensities on the restored image too
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -348,10 +363,38 @@ class Result:
     dims: int = 2  # 3: a z-stack analysed in 3D (labels (Z, Y, X), channels (C, Z, Y, X))
 
 
-def make_prep(s: Settings) -> pp.Prep:
-    return pp.Prep(offset=s.offset, offset_auto=s.offset_auto and s.offset is None,
+def load_flat(path: str, img: FluoImage) -> dict[int, np.ndarray]:
+    """The flat-field images from ``path`` per channel of ``img``: one channel is used for every
+    channel, or one per channel; its size must match the image."""
+    from vexel.packs.fluo.io import read
+
+    flat = read(path, projection="mean").channels
+    if flat.shape[1:] != img.channels.shape[1:]:
+        raise ValueError(f"平场图大小 {flat.shape[2]}×{flat.shape[1]} 与图像 {img.shape[1]}×{img.shape[0]} 不同")
+    if flat.shape[0] == 1:
+        return {i: flat[0] for i in range(img.n_channels)}
+    if flat.shape[0] != img.n_channels:
+        raise ValueError(f"平场图有 {flat.shape[0]} 个通道，图像有 {img.n_channels} 个：请用单通道或同样通道数的平场图")
+    return {i: flat[i] for i in range(img.n_channels)}
+
+
+def make_prep(s: Settings, img: FluoImage | None = None) -> pp.Prep:
+    flat = load_flat(s.flat_path, img) if s.flat_path and img is not None else {}
+    return pp.Prep(offset=s.offset, offset_auto=s.offset_auto and s.offset is None, flat=flat,
                    mixing=None if s.mixing is None else np.asarray(s.mixing, np.float64), register_to=s.register_to,
                    background_radius=s.background_radius, background_method=s.background_method)  # fmt: skip
+
+
+def corrected(img: FluoImage, s: Settings, p: pp.Prep, *, measurement: bool = False) -> np.ndarray:
+    """``p`` applied to ``img``; with denoising or deconvolution in ``s`` (and, for the
+    measurement version, ``measure_deconvolved``) the z-stack is restored before projection."""
+    if not rs.needed(s) or (measurement and not s.measure_deconvolved):
+        return p.apply(img.channels, measurement=measurement)
+    how = img.projection or "max"
+    from vexel.packs.fluo.io import _project
+
+    return p.apply(img.channels, measurement=measurement, stack=img.stack,
+                   restore=lambda d, log: rs.restore(d, img, s, log), project=lambda st: _project(st, how)[0])  # fmt: skip
 
 
 def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, progress=None, run_model=None) -> Result:
@@ -363,10 +406,15 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
         say("按图像调整参数")
         s, changes = adapt(settings, img)
     say("图像校正")
-    p = make_prep(s)
-    seg_c = p.apply(img.channels)
+    p = make_prep(s, img)
+    if rs.needed(s):
+        say("去噪与反卷积")
+    seg_c = corrected(img, s, p)
     log = list(p.log)
-    meas_c = p.apply(img.channels, measurement=True)
+    meas_c = corrected(img, s, p, measurement=True)
+    if rs.needed(s):
+        log.append("measured on the " + ("restored (denoised / deconvolved) image" if s.measure_deconvolved else
+                                         "corrected image, not denoised or deconvolved"))  # fmt: skip
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     qc = pp.channel_qc(img.channels, eff_sat)
     say("分割")
@@ -389,8 +437,8 @@ def remeasure(res: Result, cells: np.ndarray, nuclei: np.ndarray | None, *, note
     if res.dims != 2:
         raise ValueError("editing labels works on 2D results")
     img, s = res.image, res.settings
-    p = make_prep(s)
-    meas_c = p.apply(img.channels, measurement=True)
+    p = make_prep(s, img)
+    meas_c = corrected(img, s, p, measurement=True)
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     old = res.segmentation
     used = old.used if old.used.endswith("edited") else f"{old.used} + edited"
@@ -547,7 +595,8 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
         offs = s.offset
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     qc = pp.channel_qc(stack, eff_sat)
-    p = pp.Prep(offset=offs, mixing=None if s.mixing is None else np.asarray(s.mixing, np.float64))
+    flat = load_flat(s.flat_path, img) if s.flat_path else {}
+    p = pp.Prep(offset=offs, flat=flat, mixing=None if s.mixing is None else np.asarray(s.mixing, np.float64))
     seg_c = np.empty(stack.shape, np.float32)
     meas_c = np.empty(stack.shape, np.float32)
     for z in range(stack.shape[1]):
@@ -555,6 +604,13 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
         meas_c[:, z] = p.apply(stack[:, z], measurement=True)
     del stack
     log = list(p.log)
+    if rs.needed(s):
+        say("去噪与反卷积")
+        seg_c = rs.restore(seg_c, img, s, log)
+        if s.measure_deconvolved:
+            meas_c = seg_c
+        log.append("measured on the " + ("restored (denoised / deconvolved) stack" if s.measure_deconvolved else
+                                         "corrected stack, not denoised or deconvolved"))  # fmt: skip
     log.append("3D: background measured per plane between cells; no rolling ball, no channel registration")
     ratio, known = z_ratio(img.pixel_size, img.z_step)
     say("三维分割")
@@ -600,5 +656,5 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
 
 
 __all__ = ["DEAD", "DOUBLE", "LIVE", "NOT_IN_3D", "UNSTAINED", "VIABILITY_NOT_IN_3D", "WORKFLOWS", "Change", "Result", "Settings", "Workflow",
-           "add_dead_cells", "adapt", "classify_viability", "guess_roles", "make_prep", "remeasure", "run", "run_3d", "viability_channels", "viability_summary",
+           "add_dead_cells", "adapt", "classify_viability", "corrected", "guess_roles", "load_flat", "make_prep", "remeasure", "run", "run_3d", "viability_channels", "viability_summary",
            "workflow_settings"]  # fmt: skip

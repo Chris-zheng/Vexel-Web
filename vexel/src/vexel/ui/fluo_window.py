@@ -44,6 +44,7 @@ from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
 from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo.session import session_properties
 from vexel.ui.fluo.charts import FluoChartsMixin
+from vexel.ui.fluo.prep_panel import FluoPrepMixin
 from vexel.ui.fluo.tools import FluoRegionMixin, FluoToolsMixin
 from vexel.ui.fluo.steps import FluoStepsMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
@@ -71,6 +72,7 @@ from vexel.ui.widgets import heading, muted
 @session_properties
 class FluoWindow(
     AuditQcMixin,
+    FluoPrepMixin,
     FluoChannelMixin,
     FluoZStackMixin,
     FluoToolsMixin,
@@ -369,6 +371,7 @@ class FluoWindow(
         mrow_.addWidget(self.mixing_btn)
         self.mixing_row.hide()
         pl.addWidget(self.mixing_row)
+        self._build_prep_options(pl)  # flat field, registration, denoising, deconvolution (ui/fluo/prep_panel.py)
         self._build_layer_dock()
 
         # workflows

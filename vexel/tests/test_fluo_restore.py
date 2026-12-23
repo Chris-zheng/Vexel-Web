@@ -1,0 +1,329 @@
+"""Fluorescence denoising and deconvolution (P5): theoretical and bead PSFs, the optics in the
+metadata, restoration before projection, and what segmentation and measurement each use."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import time
+
+import numpy as np
+import pytest
+import tifffile
+from scipy import ndimage as ndi
+
+from vexel.ops.prep import decon as D
+from vexel.ops.prep import psf as P
+from vexel.packs.fluo import analysis as an
+from vexel.packs.fluo import restore as rs
+from vexel.packs.fluo.io import _ome_optics_xml, from_array, read, read_optics
+from vexel.synthetic.fluo import NAMES, cells_stack, cells_volume
+
+
+def _fwhm(profile: np.ndarray, step: float) -> float:
+    v = profile / profile.max()
+    above = np.flatnonzero(v >= 0.5)
+    lo, hi = above[0], above[-1]  # linear interpolation at both half-maximum crossings
+    left = lo - (v[lo] - 0.5) / (v[lo] - v[lo - 1])
+    right = hi + (v[hi] - 0.5) / (v[hi] - v[hi + 1])
+    return float((right - left) * step)
+
+
+# -- theoretical PSFs ---------------------------------------------------------------------------
+
+
+def test_widefield_psf_matches_textbook_widths() -> None:
+    h = P.widefield_psf(1.4, 520, 0.04, 0.04, n=1.518, shape=(61, 41, 41))
+    assert h.shape == (61, 41, 41) and abs(h.sum() - 1) < 1e-9
+    assert np.allclose(h, h[::-1]) and np.allclose(h, h[:, ::-1]) and np.allclose(h, h[:, :, ::-1])
+    lateral = _fwhm(h[30, 20], 0.04)
+    axial = _fwhm(h[:, 20, 20], 0.04)
+    assert lateral == pytest.approx(0.51 * 0.52 / 1.4, rel=0.15)  # 0.19 µm
+    assert axial == pytest.approx(0.88 * 0.52 / (1.518 - np.sqrt(1.518**2 - 1.4**2)), rel=0.15)  # 0.49 µm
+
+
+def test_confocal_psf_is_narrower_and_the_pinhole_matters() -> None:
+    kw = dict(pixel_um=0.04, z_step_um=0.04, n=1.518, shape=(61, 41, 41))
+    wf = P.widefield_psf(1.4, 520, **kw)
+    cf = P.confocal_psf(1.4, 488, 520, **kw)
+    open_ = P.confocal_psf(1.4, 488, 520, pinhole_au=5.0, **kw)
+    assert abs(cf.sum() - 1) < 1e-9
+    assert _fwhm(cf[30, 20], 0.04) < _fwhm(wf[30, 20], 0.04)
+    assert _fwhm(cf[:, 20, 20], 0.04) < _fwhm(wf[:, 20, 20], 0.04)
+    assert _fwhm(open_[:, 20, 20], 0.04) > _fwhm(cf[:, 20, 20], 0.04)  # a wide pinhole loses sectioning
+
+
+def test_psf_extent_is_capped_by_the_stack() -> None:
+    h = P.widefield_psf(1.4, 520, 0.1, 0.2, max_shape=(64, 512, 512))
+    assert h.shape[0] <= 25 and h.shape[1] <= 33
+    small = P.widefield_psf(1.4, 520, 0.1, 0.2, max_shape=(6, 20, 20))
+    assert small.shape[0] <= 5 and small.shape[1] <= 19
+    with pytest.raises(ValueError):
+        P.widefield_psf(1.6, 520, 0.1, 0.2, n=1.518)  # NA above the immersion index
+
+
+# -- optics from the metadata -------------------------------------------------------------------
+
+OME = """<?xml version="1.0" encoding="UTF-8"?>
+<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">
+ <Instrument ID="Instrument:0"><Objective ID="Objective:0" LensNA="1.4" Immersion="Oil" NominalMagnification="63"/></Instrument>
+ <Image ID="Image:0"><ObjectiveSettings ID="Objective:0" RefractiveIndex="1.518"/>
+  <Pixels ID="Pixels:0" DimensionOrder="XYCZT" Type="uint16" SizeX="64" SizeY="64" SizeC="1" SizeZ="1" SizeT="1"
+          PhysicalSizeX="0.1" PhysicalSizeY="0.1">
+   <Channel ID="Channel:0:0" Name="GFP" SamplesPerPixel="1" EmissionWavelength="520" ExcitationWavelength="488"
+            PinholeSize="56" PinholeSizeUnit="µm" AcquisitionMode="LaserScanningConfocalMicroscopy"/>
+   <TiffData/>
+  </Pixels></Image></OME>"""
+
+
+def test_optics_from_ome_xml() -> None:
+    o = _ome_optics_xml(OME)
+    assert o == {"na": 1.4, "immersion": "oil", "refractive_index": 1.518, "magnification": 63.0, "pinhole_um": [56.0],
+                 "modality": "confocal"}  # fmt: skip
+    img = from_array(np.zeros((1, 64, 64), np.uint16), ["GFP"], pixel_size=0.1)
+    img.optics, img.emission = o, [520.0]
+    r = read_optics(img)
+    assert r["modality"] == "confocal" and r["na"] == 1.4 and r["refractive_index"] == 1.518
+    assert r["pinhole_au"] == pytest.approx(56 / (1.22 * 0.52 * 63 / 1.4), rel=1e-6)  # about 1.96 AU
+    assert set(r["known"]) == {"na", "immersion", "refractive_index", "magnification", "pinhole_um", "modality"}
+
+
+def test_optics_read_from_an_ome_tiff(tmp_path) -> None:
+    p = tmp_path / "confocal.ome.tif"
+    tifffile.imwrite(p, np.zeros((64, 64), np.uint16), description=OME.replace("µm", "um"), metadata=None)  # TIFF text is ASCII
+    img = read(p)
+    assert img.optics.get("na") == 1.4 and img.optics.get("modality") == "confocal"
+
+
+def test_unknown_optics_get_stated_defaults() -> None:
+    img = from_array(np.zeros((1, 32, 32), np.uint16), ["C1"], pixel_size=0.3)
+    r = read_optics(img)
+    assert r == {"na": 0.8, "immersion": "air", "refractive_index": 1.0, "modality": "widefield", "pinhole_au": 1.0, "known": []}
+    s = an.Settings(na=1.2, immersion="water", modality="confocal")
+    o = rs.optics(img, s)
+    assert o["na"] == 1.2 and o["refractive_index"] == 1.333 and o["modality"] == "confocal"
+
+
+# -- PSF from beads -----------------------------------------------------------------------------
+
+
+def _beads(seed: int = 0, sigma=(2.0, 1.2, 1.2), n: int = 20, shape=(40, 160, 160)) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    vol = np.zeros(shape, np.float32)
+    pts: list[np.ndarray] = []
+    for _ in range(20000):  # random positions, every pair farther apart than two crops in y or x
+        if len(pts) == n:
+            break
+        c = rng.uniform([9, 8, 8], np.array(shape) - [9, 8, 8])
+        if all(np.max(np.abs(c[1:] - q[1:])) > 26 for q in pts):
+            pts.append(c)
+    for c in pts:  # sub-pixel positions: the average must re-centre them
+        i = np.floor(c).astype(int)
+        f = c - i
+        for dz in (0, 1):
+            for dy in (0, 1):
+                for dx in (0, 1):
+                    w = (f[0] if dz else 1 - f[0]) * (f[1] if dy else 1 - f[1]) * (f[2] if dx else 1 - f[2])
+                    vol[i[0] + dz, i[1] + dy, i[2] + dx] += 50000 * w
+    blurred = ndi.gaussian_filter(vol, sigma) + 100
+    return rng.poisson(blurred).astype(np.float32), np.array(pts)
+
+
+def test_bead_psf_recovers_the_blur() -> None:
+    img, pts = _beads()
+    psf, n = P.bead_psf(img, (8, 6, 6))
+    assert n >= 10 and psf.shape == (17, 13, 13) and abs(psf.sum() - 1) < 1e-9
+    assert np.unravel_index(np.argmax(psf), psf.shape) == (8, 6, 6)
+    # widths: Gaussian sigma 2 / 1.2 -> FWHM 4.7 / 2.8 voxels (plus a little from averaging)
+    assert _fwhm(psf[:, 6, 6], 1.0) == pytest.approx(2.355 * 2.0, rel=0.2)
+    assert _fwhm(psf[8, 6], 1.0) == pytest.approx(2.355 * 1.2, rel=0.2)
+
+
+def test_bead_psf_skips_crowded_and_saturated_beads_and_refuses_empty_images() -> None:
+    img, _ = _beads(n=6)
+    pair = img.copy()
+    pair[20, 60:63, 60:63] += 1500  # two spots side by side: neither is isolated
+    pair[20, 60:63, 66:69] += 1500
+    _, n_all = P.bead_psf(img, (8, 6, 6))
+    _, n_pair = P.bead_psf(pair, (8, 6, 6))
+    assert n_pair == n_all  # the close pair is left out
+    with pytest.raises(ValueError, match="saturated"):
+        P.bead_psf(img, (8, 6, 6), saturation=float(img.min()))
+    with pytest.raises(ValueError):
+        P.bead_psf(np.random.default_rng(0).normal(100, 1, (20, 64, 64)), (4, 4, 4))
+
+
+def test_psf_file_round_trip_and_dimensions(tmp_path) -> None:
+    h = P.widefield_psf(1.2, 520, 0.1, 0.25, n=1.333, shape=(9, 15, 15))
+    path = rs.save_psf(h, tmp_path / "psf.tif", pixel_um=0.1, z_step_um=0.25)
+    back = rs.load_psf(path)
+    assert back.shape == h.shape and np.allclose(back, h / h.sum(), atol=1e-6)
+    img2d = from_array(np.ones((1, 64, 64), np.float32), ["GFP"], pixel_size=0.1)
+    s = an.Settings(psf_source="file", psf_path=str(path), decon="rl")
+    k, where = rs.channel_psf(img2d, 0, s, 2, (64, 64))
+    assert k.shape == (15, 15) and "psf.tif" in where
+    flat = rs.save_psf(h[4], tmp_path / "psf2d.tif")
+    with pytest.raises(ValueError, match="三维"):
+        rs.channel_psf(img2d, 0, an.Settings(psf_source="file", psf_path=str(flat)), 3, (8, 64, 64))
+
+
+# -- deconvolution of a z-stack -----------------------------------------------------------------
+
+
+def _blurred_volume(seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cells of ``cells_volume`` as the true dye density, blurred by a widefield PSF (NA 1.0
+    water, 0.2 µm pixels, 0.5 µm planes) with Poisson noise. Returns truth, image, PSF."""
+    _, truth = cells_volume(96, 8, planes=24, z_ratio=2.5, seed=seed)
+    dye = np.where(truth.nuclei > 0, 300.0, np.where(truth.cells > 0, 120.0, 0.0)).astype(np.float32) + 10.0
+    h = P.widefield_psf(1.0, 520, 0.2, 0.5, n=1.333, max_shape=dye.shape)
+    from scipy.signal import fftconvolve
+
+    pads = [(k // 2, k // 2) for k in h.shape]
+    blurred = np.maximum(fftconvolve(np.pad(dye, pads, mode="reflect"), h, mode="valid"), 0)
+    rng = np.random.default_rng(seed)
+    return dye, rng.poisson(blurred).astype(np.float32), h
+
+
+def test_3d_deconvolution_improves_a_synthetic_stack_and_keeps_light() -> None:
+    truth, img, h = _blurred_volume()
+    out = D.richardson_lucy(img, h, 30, edges="reflect", pad=rs.RL_PAD)
+    err_before = np.abs(img - truth).mean()
+    err_after = np.abs(out - truth).mean()
+    assert err_after < 0.8 * err_before
+    # the axial edges get steeper, almost back to the truth's (measured after a light blur, so
+    # pixel noise does not count as edges)
+    gz_t, gz_b, gz_a = (np.abs(np.diff(ndi.gaussian_filter(a, 0.7), axis=0)).mean() for a in (truth, img, out))
+    assert gz_a > 1.5 * gz_b and gz_a < 1.2 * gz_t
+    assert out.sum() == pytest.approx(img.sum(), rel=0.02)  # total intensity within 2 %
+
+
+def test_restore_settings_use_the_images_optics() -> None:
+    truth, img, _ = _blurred_volume(1)
+    fi = dataclasses.replace(from_array(img[None], ["GFP"], axes="CZYX", pixel_size=0.2), z_step=0.5)
+    fi.optics, fi.emission = {"na": 1.0, "immersion": "water"}, [520.0]
+    log: list[str] = []
+    out = rs.restore(img[None], fi, an.Settings(decon="rl", decon_iterations=30), log)
+    assert out.shape == (1, *img.shape) and "NA 1.00" in log[0] and "n 1.333" in log[0]
+    assert np.abs(out[0] - truth).mean() < 0.8 * np.abs(img - truth).mean()
+    fast = rs.restore(img[None], fi, an.Settings(decon="wiener"))
+    assert np.abs(fast[0] - truth).mean() < np.abs(img - truth).mean()
+
+
+def test_rl_speed_on_a_64x512x512_stack() -> None:
+    """Acceptance: 30 iterations of a 64×512² stack in at most 2 s on a laptop (Apple M-series,
+    1.8 s measured); the limit here leaves room for slower CI machines."""
+    rng = np.random.default_rng(0)
+    stack = rng.poisson(50, (64, 512, 512)).astype(np.float32)
+    h = P.widefield_psf(1.4, 520, 0.1, 0.2, max_shape=stack.shape)
+    t = time.perf_counter()
+    out = D.richardson_lucy(stack, h, 30, edges="reflect", pad=rs.RL_PAD)
+    dt = time.perf_counter() - t
+    assert out.shape == stack.shape
+    assert dt < float(os.environ.get("VEXEL_DECON_LIMIT", "8"))
+
+
+def test_half_kernel_lateral_padding_changes_only_the_borders() -> None:
+    _, img, h = _blurred_volume(2)
+    full = D.richardson_lucy(img, h, 20, pad=1.0)
+    half = D.richardson_lucy(img, h, 20, pad=rs.RL_PAD)
+    span = float(full.max() - full.min())
+    rz, ry, rx = (s // 2 for s in h.shape)
+    inner = (slice(rz, -rz), slice(ry, -ry), slice(rx, -rx))
+    assert np.abs(full - half)[inner].max() < 0.02 * span
+    assert half.sum() == pytest.approx(full.sum(), rel=0.005)
+
+
+# -- the analysis: order, segmentation vs measurement, records ----------------------------------
+
+
+def _stack_image() -> tuple[object, an.Settings]:
+    st, _, _ = cells_stack(128, 6, planes=12)
+    img = dataclasses.replace(from_array(st, list(NAMES), axes="CZYX", pixel_size=0.3), z_step=0.8)
+    return img, an.workflow_settings("cells", img)
+
+
+def test_without_restoration_nothing_changes() -> None:
+    img, s = _stack_image()
+    old = an.Settings.from_dict({k: v for k, v in s.to_dict().items() if k not in ("decon", "denoise", "flat_path", "psf_source")})
+    p = an.make_prep(old, img)
+    assert np.array_equal(an.corrected(img, old, p), an.make_prep(old).apply(img.channels))
+    assert np.array_equal(an.corrected(img, old, p, measurement=True), an.make_prep(old).apply(img.channels, measurement=True))
+
+
+def test_restore_runs_on_the_corrected_stack_before_projection() -> None:
+    img, s = _stack_image()
+    seen = {}
+
+    def spy(data, log):
+        seen["shape"], seen["min"] = data.shape, float(data.min())
+        log.append("spy")
+        return data
+
+    p = an.make_prep(s, img)
+    from vexel.packs.fluo.io import _project
+
+    out = p.apply(img.channels, stack=img.stack, restore=spy, project=lambda st: _project(st, "max")[0])
+    assert seen["shape"] == img.stack.shape and seen["min"] >= 0  # the whole stack, offset already subtracted
+    assert p.log[0].startswith("offset") and p.log[1] == "spy"
+    assert np.allclose(out, p.apply(img.channels))  # offset and flat commute with the max projection
+
+
+def test_segmentation_uses_the_restored_image_measurement_the_corrected_one() -> None:
+    img, s = _stack_image()
+    s.background_radius = None
+    plain = an.run(img, s, adapt_to_image=False)
+    s2 = an.Settings.from_dict({**s.to_dict(), "decon": "rl", "decon_iterations": 15})
+    dec = an.run(img, s2, adapt_to_image=False)
+    assert not np.allclose(dec.seg_channels, plain.seg_channels)
+    assert np.array_equal(dec.meas_channels, plain.meas_channels)
+    assert any("not denoised or deconvolved" in line for line in dec.prep_log)
+    s3 = an.Settings.from_dict({**s2.to_dict(), "measure_deconvolved": True})
+    adv = an.run(img, s3, adapt_to_image=False)
+    assert not np.allclose(adv.meas_channels, plain.meas_channels)
+    assert abs(adv.cells.shape[0] - plain.cells.shape[0]) <= 2
+
+
+def test_3d_analysis_restores_the_stack() -> None:
+    img, s = _stack_image()
+    s2 = an.Settings.from_dict({**s.to_dict(), "decon": "rl", "decon_iterations": 10, "denoise": "gaussian"})
+    res = an.run_3d(img, s2, adapt_to_image=False)
+    assert res.summary["cells"] >= 1
+    assert any(line.startswith("deconvolution 3D") for line in res.prep_log)
+    assert any(line.startswith("denoise gaussian") for line in res.prep_log)
+
+
+def test_theoretical_psf_needs_the_scale() -> None:
+    st, _, _ = cells_stack(96, 4, planes=8)
+    img = from_array(st, list(NAMES), axes="CZYX")
+    s = an.Settings.from_dict({**an.workflow_settings("cells", img).to_dict(), "decon": "rl"})
+    with pytest.raises(ValueError, match="像素大小"):
+        an.run(img, s, adapt_to_image=False)
+
+
+def test_flat_field_file(tmp_path) -> None:
+    img, s = _stack_image()
+    h, w = img.shape
+    yy, xx = np.mgrid[:h, :w]
+    flat = (1.0 + 0.3 * xx / w).astype(np.float32)
+    tifffile.imwrite(tmp_path / "flat.tif", flat)
+    s.flat_path = str(tmp_path / "flat.tif")
+    p = an.make_prep(s, img)
+    assert sorted(p.flat) == list(range(img.n_channels))
+    res = an.run(img, s, adapt_to_image=False)
+    assert any(line.startswith("flat field") for line in res.prep_log)
+    tifffile.imwrite(tmp_path / "small.tif", flat[:10, :10])
+    s.flat_path = str(tmp_path / "small.tif")
+    with pytest.raises(ValueError, match="平场图大小"):
+        an.make_prep(s, img)
+
+
+def test_settings_round_trip_and_batch_recipe() -> None:
+    from vexel.packs.fluo.record import batch_recipe
+
+    s = an.Settings(decon="wiener", denoise="median", denoise_strength=2.0, na=1.3, immersion="oil", modality="confocal",
+                    flat_path="/x/flat.tif", measure_deconvolved=True)  # fmt: skip
+    d = s.to_dict()
+    assert an.Settings.from_dict(d) == s
+    rec = batch_recipe(d, 4, "cells", z="3d")
+    params = rec.steps[0].params["settings"]
+    assert params["decon"] == "wiener" and params["na"] == 1.3 and params["flat_path"] == "/x/flat.tif"

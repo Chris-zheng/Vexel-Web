@@ -14,6 +14,7 @@ viewing (planes, orthogonal views, 3D projections; see ``volume``); a time serie
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -55,6 +56,7 @@ class FluoImage:
     n_timepoints: int = 1  # number of T frames in the source file
     timepoint: int = 0  # active 0-based T index
     scenes: list[str] = field(default_factory=list)  # available scenes/FOVs in multi-scene files
+    optics: dict[str, Any] = field(default_factory=dict)  # objective and detection from the metadata (see ``read_optics``)
 
     def planes(self, how: str | int) -> np.ndarray:
         """``(C, Y, X)`` float32 of the stack: "max" or "mean" projection, or one plane (0-based)."""
@@ -245,6 +247,142 @@ def _ome_pixel_meta(path: Path) -> tuple[list[float | None], list[float | None],
     return ex, em, sig_bits
 
 
+_MODALITY = {"widefield": "widefield", "laserscanningconfocalmicroscopy": "confocal", "spinningdiskconfocal": "spinning_disk",
+             "slitscanconfocal": "confocal", "multiphotonmicroscopy": "multiphoton", "lightsheet": "lightsheet",
+             "singlemoleculeimaging": "widefield", "totalinternalreflection": "widefield", "epifluorescence": "widefield"}
+
+
+def _num(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 and math.isfinite(f) else None
+
+
+def _enum_text(v: Any) -> str:
+    v = getattr(v, "value", v)
+    return str(v or "").strip()
+
+
+def _optics_dict(na: Any, immersion: Any, index: Any, magnification: Any, pinholes: list[Any], modes: list[Any],
+                 pinhole_unit: str = "µm") -> dict[str, Any]:  # fmt: skip
+    """The optics fields that are known (absent keys: not in the file)."""
+    out: dict[str, Any] = {}
+    if (v := _num(na)) is not None:
+        out["na"] = v
+    imm = _enum_text(immersion).lower()
+    if imm and imm not in ("other", "unknown"):
+        out["immersion"] = imm
+    if (v := _num(index)) is not None:
+        out["refractive_index"] = v
+    if (v := _num(magnification)) is not None:
+        out["magnification"] = v
+    scale = {"µm": 1.0, "um": 1.0, "nm": 1e-3, "mm": 1e3}.get(pinhole_unit.lower().replace("micrometer", "um"), 1.0)
+    ph = [(_num(p) or 0.0) * scale or None for p in pinholes]
+    if any(ph):
+        out["pinhole_um"] = ph
+    kinds = [_MODALITY.get(re.sub(r"[^a-z]", "", _enum_text(m).lower()), "") for m in modes]
+    if any(kinds):
+        out["modality"] = next(k for k in kinds if k)
+    return out
+
+
+def _ome_optics_xml(xml: str) -> dict[str, Any]:
+    """NA, immersion, refractive index, magnification, pinhole and modality from OME-XML."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return {}
+
+    def tag(el: ET.Element) -> str:
+        return el.tag.rsplit("}", 1)[-1]
+
+    obj: dict[str, str] = {}
+    settings: dict[str, str] = {}
+    pinholes: list[Any] = []
+    modes: list[Any] = []
+    unit = "µm"
+    for el in root.iter():
+        t = tag(el)
+        if t == "Objective" and not obj:
+            obj = dict(el.attrib)
+        elif t == "ObjectiveSettings" and not settings:
+            settings = dict(el.attrib)
+        elif t == "Channel":
+            pinholes.append(el.attrib.get("PinholeSize"))
+            modes.append(el.attrib.get("AcquisitionMode") or el.attrib.get("ContrastMethod"))
+            unit = el.attrib.get("PinholeSizeUnit", unit)
+    return _optics_dict(obj.get("LensNA"), obj.get("Immersion"), settings.get("RefractiveIndex"), obj.get("NominalMagnification"),
+                        pinholes, modes, unit)  # fmt: skip
+
+
+def _ome_optics(path: Path) -> dict[str, Any]:
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tf:
+            xml = tf.ome_metadata if tf.is_ome else None
+    except Exception:  # noqa: BLE001
+        return {}
+    return _ome_optics_xml(xml) if xml else {}
+
+
+def _bioio_optics(img: Any) -> dict[str, Any]:
+    """The same fields from a BioImage's OME model (CZI, ND2, LIF readers fill it in)."""
+    try:
+        ome = getattr(img, "ome_metadata", None)
+        if ome is None or not getattr(ome, "images", None):
+            return {}
+        image = ome.images[0]
+        objective = None
+        settings = getattr(image, "objective_settings", None)
+        for inst in getattr(ome, "instruments", None) or []:
+            for o in getattr(inst, "objectives", None) or []:
+                if objective is None or (settings is not None and getattr(o, "id", None) == getattr(settings, "id", None)):
+                    objective = o
+        chans = getattr(image.pixels, "channels", None) or []
+        unit = _enum_text(getattr(chans[0], "pinhole_size_unit", "µm")) if chans else "µm"
+        return _optics_dict(getattr(objective, "lens_na", None), getattr(objective, "immersion", None),
+                            getattr(settings, "refractive_index", None), getattr(objective, "nominal_magnification", None),
+                            [getattr(c, "pinhole_size", None) for c in chans],
+                            [getattr(c, "acquisition_mode", None) for c in chans], unit or "µm")  # fmt: skip
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def read_optics(img: "FluoImage") -> dict[str, Any]:
+    """The image's optics with what is missing filled in, for a theoretical PSF: ``na``,
+    ``immersion``, ``refractive_index``, ``modality`` ("widefield" or "confocal"), ``pinhole_au``
+    and ``known`` (the keys that came from the file). Unknown NA: 0.8 dry or 1.3 immersion;
+    unknown index: from the immersion medium (air when nothing is known)."""
+    from vexel.ops.prep.psf import IMMERSION_INDEX
+
+    o = dict(img.optics or {})
+    known = sorted(k for k in ("na", "immersion", "refractive_index", "magnification", "pinhole_um", "modality") if k in o)
+    imm = str(o.get("immersion", "")).lower()
+    n = o.get("refractive_index") or next((v for k, v in IMMERSION_INDEX.items() if k in imm), None)
+    na = o.get("na")
+    if n is None:
+        n = 1.518 if (na or 0) > 1.0 else 1.0
+    if na is None:
+        na = 1.3 if n > 1.2 else 0.8
+    na = min(float(na), 0.98 * float(n))
+    modality = o.get("modality") or ("confocal" if o.get("pinhole_um") else "widefield")
+    if modality in ("spinning_disk", "confocal"):
+        modality = "confocal"
+    elif modality != "widefield":
+        modality = "widefield" if modality != "multiphoton" else "confocal"
+    pinhole_au = 1.0
+    ph = [p for p in (o.get("pinhole_um") or []) if p]
+    em = next((e for e in img.emission if e), None) or 520.0
+    if ph and o.get("magnification"):  # pinhole in the image plane (µm) → Airy units
+        pinhole_au = float(ph[0]) / (1.22 * em / 1000.0 * float(o["magnification"]) / na)
+        pinhole_au = float(min(max(pinhole_au, 0.2), 10.0))
+    return {"na": float(na), "immersion": imm or ("oil" if n > 1.45 else "water" if n > 1.3 else "air"),
+            "refractive_index": float(n), "modality": modality, "pinhole_au": pinhole_au, "known": known}
+
+
 def _ome_wavelengths(path: Path) -> tuple[list[float | None], list[float | None]]:
     """(excitation, emission) per channel from an OME-TIFF's metadata (empty lists without)."""
     ex, em, _ = _ome_pixel_meta(path)
@@ -304,6 +442,7 @@ def _read_bioio(path: Path, projection: str, *, scene: int | str | None = None, 
     out.n_timepoints = n_t
     out.timepoint = t_idx
     out.scenes = scenes
+    out.optics = _bioio_optics(img)
     return out
 
 
@@ -427,6 +566,8 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
                       ex, z_step=z_step, significant_bits=bit_depth if bit_depth is not None else sig_bits)  # fmt: skip
         img.n_timepoints = n_t
         img.timepoint = t_idx
+        if suffix in {".tif", ".tiff"}:
+            img.optics = _ome_optics(path)
         if img.n_channels == 3 and names == ["Red", "Green", "Blue"]:
             img.colours = ["#ef4444", "#22c55e", "#3b82f6"]
     if bit_depth is not None and suffix in BIOIO_SUFFIXES:
@@ -450,4 +591,4 @@ def write_ome_tiff(path: str | Path, img: FluoImage) -> Path:
     return path
 
 
-__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "bit_depth_unknown", "likely_bit_depth", "colour_for", "wavelength_of", "wavelength_text", "from_array", "read", "saturation_level", "write_ome_tiff"]
+__all__ = ["BIOIO_SUFFIXES", "SUFFIXES", "FluoImage", "assign_colours", "bit_depth_unknown", "likely_bit_depth", "colour_for", "read_optics", "wavelength_of", "wavelength_text", "from_array", "read", "saturation_level", "write_ome_tiff"]

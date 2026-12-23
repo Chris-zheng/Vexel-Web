@@ -110,6 +110,10 @@ def op_saturation_mask(params: SaturationParams, ctx: Context, *, image: np.ndar
 _REGION = {
     "region": (list[float] | None, Field(None, description="region [x0, y0, x1, y1] in image pixels; None: the whole micrograph")),
     "crop_rows": (int | None, Field(None, ge=1, description="rows of the micrograph above the instrument's data bar")),
+    "prep": (list[dict[str, Any]], Field(default_factory=list, description=(
+        "the measurement's own preprocessing before it segments, as in the SEM window: steps "
+        "{op, params, enabled} of packs.sem.process.OPS, e.g. "
+        "{\"op\": \"deconvolve\", \"params\": {\"method\": \"wiener\", \"sigma\": 1.5}}"))),
 }
 
 
@@ -135,17 +139,32 @@ def _shapes(an: sem_analysis.Analysis) -> list[dict[str, Any]]:
     return [{"kind": kind, "points": pts, "color": color, "anchor": list(anchor), "label": label} for kind, pts, color, anchor, label in an.shapes]
 
 
+def prep_noise_ratio(spec: sem_analysis.AnalysisSpec, image: np.ndarray, mask: np.ndarray | None, crop_rows: int | None) -> float:
+    """Pixel noise after the measurement's own preprocessing over the noise before it (region of
+    the measurement): above 1, the preprocessing amplified noise (deconvolution, sharpening);
+    below 1, it smoothed. A production line watches it with a QC limit."""
+    from vexel.ops.prep.noise import noise_sigma
+
+    a, _m, (x0, y0, x1, y1) = sem_analysis.analysis_input(spec, image, mask, crop_rows)
+    before = noise_sigma(np.asarray(image[y0:y1, x0:x1], np.float64), axis=1)
+    return float(noise_sigma(np.asarray(a, np.float64), axis=1) / max(before, 1e-12))
+
+
 def run_measurement(recipe: str, params: dict[str, Any], ctx: Context, image: np.ndarray, mask: np.ndarray | None = None) -> OpResult:
     scale, unit, factor = _scale_from_ctx(ctx)
     raw = dict(params)
     region, crop_rows = raw.pop("region", None), raw.pop("crop_rows", None)
+    prep = [sem_process.Step(**st) for st in raw.pop("prep", None) or []]
     if crop_rows is None and ctx.crop_rows is not None:
         crop_rows = ctx.crop_rows
-    spec = sem_analysis.AnalysisSpec(id=1, recipe=recipe, region=region, params=raw)
-    an = sem_analysis.run(spec, np.asarray(image, dtype=np.float64), scale, mask=None if mask is None else np.asarray(mask, bool),
-                          crop_rows=crop_rows)  # fmt: skip
+    spec = sem_analysis.AnalysisSpec(id=1, recipe=recipe, region=region, params=raw, prep=prep)
+    img = np.asarray(image, dtype=np.float64)
+    m = None if mask is None else np.asarray(mask, bool)
+    an = sem_analysis.run(spec, img, scale, mask=m, crop_rows=crop_rows)
     table = an.objects.copy() if isinstance(an.objects, pd.DataFrame) else pd.DataFrame()
     qc = {"n_objects": float(len(table)), "n_warnings": float(len(an.warnings)), "has_error": 1.0 if an.error else 0.0}
+    if not an.error and any(st.enabled for st in prep):
+        qc["prep_noise_ratio"] = prep_noise_ratio(spec, img, m, crop_rows)
     return OpResult({"table": table, "summary": _summary_dict(an, unit, factor, scale.calibrated), "geometry": _shapes(an)}, qc=qc)
 
 
@@ -165,4 +184,4 @@ for _rec in sem_analysis.RECIPES.values():
     _make_measurement_op(_rec)
 
 
-__all__ = ["SaturationParams", "op_saturation_mask", "run_measurement"]
+__all__ = ["SaturationParams", "op_saturation_mask", "prep_noise_ratio", "run_measurement"]

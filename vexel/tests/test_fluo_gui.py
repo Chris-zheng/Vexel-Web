@@ -632,3 +632,45 @@ def test_edit_cell_outlines_on_the_picture_then_apply(app, tmp_path):
     assert w.result.summary["cells"] == n0 and w.cell_table.rowCount() == n0 and "edited" not in w.result.segmentation.used
     assert w.redo_any() and w.result is edited
     w.close()
+
+
+def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window, tmp_path):
+    """② 预处理 (P5): flat field, registration, denoising and deconvolution; the optics from the
+    file (none here: stated as assumed), a PSF made from a bead image, the advanced measurement switch."""
+    from scipy import ndimage as ndi
+
+    w = window
+    assert "文件没有记录" in w.psf_label.text() or w.decon_combo.currentData() == "none"
+    flat = tmp_path / "flat.tif"
+    tifffile.imwrite(flat, np.ones((256, 256), np.float32))
+    assert w.choose_flat(str(flat)) and w.flat_box.isChecked()
+    w.register_box.setChecked(True)
+    w.register_combo.setCurrentIndex(0)
+    w.denoise_combo.setCurrentIndex(w.denoise_combo.findData("gaussian"))
+    w.decon_combo.setCurrentIndex(w.decon_combo.findData("rl"))
+    w.decon_iter.setValue(10)
+    w.choose_workflow("cells")  # the workflow's defaults leave the prep switches alone
+    s = w.current_settings()
+    assert s.flat_path == str(flat) and s.register_to == 0 and s.denoise == "gaussian"
+    assert s.decon == "rl" and s.decon_iterations == 10 and s.psf_source == "theoretical"
+    assert s.na == pytest.approx(w.na_spin.value()) and s.modality == "widefield" and not s.measure_deconvolved
+    assert w.run(wait=True)
+    log = w.result.prep_log
+    assert any(line.startswith("deconvolution 2D") for line in log) and any(line.startswith("flat field") for line in log)
+    assert any(line.startswith("registration") for line in log)
+    # a PSF from a bead image
+    beads = np.full((128, 128), 100.0, np.float32)
+    for y, x in ((30, 30), (30, 95), (95, 30), (95, 95), (62, 62)):
+        beads[y, x] += 40000
+    beads = np.random.default_rng(0).poisson(ndi.gaussian_filter(beads, 1.3)).astype(np.uint16)
+    bead_path = tmp_path / "beads.tif"
+    tifffile.imwrite(bead_path, beads)
+    out = w.psf_from_bead_image(str(bead_path), out=str(tmp_path / "beads_psf.tif"))
+    assert out and Path(out).exists() and w.psf_combo.currentData() == "file"
+    w.measure_decon_box.setChecked(True)
+    s = w.current_settings()
+    assert s.psf_source == "file" and s.psf_path == out and s.measure_deconvolved
+    from vexel.packs.fluo import analysis as an
+
+    w._prep_from_settings(an.Settings())  # a record without corrections switches them off
+    assert w.decon_combo.currentData() == "none" and not w.flat_box.isChecked() and not w.register_box.isChecked()
