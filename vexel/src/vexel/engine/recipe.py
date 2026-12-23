@@ -62,13 +62,15 @@ class InputSelect(_Model):
     """
 
     channel: int = Field(0, ge=0)
-    z: int = Field(0, ge=0)
+    z: int | Literal["max", "mean"] = Field(0)
     channels: dict[str, int] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_names(self) -> "InputSelect":
         import re
 
+        if isinstance(self.z, bool) or (isinstance(self.z, int) and self.z < 0):
+            raise ValueError(f"z must be >= 0, 'max', or 'mean', got {self.z!r}")
         for name, index in self.channels.items():
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
                 raise ValueError(f"channel name {name!r} must be lower-case letters, digits or '_' and start with a letter")

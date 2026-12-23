@@ -138,6 +138,43 @@ class SemBatchMixin:
         queue.submit_batch(paths, _run_one, label_fn=lambda p: Path(p).name)
         return queue
 
+    def open_batch(self: Any) -> bool:
+        """文件 → 批量分析: the shared batch window (``vexel.ui.batch``, as 液滴 and 荧光) with
+        the selected saved method or automatic measurement, per-image vendor calibration, and
+        replicate-level group statistics."""
+        from vexel.packs.sem import methods
+        from vexel.packs.sem.analysis import RECIPES
+        from vexel.packs.sem.record import batch_recipe
+        from vexel.ui.batch import BatchWindow
+
+        win = getattr(self, "_batch_window", None)
+        if win is not None and win.is_running():
+            win.show()
+            win.raise_()
+            return True
+
+        name = self.method_box.currentData() if hasattr(self, "method_box") else None
+        m = methods.get(name) if name else None
+        if m is not None:
+            steps = list(m.steps) + list(m.prep)
+            recipe = batch_recipe(m.recipe, m.params, steps=steps, name=m.name)
+            label = tr(f"方案“{m.name}”（来自主窗口当前的选择）")
+        elif self.ms is not None and self.ms.analyses:
+            row = self.auto_list.currentRow() if hasattr(self, "auto_list") else -1
+            spec = self.ms.analyses[row] if 0 <= row < len(self.ms.analyses) else self.ms.analyses[-1]
+            steps = [s.model_dump() for s in self.ms.processing.steps] + [s.model_dump() for s in spec.prep]
+            recipe = batch_recipe(spec.recipe, spec.params, steps=steps, name=f"sem_{spec.recipe}")
+            shown = spec.name if spec.name and spec.name != "自动规划" else tr(RECIPES[spec.recipe].label)
+            label = tr(f"测量“{shown}”（来自主窗口当前的选择）")
+        else:
+            QMessageBox.information(self, tr("批量分析"), tr("请先运行一项自动测量，或选择一个已保存方案。"))
+            return False
+
+        # pixel_um=None: each SEM micrograph uses its own vendor metadata / confirmed calibration unless overridden in the table.
+        self._batch_window = BatchWindow(recipe, label, None, None, kind="image")
+        self._batch_window.show()
+        return True
+
     def _batch_dialog(self: Any) -> None:
         from vexel.packs.sem import measure_io, methods
 

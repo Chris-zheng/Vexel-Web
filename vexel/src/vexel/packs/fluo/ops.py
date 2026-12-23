@@ -41,6 +41,11 @@ def pixel_size_um(ctx: Context) -> float | None:
     return float(ctx.spacing_yx[1]) * _TO_UM[unit] if unit in _TO_UM else None
 
 
+def z_step_um(ctx: Context) -> float | None:
+    unit = (ctx.space_unit or "px").lower()
+    return float(ctx.spacing_z) * _TO_UM[unit] if ctx.spacing_z and unit in _TO_UM else None
+
+
 def flat_summary(summary: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     """Nested summary values as ``a.b`` keys, so results.csv gets one column per number."""
     out: dict[str, Any] = {}
@@ -88,4 +93,49 @@ def op_fluo_analyze(params: FluoAnalyzeParams, ctx: Context, *, image: np.ndarra
     return OpResult({"table": table, "summary": summary, "labels": labels}, qc=qc)
 
 
-__all__ = ["EXTRA", "FluoAnalyzeParams", "flat_summary", "op_fluo_analyze", "pixel_size_um"]
+@register_op(
+    "fluo.analyze_3d",
+    scope=Scope.VOLUME,
+    inputs={"image": Kind.IMAGE, **{c: Kind.IMAGE for c in EXTRA}},
+    optional_inputs=EXTRA,
+    outputs={"table": Kind.TABLE, "summary": Kind.SUMMARY, "labels": Kind.LABELS},
+    params=FluoAnalyzeParams,
+)
+def op_fluo_analyze_3d(params: FluoAnalyzeParams, ctx: Context, *, image: Any, **extra: Any) -> OpResult:
+    """3D fluorescence z-stack: per-plane correction, 3D segmentation, volume and intensity measurements."""
+    import dataclasses
+
+    from vexel.packs.fluo.io import from_array
+
+    def _to_stack(arr: Any) -> np.ndarray:
+        a = arr.compute() if hasattr(arr, "compute") else arr
+        return np.asarray(a, np.float32)
+
+    stacks = [_to_stack(image)] + [_to_stack(extra[c]) for c in EXTRA if extra.get(c) is not None]
+    stack = np.stack(stacks, axis=0)  # (C, Z, Y, X)
+    if stack.ndim != 4 or stack.shape[1] < 2:
+        raise ValueError("3D fluorescence analysis requires a z-stack with at least 2 planes")
+    from_file = [name for _ref, name in ctx.channel_names]
+    names = list(params.names) or (from_file if len(from_file) == len(stacks) else [f"ch{i}" for i in range(len(stacks))])
+    if len(names) != len(stacks):
+        raise ValueError(f"{len(names)} channel names for {len(stacks)} channels")
+    img = from_array(stack.max(axis=1), names, pixel_size=pixel_size_um(ctx))
+    img = dataclasses.replace(img, stack=stack, z_planes=int(stack.shape[1]), projection="max", z_step=z_step_um(ctx))
+    if params.settings:
+        s = an.Settings.from_dict(dict(params.settings))
+    else:
+        s = an.workflow_settings(params.workflow, img, nuclear=params.nuclear, cytoplasm=params.cytoplasm)
+        s.method = params.method
+        if params.diameter:
+            s.diameter = params.diameter
+    res = an.run_3d(img, s, adapt_to_image=params.adapt and not params.settings)
+    table = res.cells.copy()
+    summary = flat_summary(res.summary)
+    summary.update({"workflow": params.workflow, "segmentation": res.segmentation.used, "pixel_size_um": img.pixel_size, "z_step_um": img.z_step})
+    seg = res.segmentation
+    labels = seg.cells if seg.cells is not None else seg.nuclei
+    qc = {"n_cells": float(res.summary.get("cells") or 0), "n_channel_warnings": float(sum(1 for q in res.qc if getattr(q, "warnings", None)))}
+    return OpResult({"table": table, "summary": summary, "labels": labels}, qc=qc)
+
+
+__all__ = ["EXTRA", "FluoAnalyzeParams", "flat_summary", "op_fluo_analyze", "op_fluo_analyze_3d", "pixel_size_um", "z_step_um"]

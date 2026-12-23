@@ -133,6 +133,7 @@ class DropletAnnotateMixin:
 
     def reset_brush(self) -> None:
         """Another recording: the strokes belonged to the old one."""
+        self._brush_stroking = False
         self.brush_session = None
         if self.on_annotate():
             self.show_analysis_page(ANALYZE)
@@ -140,6 +141,7 @@ class DropletAnnotateMixin:
     # -- painting --------------------------------------------------------------------------------
 
     def _brush_tool_changed(self) -> None:
+        self._brush_stroking = False
         self.frame_view.set_painting(self.on_annotate() and self.brush_tools.current() is not None and self.brush_session is not None)
 
     def _brush_stroke(self, y0: float, x0: float, y1: float, x1: float) -> None:
@@ -172,6 +174,7 @@ class DropletAnnotateMixin:
 
     def brush_undo(self, redo: bool = False) -> int | None:
         """编辑 → 撤销 / 重做 on 标注与训练: the last brush stroke (or 清除本帧笔画), on its frame."""
+        self._brush_stroking = False
         s = self.brush_session
         if s is None or not self.on_annotate():
             return None

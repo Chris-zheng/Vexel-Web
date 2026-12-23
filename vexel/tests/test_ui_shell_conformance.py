@@ -584,8 +584,7 @@ def test_droplet_layer_rows(app):
 
 @pytest.mark.parametrize("window", MODULES, indirect=True)
 def test_every_module_has_batch_analysis_in_the_file_menu(window):
-    """文件 → 批量分析… in all three windows (液滴 and 荧光: the shared batch window with group
-    statistics; SEM: 批量测量 with a saved method)."""
+    """文件 → 批量分析… in all three windows opens the shared batch window with group statistics."""
     items = _items(_menu(window, "文件"))
     batch = [t for t in items if t.startswith("批量分析")]
     assert len(batch) == 1 and items.index(batch[0]) == items.index("导出…") + 1

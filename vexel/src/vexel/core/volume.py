@@ -28,10 +28,13 @@ class SpatialVolume:
     channel_names: list[str] | None = None
     source: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    _explicit_axes: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.data.ndim != 5:
             raise ValueError(f"SpatialVolume needs a 5-D TCZYX array, got {self.data.ndim}-D")
+        if not self._explicit_axes:
+            self._explicit_axes = frozenset(self.spacing.keys())
         self.spacing = {ax: float(self.spacing.get(ax, 1.0)) for ax in "tzyx"}
 
     @classmethod
@@ -79,11 +82,18 @@ class SpatialVolume:
     def nbytes(self) -> int:
         return int(np.prod(self.shape, dtype=np.int64)) * self.dtype.itemsize
 
-    def frames(self, channel: int = 0, z: int = 0) -> da.Array:
-        """Lazy ``(T, Y, X)`` view of one channel and one z-plane."""
+    def frames(self, channel: int = 0, z: int | str = 0) -> da.Array:
+        """Lazy ``(T, Y, X)`` view of one channel: a single z-plane (int), or ``"max"`` / ``"mean"`` projection across Z."""
         sizes = self.sizes
         if not 0 <= channel < sizes["C"]:
             raise IndexError(f"channel {channel} out of range (volume has {sizes['C']})")
+        if isinstance(z, str):
+            if z not in ("max", "mean"):
+                raise ValueError(f"z projection must be 'max', 'mean', or an integer plane, got {z!r}")
+            if sizes["Z"] == 1:
+                return self.data[:, channel, 0]
+            stack = self.data[:, channel, :]
+            return stack.max(axis=1) if z == "max" else stack.astype(np.float32).mean(axis=1)
         if not 0 <= z < sizes["Z"]:
             raise IndexError(f"z {z} out of range (volume has {sizes['Z']})")
         return self.data[:, channel, z]

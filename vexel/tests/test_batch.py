@@ -233,3 +233,106 @@ def test_fluorescence_images_batch_with_the_window_settings(tmp_path):
     assert [o.status for o in res.outcomes] == ["completed"] * 4
     report = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
     assert "4 张图像" in report and "<th>细胞数</th>" in report and "录像" not in report and "液滴" not in report
+
+
+def test_fluorescence_batch_preserves_renamed_channels(tmp_path):
+    """Renamed channel names from the fluorescence window are passed into batch_recipe and used for gating."""
+    from vexel.packs.fluo import analysis as an
+    from vexel.packs.fluo.record import batch_recipe, sample
+
+    (tmp_path / "data" / "g1").mkdir(parents=True)
+    sample(tmp_path / "data" / "g1")
+    s = an.Settings(nuclear=0, cytoplasm=1, gates={"CustomGFP": "otsu"})
+    recipe = batch_recipe(s.to_dict(), 4, "cells", names=["Nuc", "Cyto", "CustomGFP", "FarRed"])
+    assert recipe.steps[0].params["names"] == ["Nuc", "Cyto", "CustomGFP", "FarRed"]
+    table = scan_folder(tmp_path / "data", images=True)
+    res = run_batch(Design.from_frame(table, base=tmp_path / "data"), recipe, tmp_path / "out")
+    assert [o.status for o in res.outcomes] == ["completed"]
+    cells = pd.read_csv(tmp_path / "out" / "runs" / res.outcomes[0].id / "tables" / "fluo.table.csv")
+    assert "CustomGFP_positive" in cells.columns
+
+
+def test_fluorescence_zstack_batch_projection_and_3d(tmp_path):
+    """Fluorescence z-stacks work in batch analysis via Z projection (max/mean) and full 3D (fluo.analyze_3d)."""
+    import tifffile
+
+    from vexel.packs.fluo import analysis as an
+    from vexel.packs.fluo.record import batch_recipe
+    from vexel.synthetic.fluo import NAMES, cells_volume
+
+    for g_idx, g in enumerate(("ctrl", "drug")):
+        for r_idx, r in enumerate(("r1", "r2")):
+            folder = tmp_path / "zdata" / g / r
+            folder.mkdir(parents=True)
+            stack, _ = cells_volume(size=96, n_cells=6 + 2 * g_idx, planes=16, seed=10 * g_idx + r_idx + 1)
+            meta = {
+                "axes": "CZYX",
+                "Channel": {"Name": list(NAMES[: stack.shape[0]])},
+                "PhysicalSizeX": 0.5,
+                "PhysicalSizeY": 0.5,
+                "PhysicalSizeZ": 1.0,
+                "PhysicalSizeXUnit": "µm",
+                "PhysicalSizeYUnit": "µm",
+                "PhysicalSizeZUnit": "µm",
+            }
+            tifffile.imwrite(folder / "stack.ome.tif", stack.astype(np.float32), ome=True, metadata=meta)
+
+    table = scan_folder(tmp_path / "zdata", images=True)
+    assert len(table) == 4
+    s = an.Settings(nuclear=0, cytoplasm=1)
+    n_ch = stack.shape[0]
+    names = list(NAMES[:n_ch])
+
+    # 1. Z max projection batch
+    rec_max = batch_recipe(s.to_dict(), n_ch, "cells", names=names, z="max")
+    assert rec_max.input.z == "max" and rec_max.steps[0].op == "fluo.analyze"
+    res_max = run_batch(Design.from_frame(table, base=tmp_path / "zdata"), rec_max, tmp_path / "out_max")
+    assert [o.status for o in res_max.outcomes] == ["completed"] * 4
+    assert all((o.metrics.get("fluo.cells") or 0) > 0 for o in res_max.outcomes)
+
+    # 2. Z mean projection batch
+    rec_mean = batch_recipe(s.to_dict(), n_ch, "cells", names=names, z="mean")
+    assert rec_mean.input.z == "mean"
+    res_mean = run_batch(Design.from_frame(table.iloc[:1], base=tmp_path / "zdata"), rec_mean, tmp_path / "out_mean")
+    assert [o.status for o in res_mean.outcomes] == ["completed"]
+
+    # 3. Full 3D z-stack batch (fluo.analyze_3d)
+    rec_3d = batch_recipe(s.to_dict(), n_ch, "cells", names=names, z="3d")
+    assert rec_3d.steps[0].op == "fluo.analyze_3d"
+    res_3d = run_batch(Design.from_frame(table, base=tmp_path / "zdata"), rec_3d, tmp_path / "out_3d")
+    assert [o.status for o in res_3d.outcomes] == ["completed"] * 4
+    assert all(o.metrics.get("fluo.dimensions") == 3 for o in res_3d.outcomes)
+    assert all((o.metrics.get("fluo.median_volume_um3") or 0) > 0 for o in res_3d.outcomes)
+    html_3d = (tmp_path / "out_3d" / "report.html").read_text(encoding="utf-8")
+    assert "细胞体积" in html_3d
+
+
+def test_sem_batch_recipe_vendor_calibration_and_reproduce(tmp_path):
+    """SEM images run in the shared batch engine with per-file vendor calibration, data-bar exclusion,
+    SEM_METRICS group statistics, HTML report and reproduce.py verification."""
+    from vexel.packs.sem.record import batch_recipe
+    from vexel.synthetic.sem import write_sem
+
+    for g_idx, g in enumerate(("lotA", "lotB")):
+        for r_idx, r in enumerate(("s1", "s2")):
+            folder = tmp_path / "sem" / g / r
+            folder.mkdir(parents=True)
+            write_sem(folder / "micrograph.tif", "thermo", pixel_size=(4e-9 if g_idx == 0 else 6e-9), rows=260, cols=320, seed=g_idx * 10 + r_idx + 1)
+
+    table = scan_folder(tmp_path / "sem", images=True)
+    assert len(table) == 4
+    recipe = batch_recipe("particles", {"region": [0, 0, 10, 10]}, steps=[{"op": "denoise", "params": {"sigma": 1.0}, "enabled": True}], name="sem_lot")
+    assert "region" not in recipe.steps[-1].params
+    assert any(st.op == "sem.denoise" for st in recipe.steps)
+    res = run_batch(Design.from_frame(table, base=tmp_path / "sem"), recipe, tmp_path / "sem_out", hash_input=False)
+    assert [o.status for o in res.outcomes] == ["completed"] * 4
+    # Per-file Thermo metadata calibration was applied (um, not px)
+    assert all(o.metrics.get("measure.calibrated") is True for o in res.outcomes)
+    assert all(o.metrics.get("measure.length_unit") == "um" for o in res.outcomes)
+    assert all((o.metrics.get("measure.particles") or 0) > 0 for o in res.outcomes)
+    html = (tmp_path / "sem_out" / "report.html").read_text(encoding="utf-8")
+    assert "4 张图像" in html and "颗粒数" in html and "录像" not in html
+    proc = subprocess.run([sys.executable, str(tmp_path / "sem_out" / "reproduce.py"), "--out", str(tmp_path / "sem_again")],
+                          capture_output=True, text=True, timeout=300)  # fmt: skip
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "4 / 4 files reproduced with identical results" in proc.stdout

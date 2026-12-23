@@ -345,7 +345,7 @@ def run_recipe(
             raise ValueError(
                 f"recipe reads channel {index} as {what}, but the data has {n_channels} channel(s), numbered from 0"
             )
-    if resolved.input.z >= n_z:
+    if isinstance(resolved.input.z, int) and resolved.input.z >= n_z:
         raise ValueError(f"recipe reads z-plane {resolved.input.z}, but the data has {n_z} plane(s), numbered from 0")
 
     out_dir = Path(out_dir)
@@ -376,6 +376,8 @@ def run_recipe(
         time_unit=volume.time_unit,
         seed=resolved.seed,
         channel_names=channel_names(volume, resolved.input.sources()),
+        spacing_z=volume.spacing["z"] if "z" in getattr(volume, "_explicit_axes", ()) else None,
+        crop_rows=volume.metadata.get("crop_rows"),
     )
     prov.write_json(out_dir / "recipe.json", resolved.model_dump(mode="json"))
 
@@ -413,6 +415,7 @@ def run_recipe(
                 outputs, metrics = _run_frame_step(spec, params, inputs, ctx, scratch, step.id, pool, step_tick, label_edits, edit_log, use_memory=use_memory)
             elif spec.scope is Scope.VOLUME:
                 res_vol = spec.fn(params, ctx, **inputs)
+                _check_outputs(spec, res_vol)
                 outputs = dict(res_vol.outputs)
                 metrics = dict(res_vol.qc)
             else:

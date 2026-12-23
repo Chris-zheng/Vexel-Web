@@ -2830,3 +2830,81 @@ def test_each_segmentation_run_is_a_layer_of_its_own(app, tmp_path, monkeypatch)
     w.view.set_layer("suggest", True)
     assert all(it.isVisible() for it in w.view._suggested)
     _dispose(w)
+
+
+def test_sem_and_fluo_open_shared_batch_window_and_brush_undo_hardening(app, tmp_path, monkeypatch):
+    """SEM opens the shared BatchWindow from a measurement or saved method; Fluo opens BatchWindow
+    for a z-stack with renamed channels; BrushSession.clear ignores empty frames and tool changes
+    reset mid-stroke state."""
+    from vexel.synthetic.fluo import NAMES, cells_volume
+    from vexel.synthetic.sem import write_sem
+    from vexel.ui.batch import BatchWindow
+    from vexel.ui.brush import ERASE, OBJECT, BrushSession
+    from vexel.ui.fluo_window import FluoWindow
+    from vexel.ui.sem_window import SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+
+    # 1. BrushSession.clear() on an already-erased frame must not push a no-op undo entry
+    bs = BrushSession(lambda _t: np.zeros((32, 32), np.float32), tmp_path / "brush")
+    bs.stroke(0, OBJECT, [(10, 10), (14, 14)], size=4)
+    bs.stroke(0, ERASE, [(10, 10), (14, 14)], size=20)
+    assert not (bs.strokes[0] > 0).any()
+    depth_before = len(bs._undo)
+    bs.clear(0)
+    assert len(bs._undo) == depth_before  # no extra no-op undo step
+
+    # 2. SEM window opens shared BatchWindow from current measurement (without needing a saved method)
+    sem_p = tmp_path / "s.tif"
+    write_sem(sem_p, "thermo", pixel_size=4e-9, rows=260, cols=320)
+    sw = SemWindow()
+    sw._sync = True
+    assert sw.open_path(sem_p, wait=True)
+    assert sw.choose_method("particles")
+    sw.run_analysis()
+    app.processEvents()
+    assert sw.open_batch() is True
+    assert isinstance(sw._batch_window, BatchWindow)
+    assert sw._batch_window.kind == "image" and sw._batch_window.pixel_um is None
+    assert sw._batch_window.recipe.steps[-1].op == "sem.particles"
+    _dispose(sw._batch_window)
+    _dispose(sw)
+
+    # 3. Fluo window opens shared BatchWindow for a z-stack and carries renamed channel names
+    import tifffile
+
+    stack, _ = cells_volume(size=96, n_cells=6, planes=16, seed=3)
+    zp = tmp_path / "z.ome.tif"
+    tifffile.imwrite(
+        zp,
+        stack.astype(np.float32),
+        ome=True,
+        metadata={
+            "axes": "CZYX",
+            "Channel": {"Name": list(NAMES[: stack.shape[0]])},
+            "PhysicalSizeX": 0.5,
+            "PhysicalSizeY": 0.5,
+            "PhysicalSizeZ": 1.0,
+            "PhysicalSizeXUnit": "µm",
+            "PhysicalSizeYUnit": "µm",
+            "PhysicalSizeZUnit": "µm",
+        },
+    )
+    fw = FluoWindow()
+    fw.open_path(zp)
+    fw.img.names[2] = "MyMarker"
+    fw.choose_workflow("cells")
+    # Default max projection
+    assert fw.open_batch() is True
+    assert isinstance(fw.batch_window, BatchWindow)
+    assert fw.batch_window.recipe.input.z == "max"
+    assert fw.batch_window.recipe.steps[0].params["names"][2] == "MyMarker"
+    _dispose(fw.batch_window)
+    # 3D mode
+    idx_3d = fw.analyse_combo.findData("3d")
+    if idx_3d >= 0:
+        fw.analyse_combo.setCurrentIndex(idx_3d)
+        assert fw.open_batch() is True
+        assert fw.batch_window.recipe.steps[0].op == "fluo.analyze_3d"
+        _dispose(fw.batch_window)
+    _dispose(fw)

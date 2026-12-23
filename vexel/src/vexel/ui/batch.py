@@ -85,9 +85,13 @@ class BatchWindow(QWidget):
 
         v = QVBoxLayout(self)
         v.addWidget(heading(tr("批量分析与分组统计")))
+        from vexel.modules import for_recipe
+
+        mod_id = for_recipe(recipe).id
         if kind == "image":
+            unit_noun = "细胞" if mod_id == "fluo" else "对象"
             v.addWidget(muted(tr(f"所有图片使用同一套设置：{recipe_label}。在表里填写每张图属于哪个组（实验条件）和哪个重复"
-                              "（独立的样品、批次或日期；同组同一重复的多张图先取平均）。统计以重复为单位，不以单个细胞为单位。")))  # fmt: skip
+                              f"（独立的样品、批次或日期；同组同一重复的多张图先取平均）。统计以重复为单位，不以单个{unit_noun}为单位。")))  # fmt: skip
         else:
             v.addWidget(muted(tr(f"所有文件使用同一套设置：{recipe_label}。在表里填写每个文件属于哪个组（实验条件）和哪个重复"
                               "（独立的芯片、批次或日期；同组同一重复的多个文件先取平均）。统计以重复为单位，不以液滴为单位。")))  # fmt: skip

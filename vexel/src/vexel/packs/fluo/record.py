@@ -169,10 +169,24 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, run_mode
     return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), prov.compare_outputs(rec, got))
 
 
-def batch_recipe(settings: dict[str, Any], n_channels: int, workflow: str = "cells", name: str = "fluo_window") -> Any:
-    """A recipe that runs ``fluo.analyze`` with the window's ``settings`` (``Settings.to_dict()``)
-    on every channel of each image (at most 8; ``workflow`` is recorded with the results), for 文件 → 批量分析 (``vexel.batch``). A box
-    chosen on one image (``region``) is dropped: it belongs to that image."""
+def batch_recipe(
+    settings: dict[str, Any],
+    n_channels: int,
+    workflow: str = "cells",
+    name: str = "fluo_window",
+    *,
+    names: list[str] | tuple[str, ...] | None = None,
+    z: int | str = 0,
+) -> Any:
+    """A recipe that runs ``fluo.analyze`` (or ``fluo.analyze_3d`` when ``z == "3d"``) with the
+    window's ``settings`` (``Settings.to_dict()``) on every channel of each image (at most 8;
+    ``workflow`` is recorded with the results), for 文件 → 批量分析 (``vexel.batch``).
+
+    ``names`` carries renamed channel names from the window so gates and colocalisation match.
+    ``z`` selects a single plane (int), ``"max"`` / ``"mean"`` projection across Z, or ``"3d"``
+    for full 3D z-stack segmentation and measurement. A box chosen on one image (``region``) is
+    dropped: it belongs to that image.
+    """
     from vexel.engine import Recipe
     from vexel.packs.fluo.ops import EXTRA
 
@@ -180,13 +194,20 @@ def batch_recipe(settings: dict[str, Any], n_channels: int, workflow: str = "cel
     extra = EXTRA[: n - 1]
     params = dict(settings)
     params.pop("region", None)
+    step_params: dict[str, Any] = {"workflow": workflow, "settings": params}
+    if names:
+        clean_names = [str(x) for x in list(names)[:n]]
+        if len(clean_names) == n:
+            step_params["names"] = clean_names
+    is_3d = z == "3d"
     return Recipe.model_validate({
         "schema_version": 1, "name": name, "seed": 0,
         "description": "Fluorescence: the fluorescence window's settings on every image (文件 → 批量分析).",
-        "input": {"channel": 0, "z": 0, "channels": {c: i + 1 for i, c in enumerate(extra)}},
-        "steps": [{"id": "fluo", "op": "fluo.analyze", "inputs": {"image": "source", **{c: f"source.{c}" for c in extra}},
-                   "params": {"workflow": workflow, "settings": params},
-                   "qc": [{"metric": "n_cells.min", "min": 1, "on_fail": "warn"}]}],
+        "input": {"channel": 0, "z": 0 if is_3d else z, "channels": {c: i + 1 for i, c in enumerate(extra)}},
+        "steps": [{"id": "fluo", "op": "fluo.analyze_3d" if is_3d else "fluo.analyze",
+                   "inputs": {"image": "source", **{c: f"source.{c}" for c in extra}},
+                   "params": step_params,
+                   "qc": [{"metric": "n_cells" if is_3d else "n_cells.min", "min": 1, "on_fail": "warn"}]}],
     })  # fmt: skip
 
 

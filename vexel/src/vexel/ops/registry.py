@@ -62,6 +62,8 @@ class Context:
     seed: int = 0
     frame: int | None = None
     channel_names: tuple[tuple[str, str], ...] = ()  # (recipe source, the file's channel name), in recipe order
+    spacing_z: float | None = None  # physical step along Z in space_unit when recorded in the file
+    crop_rows: int | None = None  # micrograph rows above an instrument data bar (SEM)
 
     def for_frame(self, frame: int) -> "Context":
         return replace(self, frame=frame)

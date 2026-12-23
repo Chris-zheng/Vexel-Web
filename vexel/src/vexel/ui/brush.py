@@ -100,7 +100,8 @@ class BrushSession:
         return self.retrain()
 
     def clear(self, t: int) -> None:
-        if t in self.strokes:
+        s = self.strokes.get(t)
+        if s is not None and (s > 0).any():
             self.begin(t)
         self.strokes.pop(t, None)
         self.retrain()

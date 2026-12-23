@@ -145,7 +145,7 @@ def run_batch(
     every file of ``design`` into ``out_dir``; returns the outcomes and the statistics."""
     from vexel.batch import report as batch_report
     from vexel.batch import stats
-    from vexel.readers import open_volume
+    from vexel.modules import open_batch_volume
 
     say = progress or (lambda _m: None)
     out = Path(out_dir)
@@ -208,7 +208,7 @@ def run_batch(
                     else:
                         if run_dir.exists():
                             shutil.rmtree(run_dir)
-                        volume = open_volume(row.file, pixel_size=row.pixel_size_um, frame_interval=row.frame_interval_s)
+                        volume = open_batch_volume(r, row.file, pixel_size=row.pixel_size_um, frame_interval=row.frame_interval_s)
                         try:
                             result = run_recipe(r, volume, run_dir, max_frames=max_frames, workers=workers,
                                                 hash_input=hash_input, report=reports)  # fmt: skip

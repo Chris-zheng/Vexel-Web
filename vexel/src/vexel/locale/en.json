@@ -2959,5 +2959,16 @@
   "用所选方案测量一批图片（与 ④ 结果的“批量测量…”相同）": "Measure a batch of images with the selected method (the same as Batch measure… under 4. Results)",
   "{} 个在图像边缘": "{} at the image edge",
   "{} 个碰到图像边缘": "{} touch the image edge",
-  "撤销、重做画笔笔画（每一笔一步）": "Undo or redo brush strokes (one stroke per step)"
+  "撤销、重做画笔笔画（每一笔一步）": "Undo or redo brush strokes (one stroke per step)",
+  "所有图片使用同一套设置：{}。在表里填写每张图属于哪个组（实验条件）和哪个重复（独立的样品、批次或日期；同组同一重复的多张图先取平均）。统计以重复为单位，不以单个对象为单位。": "Every image uses the same settings: {}. In the table, give each image its group (experimental condition) and replicate (an independent sample, batch or day; images of the same group and replicate are averaged first). Statistics are by replicate, not by object.",
+  "，三维 z-stack": ", 3D z-stack",
+  "，Z 平均投影": ", Z mean projection",
+  "，Z 最大投影": ", Z max projection",
+  "，第 {} 层": ", plane {}",
+  "批量分析": "Batch analysis",
+  "请先运行一项自动测量，或选择一个已保存方案。": "Run an automatic measurement or choose a saved method first.",
+  "方案“{}”（来自主窗口当前的选择）": "method “{}” (from the main window's current selection)",
+  "测量“{}”（来自主窗口当前的选择）": "measurement “{}” (from the main window's current selection)",
+  "用所选方案或当前自动测量批量分析一批图片，并做分组统计与批量报告": "Analyse a batch of images with the selected method or current measurement, with group statistics and a batch report",
+  "打开批量分析窗口，用所选方案或当前测量批量分析多张图片并做分组统计；每张图优先使用各自标定": "Open the batch analysis window to run the selected method or current measurement across images with group statistics; each image uses its own calibration first"
 }

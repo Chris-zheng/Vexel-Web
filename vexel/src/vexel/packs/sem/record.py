@@ -111,4 +111,88 @@ def settings_schema() -> dict[str, Any]:
     return MeasurementSet.model_json_schema()
 
 
-__all__ = ["Replay", "TABLES", "digests", "load", "record_path", "replay", "sample", "save", "settings_schema"]
+def open_batch_volume(
+    path: str | Path,
+    *,
+    pixel_size: float | None = None,
+    frame_interval: float | None = None,
+) -> Any:
+    """Open an SEM image for a batch run: honours explicit ``pixel_size`` / sidecar / OME calibration
+    first, then falls back to SEM vendor metadata and saved calibrations (``packs.sem.calibrate``)
+    and attaches detected ``crop_rows`` so the instrument data bar is excluded from measurements."""
+    from vexel.packs.sem import calibrate as semcal
+    from vexel.readers import open_volume
+
+    p = Path(path)
+    volume = open_volume(p, pixel_size=pixel_size, frame_interval=frame_interval)
+    try:
+        cal = semcal.for_file(p, use_ocr=False)
+    except Exception:  # noqa: BLE001 - unreadable/non-SEM header falls back cleanly
+        return volume
+    if volume.space_unit == "px" and cal.ok and cal.pixel_size:
+        volume.spacing["x"] = float(cal.pixel_size) * 1e6
+        volume.spacing["y"] = float(cal.pixel_size_y or cal.pixel_size) * 1e6
+        volume.space_unit = "um"
+    if cal.crop_rows is not None and cal.crop_rows > 0:
+        volume.metadata["crop_rows"] = int(cal.crop_rows)
+    return volume
+
+
+def batch_recipe(
+    recipe_name: str,
+    params: dict[str, Any] | None = None,
+    *,
+    steps: list[dict[str, Any]] | None = None,
+    name: str | None = None,
+) -> Any:
+    """A ``Recipe`` for ``文件 → 批量分析`` (``vexel.batch``) built from an SEM saved method or
+    automatic measurement. Chains enabled correction processing steps (``sem.<op>``), computes
+    ``sem.saturation_mask``, and runs ``sem.<recipe_name>`` as step ``measure`` (matching
+    ``SEM_METRICS``). Drops any single-image ``region`` box."""
+    from vexel.engine import Recipe
+    from vexel.ops.registry import get_op
+    from vexel.packs.sem import analysis as sem_analysis
+    from vexel.packs.sem import ops as _sem_ops  # noqa: F401 - ensures sem.* ops are registered
+    from vexel.packs.sem import process as sem_process
+
+    if recipe_name not in sem_analysis.RECIPES:
+        raise ValueError(f"unknown SEM recipe {recipe_name!r}")
+    recipe_steps: list[dict[str, Any]] = []
+    cur = "source"
+    for i, st in enumerate(steps or ()):
+        if not st.get("enabled", True):
+            continue
+        op_key = str(st.get("op") or "")
+        op_def = sem_process.OPS.get(op_key)
+        if op_def is None or op_def.role != "correct":
+            continue
+        full_op = f"sem.{op_key}"
+        spec = get_op(full_op)
+        allowed = set(spec.params.model_fields)
+        clean_p = {k: v for k, v in (st.get("params") or {}).items() if k in allowed}
+        sid = f"prep_{i}"
+        recipe_steps.append({"id": sid, "op": full_op, "inputs": {"image": cur}, "params": clean_p})
+        cur = f"{sid}.image"
+    recipe_steps.append({"id": "sat", "op": "sem.saturation_mask", "inputs": {"image": "source"}, "params": {}})
+    meas_op = f"sem.{recipe_name}"
+    meas_spec = get_op(meas_op)
+    allowed_m = set(meas_spec.params.model_fields) - {"region"}
+    clean_m = {k: v for k, v in (params or {}).items() if k in allowed_m}
+    recipe_steps.append({
+        "id": "measure",
+        "op": meas_op,
+        "inputs": {"image": cur, "mask": "sat.mask"},
+        "params": clean_m,
+        "qc": [{"metric": "has_error.max", "max": 0, "on_fail": "warn"}],
+    })
+    return Recipe.model_validate({
+        "schema_version": 1,
+        "name": name or f"sem_{recipe_name}",
+        "description": "SEM: the SEM window's method or measurement on every image (文件 → 批量分析).",
+        "seed": 0,
+        "input": {"channel": 0, "z": 0, "channels": {}},
+        "steps": recipe_steps,
+    })
+
+
+__all__ = ["Replay", "TABLES", "batch_recipe", "digests", "load", "open_batch_volume", "record_path", "replay", "sample", "save", "settings_schema"]

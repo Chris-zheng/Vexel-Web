@@ -135,8 +135,8 @@ def _cross_file_state(files: list[Path], session_names: set[str]) -> set[str]:
     return {a for a, where in set_in.items() if a not in session_names and (len(where) > 1 or used_in[a] - where)}
 
 
-# Ratchet: lower these when state moves into FluoSession / SemSession; never raise them.
-CROSS_FILE_STATE = {"fluo": 51, "sem": 214}  # 2026-12-21: fluo left = widgets the window builds for its panels
+# Ratchet: lower these when state moves into FluoSession / SemSession / DropletSession; never raise them.
+CROSS_FILE_STATE = {"fluo": 51, "sem": 214, "droplet": 60}  # 2026-12-23: added droplet window package
 
 
 def test_window_state_shared_across_files_does_not_grow():
@@ -147,6 +147,7 @@ def test_window_state_shared_across_files_does_not_grow():
     got = {
         "fluo": _cross_file_state([ui / "fluo_window.py", *sorted((ui / "fluo").glob("*.py"))], set(WINDOW_FIELDS)),
         "sem": _cross_file_state([ui / "sem_window.py", *sorted((ui / "sem").glob("*.py"))], set(SEM_FIELDS)),
+        "droplet": _cross_file_state(sorted((ui / "droplet").glob("*.py")), set()),
     }
     for module, names in got.items():
         assert len(names) <= CROSS_FILE_STATE[module], (module, len(names), "put new shared state in the session object")

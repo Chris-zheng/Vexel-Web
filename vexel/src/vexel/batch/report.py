@@ -144,8 +144,7 @@ from vexel.batch.runner import FileOutcome, flatten_summary, results_frame
 from vexel.batch.design import Design, Row
 from vexel.batch import stats
 from vexel.engine import Recipe, run_recipe
-from vexel.modules import batch_metrics
-from vexel.readers import open_volume
+from vexel.modules import batch_metrics, open_batch_volume
 
 HERE = Path(__file__).resolve().parent
 
@@ -169,7 +168,7 @@ def main() -> int:
         r = recipe.with_overrides(row.settings) if row.settings else recipe
         run_dir = args.out / "runs" / row.id
         print(f"{{row.id}}  {{row.file}}", flush=True)
-        volume = open_volume(row.file, pixel_size=row.pixel_size_um, frame_interval=row.frame_interval_s)
+        volume = open_batch_volume(r, row.file, pixel_size=row.pixel_size_um, frame_interval=row.frame_interval_s)
         result = run_recipe(r, volume, run_dir, max_frames=MAX_FRAMES, hash_input=False, report=False, overwrite=True)
         o = FileOutcome(row.index, row.id, str(row.file), row.group, row.replicate, "completed", str(run_dir),
                         result_digest=result.result_digest,
@@ -262,7 +261,8 @@ def build_report(
                                     f"<td>{p}</td><td>{_p(r.p_nonparametric)}</td><td>g = {_fmt(r.effect, 2)}</td></tr>")  # fmt: skip
                 ctable = "<table><tr><th>比较</th><th>均值差（95% CI）</th><th>p（Welch）</th><th>p（非参数）</th><th>效应量</th></tr>" + "".join(crow) + "</table>"
             elif not m.test:
-                ctable = '<p class="meta">只作描述，不做检验（取决于录像长度或图像大小，或属于质控指标）。</p>'
+                reason = "取决于录像长度或图像大小，或属于质控指标" if _module(out) == "droplet" else "取决于视野或图像大小，或属于质控指标"
+                ctable = f'<p class="meta">只作描述，不做检验（{reason}）。</p>'
             body.append(f'<section class="metric"><h3>{_e(title)}</h3><div class="charts"><figure>{svg_groups(a.units, m, groups)}'
                         f'<figcaption class="meta">每个点是一个{"重复" if a.unit_column == "replicate" else "文件"}；横线为均值，竖虚线为均值的 95% 置信区间。</figcaption></figure>'
                         f"<div>{table}{ctable}</div></div></section>")  # fmt: skip

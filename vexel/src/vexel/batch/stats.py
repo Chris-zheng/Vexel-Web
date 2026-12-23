@@ -81,6 +81,8 @@ SEM_METRICS = [
 FLUO_METRICS = [
     Metric("fluo.cells", "细胞数", "Cells"),
     Metric("fluo.median_area_px", "细胞面积（中位数）", "Median cell area", unit="px"),
+    Metric("fluo.median_volume_um3", "细胞体积（中位数）", "Median cell volume", unit="µm³"),
+    Metric("fluo.median_volume_vox", "细胞体积（体素）", "Median cell volume", unit="vox"),
     Metric("fluo.saturated_cells", "饱和细胞", "Saturated cells"),
     Metric("fluo.viability.viability", "存活率", "Viability"),
 ]

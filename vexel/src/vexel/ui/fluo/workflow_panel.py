@@ -584,7 +584,8 @@ class FluoWorkflowMixin:
 
     def open_batch(self) -> bool:
         """文件 → 批量分析: the shared batch window (``vexel.ui.batch``, as 液滴's) with this
-        window's settings on every image of a folder, group statistics by replicate."""
+        window's settings on every image of a folder, group statistics by replicate.
+        Supports both 2D images and z-stacks (max/mean projection, single plane, or 3D)."""
         from vexel.packs.fluo.record import batch_recipe
         from vexel.ui.batch import BatchWindow
 
@@ -595,11 +596,28 @@ class FluoWorkflowMixin:
         if self.img is None or self.workflow is None:
             self._tell(tr("批量分析用这张图上选好的工作流程和设置分析每张图：先打开一张图并选择工作流程。"))
             return False
+        settings = self.current_settings()
+        z_mode: int | str = 0
+        z_note = ""
         if self.img.z_planes > 1:
-            self._tell(tr("批量分析只用于二维图像：多层（Z）图像在批量里只能读第一层，与窗口里的投影不同，请逐张分析。"))
-            return False
-        recipe = batch_recipe(self.current_settings().to_dict(), len(self.img.names), self.workflow)
-        label = tr(f"工作流程“{tr(an.WORKFLOWS[self.workflow].name)}”") + tr("，通道按这张图的顺序（来自主窗口当前的选择）")
+            choice = self.analyse_combo.currentData() if hasattr(self, "analyse_combo") else "max"
+            if choice == "3d":
+                if settings.viability:
+                    self._tell(tr(an.VIABILITY_NOT_IN_3D))
+                    return False
+                if settings.spots or settings.coloc:
+                    self._tell(tr(an.NOT_IN_3D))
+                    return False
+                z_mode, z_note = "3d", tr("，三维 z-stack")
+            elif choice == "mean":
+                z_mode, z_note = "mean", tr("，Z 平均投影")
+            elif choice == "plane":
+                plane = int(self.z_slider.value()) if hasattr(self, "z_slider") else 0
+                z_mode, z_note = plane, tr(f"，第 {plane + 1} 层")
+            else:
+                z_mode, z_note = "max", tr("，Z 最大投影")
+        recipe = batch_recipe(settings.to_dict(), len(self.img.names), self.workflow, names=self.img.names, z=z_mode)
+        label = tr(f"工作流程“{tr(an.WORKFLOWS[self.workflow].name)}”") + z_note + tr("，通道按这张图的顺序（来自主窗口当前的选择）")
         self.batch_window = BatchWindow(recipe, label, self.img.pixel_size, None, kind="image")
         self.batch_window.show()
         return True

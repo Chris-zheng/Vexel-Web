@@ -40,6 +40,7 @@ class Module:
     settings_schema: str | None = None  # "module:function() -> dict": JSON schema of the module's saved settings
     classical_labels: str | None = None  # "module:function(image, params) -> labels": the classical method, for training and scoring
     recipes: str | None = None  # "module:DICT" name -> recipe definition with ``.params`` (what an AI proposal may set)
+    volume_reader: str | None = None  # "module:function(path, *, pixel_size=None, frame_interval=None) -> SpatialVolume" for batch runs
 
     @property
     def ready(self) -> bool:
@@ -91,6 +92,7 @@ MODULES: tuple[Module, ...] = (
         settings_schema="vexel.packs.sem.record:settings_schema",
         classical_labels="vexel.packs.sem.annotate:classical_labels",
         recipes="vexel.packs.sem.analysis:RECIPES",
+        volume_reader="vexel.packs.sem.record:open_batch_volume",
     ),
     Module(
         id="fluo",
@@ -175,3 +177,20 @@ def batch_metrics(recipe: Any) -> list[Any]:
     """The group-statistics metrics of the module this recipe belongs to."""
     m = for_recipe(recipe)
     return list(resolve(m.batch_metrics)) if m.batch_metrics else []
+
+
+def open_batch_volume(
+    recipe: Any,
+    path: str | Path,
+    *,
+    pixel_size: float | None = None,
+    frame_interval: float | None = None,
+) -> Any:
+    """Open ``path`` as a ``SpatialVolume`` for a batch run of ``recipe`` (uses the module's
+    ``volume_reader`` when registered, e.g. SEM vendor calibration and data-bar detection)."""
+    m = for_recipe(recipe)
+    if m.volume_reader:
+        return resolve(m.volume_reader)(path, pixel_size=pixel_size, frame_interval=frame_interval)
+    from vexel.readers import open_volume
+
+    return open_volume(path, pixel_size=pixel_size, frame_interval=frame_interval)

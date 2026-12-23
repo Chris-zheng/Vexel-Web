@@ -91,7 +91,14 @@ class SaturationParams(Params):
 def op_saturation_mask(params: SaturationParams, ctx: Context, *, image: np.ndarray) -> OpResult:
     """Saturated pixels (True), as the SEM window marks them: measurements leave them out;
     they are never repaired."""
-    mask, info = sem_process.saturation_mask(np.asarray(image), sem_process.Saturation(**params.model_dump()))
+    arr = np.asarray(image)
+    crop = ctx.crop_rows if ctx is not None else None
+    if crop is not None and 0 < crop < arr.shape[0]:
+        sub, info = sem_process.saturation_mask(arr[:crop], sem_process.Saturation(**params.model_dump()))
+        mask = np.zeros(arr.shape[:2], dtype=bool)
+        mask[:crop] = sub
+    else:
+        mask, info = sem_process.saturation_mask(arr, sem_process.Saturation(**params.model_dump()))
     return OpResult({"mask": mask}, qc={"saturated_fraction": float(info["fraction"])})
 
 
@@ -129,6 +136,8 @@ def run_measurement(recipe: str, params: dict[str, Any], ctx: Context, image: np
     scale, unit, factor = _scale_from_ctx(ctx)
     raw = dict(params)
     region, crop_rows = raw.pop("region", None), raw.pop("crop_rows", None)
+    if crop_rows is None and ctx.crop_rows is not None:
+        crop_rows = ctx.crop_rows
     spec = sem_analysis.AnalysisSpec(id=1, recipe=recipe, region=region, params=raw)
     an = sem_analysis.run(spec, np.asarray(image, dtype=np.float64), scale, mask=None if mask is None else np.asarray(mask, bool),
                           crop_rows=crop_rows)  # fmt: skip
