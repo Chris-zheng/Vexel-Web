@@ -308,6 +308,64 @@ class Prep:
             self.log.append(f"background {self.background_method} r={self.background_radius:g}")
         return c
 
+    def apply_both(self, channels: np.ndarray, *, stack: np.ndarray | None = None, restore: Any = None,
+                   project: Any = None, restore_measurement: bool = False) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+        """Return ``(seg_channels, meas_channels)`` while running ``restore`` at most once.
+
+        When ``restore`` is present and ``restore_measurement`` is True, offset and flat-field are
+        applied unclipped, ``restore`` and ``project`` run once, and the pipeline then branches
+        into the segmentation version (clipped + background subtracted) and the linear measurement
+        version (unclipped, no rolling-ball background)."""
+        if restore is None or not restore_measurement:
+            seg_c = self.apply(channels, measurement=False, stack=stack, restore=restore, project=project)
+            seg_log = list(self.log)
+            meas_c = self.apply(channels, measurement=True)
+            self.log = seg_log
+            return seg_c, meas_c
+
+        c = np.asarray(channels, np.float32)
+        self.log = []
+        work = c if stack is None else np.asarray(stack, np.float32)
+        offs = None
+        if self.offset_auto:
+            offs = np.array([estimate_offset(ch) for ch in c])
+            self.log.append("offset " + ", ".join(f"{o:.0f}" for o in offs))
+        elif self.offset is not None:
+            offs = np.asarray(self.offset, np.float32)
+            self.log.append(f"offset {self.offset}")
+        if offs is not None:
+            if offs.ndim == 1 and work.ndim == 4:
+                offs = offs.reshape(-1, 1, 1, 1)
+            work = subtract_offset(work, offs, clip=False)
+        if self.flat:
+            work = work.copy()
+            for i, f in self.flat.items():
+                work[i] = apply_flatfield(work[i], f, clip=False)
+            self.log.append(f"flat field: channels {sorted(self.flat)}")
+        work = restore(work, self.log)
+        if work.ndim == 4:
+            work = np.ascontiguousarray(project(work), dtype=np.float32)
+        seg_c = np.maximum(work, 0.0)
+        meas_c = work.copy()
+        if self.mixing is not None:
+            seg_c = unmix(seg_c, self.mixing, clip=True)
+            meas_c = unmix(meas_c, self.mixing, clip=False)
+            self.log.append("bleed-through removed (linear unmixing)")
+        if self.shifts:
+            seg_c = apply_shifts(seg_c, self.shifts)
+            meas_c = apply_shifts(meas_c, self.shifts)
+            self.log.append("channel shifts " + ", ".join(f"{i}: {dy:+.1f},{dx:+.1f}" for i, (dy, dx) in self.shifts.items()))
+        elif self.register_to is not None:
+            seg_c, sh = register_channels(seg_c, self.register_to)
+            applied_shifts = {s.channel: (s.dy, s.dx) for s in sh if s.applied}
+            if applied_shifts:
+                meas_c = apply_shifts(meas_c, applied_shifts)
+            self.log.append("registration " + ", ".join(f"{s.channel}: {s.dy:+.1f},{s.dx:+.1f}{'' if s.applied else ' (not applied)'}" for s in sh))
+        if self.background_radius:
+            seg_c = subtract_background(seg_c, self.background_radius, self.background_method)
+            self.log.append(f"background {self.background_method} r={self.background_radius:g}")
+        return seg_c, meas_c
+
     def to_dict(self) -> dict[str, Any]:
         return {"offset": self.offset, "offset_auto": self.offset_auto, "flat_channels": sorted(self.flat),
                 "mixing": None if self.mixing is None else np.asarray(self.mixing).round(5).tolist(),

@@ -27,6 +27,7 @@ into a positive range first (offset subtracted, background > 0).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 import numpy as np
 
@@ -74,19 +75,60 @@ def _grid(b: np.ndarray, kshape: tuple[int, ...], edges: str, pad: float | tuple
     return _Grid(ext, region, data, False, edges == "noncirculant")
 
 
-def _tv_divergence(x: np.ndarray) -> np.ndarray:
-    """div(∇x / |∇x|), central differences, unit spacing."""
-    grads = np.gradient(x)
-    if x.ndim == 1:
-        grads = [grads]
+def _axis_diff(a: np.ndarray, axis: int, step: float, out: np.ndarray) -> None:
+    """First derivative along ``axis`` (central differences inside, one-sided at borders; same
+    values as ``np.gradient(a, step, axis=axis)`` without float64 promotion or extra copies)."""
+    n = a.shape[axis]
+    if n < 2:
+        out.fill(0)
+        return
+    inv = np.float32(1.0 / step) if out.dtype == np.float32 else (1.0 / step)
+    inv2 = np.float32(0.5 / step) if out.dtype == np.float32 else (0.5 / step)
+    sl_0 = [slice(None)] * a.ndim
+    sl_1 = [slice(None)] * a.ndim
+    sl_m1 = [slice(None)] * a.ndim
+    sl_m2 = [slice(None)] * a.ndim
+    sl_0[axis], sl_1[axis], sl_m1[axis], sl_m2[axis] = 0, 1, -1, -2
+    np.subtract(a[tuple(sl_1)], a[tuple(sl_0)], out=out[tuple(sl_0)])
+    out[tuple(sl_0)] *= inv
+    np.subtract(a[tuple(sl_m1)], a[tuple(sl_m2)], out=out[tuple(sl_m1)])
+    out[tuple(sl_m1)] *= inv
+    if n > 2:
+        sl_mid = [slice(None)] * a.ndim
+        sl_lo = [slice(None)] * a.ndim
+        sl_hi = [slice(None)] * a.ndim
+        sl_mid[axis], sl_lo[axis], sl_hi[axis] = slice(1, -1), slice(None, -2), slice(2, None)
+        np.subtract(a[tuple(sl_hi)], a[tuple(sl_lo)], out=out[tuple(sl_mid)])
+        out[tuple(sl_mid)] *= inv2
+
+
+def _tv_divergence(x: np.ndarray, spacing: Sequence[float] | None = None) -> np.ndarray:
+    """div(∇x / |∇x|), central differences with optional per-axis physical ``spacing``
+    (e.g. ``(z_ratio, 1, 1)`` for anisotropic 3-D z-stacks)."""
+    sp = tuple(float(v) for v in spacing) if spacing is not None else (1.0,) * x.ndim
+    if len(sp) != x.ndim or any(v <= 0 for v in sp):
+        raise ValueError(f"spacing must have {x.ndim} positive values, got {sp}")
+    grads = [np.empty_like(x) for _ in range(x.ndim)]
+    norm_sq = np.zeros_like(x)
+    for i, step in enumerate(sp):
+        _axis_diff(x, i, step, grads[i])
+        norm_sq += grads[i] * grads[i]
     delta = (1e-4 * float(np.abs(x).max()) + 1e-12) ** 2
-    norm = np.sqrt(sum(g * g for g in grads) + delta)
-    return sum(np.gradient(g / norm, axis=i) for i, g in enumerate(grads))
+    norm_sq += delta
+    np.sqrt(norm_sq, out=norm_sq)
+    inv_norm = np.reciprocal(norm_sq, out=norm_sq)
+    div = np.zeros_like(x)
+    tmp = np.empty_like(x)
+    for i, step in enumerate(sp):
+        grads[i] *= inv_norm
+        _axis_diff(grads[i], i, step, tmp)
+        div += tmp
+    return div
 
 
 def richardson_lucy(image: np.ndarray, psf: np.ndarray, iterations: int = 30, *, edges: str = "reflect", tv: float = 0.0,
                     init: float | np.ndarray | None = None, eps: float = 1e-12, dtype: type = np.float32,
-                    pad: float | tuple[float, ...] = 1.0) -> np.ndarray:  # fmt: skip
+                    pad: float | tuple[float, ...] = 1.0, spacing: Sequence[float] | None = None) -> np.ndarray:  # fmt: skip
     """Richardson-Lucy deconvolution of a 2-D or 3-D ``image`` by ``psf`` (same number of axes,
     odd sizes; normalised here), ``iterations`` times.
 
@@ -142,7 +184,7 @@ def richardson_lucy(image: np.ndarray, psf: np.ndarray, iterations: int = 30, *,
         if norm is not None:
             corr /= norm
         if tv > 0:
-            corr /= np.maximum(1.0 - tv * _tv_divergence(x), 0.1)
+            corr /= np.maximum(1.0 - tv * _tv_divergence(x, spacing), 0.1)
         x *= corr
         if support is not None:
             x *= support
@@ -185,7 +227,8 @@ def wiener(image: np.ndarray, psf: np.ndarray, balance: float = 0.01, *, reg: st
     g = _grid(b, k.shape, edges)
     H = otf(k, g.shape, dtype)
     R2: np.ndarray | float = 1.0 if reg == "identity" else np.abs(otf(_laplacian(b.ndim).astype(dtype), g.shape, dtype)) ** 2
-    X = np.conj(H) * sfft.rfftn(g.data, workers=-1) / (np.abs(H) ** 2 + float(balance) * R2)
+    denom = np.maximum(np.abs(H) ** 2 + float(balance) * R2, 1e-12)
+    X = np.conj(H) * sfft.rfftn(g.data, workers=-1) / denom
     out = sfft.irfftn(X, s=g.shape, workers=-1)
     return np.ascontiguousarray(out[g.region], dtype=dtype)
 

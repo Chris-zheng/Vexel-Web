@@ -209,9 +209,10 @@ def test_restore_settings_use_the_images_optics() -> None:
     assert np.abs(fast[0] - truth).mean() < np.abs(img - truth).mean()
 
 
+@pytest.mark.benchmark  # wall-clock: shared CI runners took 11–17 s; run with `pytest -m benchmark`
 def test_rl_speed_on_a_64x512x512_stack() -> None:
     """Acceptance: 30 iterations of a 64×512² stack in at most 2 s on a laptop (Apple M-series,
-    1.8 s measured); the limit here leaves room for slower CI machines."""
+    1.8 s measured). A timing test, so a benchmark: not part of the fast or slow CI jobs."""
     rng = np.random.default_rng(0)
     stack = rng.poisson(50, (64, 512, 512)).astype(np.float32)
     h = P.widefield_psf(1.4, 520, 0.1, 0.2, max_shape=stack.shape)
@@ -327,3 +328,101 @@ def test_settings_round_trip_and_batch_recipe() -> None:
     rec = batch_recipe(d, 4, "cells", z="3d")
     params = rec.steps[0].params["settings"]
     assert params["decon"] == "wiener" and params["na"] == 1.3 and params["flat_path"] == "/x/flat.tif"
+
+
+def test_measure_deconvolved_runs_restore_only_once(monkeypatch) -> None:
+    """run(..., measure_deconvolved=True) must not execute 3D restoration twice."""
+    img, s = _stack_image()
+    s2 = an.Settings.from_dict({**s.to_dict(), "decon": "rl", "decon_iterations": 5, "measure_deconvolved": True})
+    calls = 0
+    real_restore = rs.restore
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_restore(*args, **kwargs)
+
+    monkeypatch.setattr(rs, "restore", counted)
+    res = an.run(img, s2, adapt_to_image=False)
+    assert calls == 1 and res.summary["cells"] >= 1
+
+
+def test_run_3d_restores_before_linear_unmixing() -> None:
+    """run_3d matches run() physical order: offset -> flat -> 3D restore -> linear unmixing."""
+    img, s = _stack_image()
+    mixing = np.eye(img.n_channels, dtype=np.float64)
+    mixing[2, 1] = 0.15
+    s2 = an.Settings.from_dict({
+        **s.to_dict(),
+        "mixing": mixing.tolist(),
+        "decon": "rl",
+        "decon_iterations": 5,
+        "measure_deconvolved": True,
+    })
+    res = an.run_3d(img, s2, adapt_to_image=False)
+    i_decon = next(i for i, line in enumerate(res.prep_log) if line.startswith("deconvolution 3D"))
+    i_unmix = next(i for i, line in enumerate(res.prep_log) if "bleed-through removed" in line)
+    assert i_decon < i_unmix
+    assert float(res.seg_channels.min()) >= 0.0
+
+
+def test_record_hashes_flat_field_and_psf_inputs_and_detects_change(tmp_path) -> None:
+    """flat_path and psf_path are hashed into run_record inputs; changing them fails replay."""
+    from vexel.packs.fluo import io as fio
+    from vexel.packs.fluo import record
+
+    img, s = _stack_image()
+    img_path = fio.write_ome_tiff(tmp_path / "img.ome.tif", img.analysed_as("max"))
+    img2d = fio.read(img_path)
+    flat_path = tmp_path / "flat.tif"
+    tifffile.imwrite(flat_path, np.ones(img2d.shape, np.float32))
+    psf_path = tmp_path / "psf.tif"
+    psf = P.gaussian_psf(1.2, ndim=2)
+    rs.save_psf(psf, psf_path, pixel_um=img2d.pixel_size)
+
+    s2 = an.Settings.from_dict({
+        **s.to_dict(),
+        "flat_path": str(flat_path),
+        "decon": "rl",
+        "decon_iterations": 5,
+        "psf_source": "file",
+        "psf_path": str(psf_path),
+    })
+    res = an.run(img2d, s2, adapt_to_image=False)
+    rec_path = record.save(res, tmp_path / "out.cells.csv", image_path=img_path, workflow="cells")
+    rec = record.load(rec_path)
+    names = {e["name"]: e for e in rec["inputs"]}
+    assert {"image", "flat_field", "psf"} <= set(names)
+    assert all(names[k].get("sha256") for k in ("image", "flat_field", "psf"))
+
+    rep_ok = record.replay(rec_path)
+    assert rep_ok.reproduced
+
+    # Mutate PSF file on disk: replay must detect the auxiliary input hash change
+    rs.save_psf(P.gaussian_psf(2.0, ndim=2), psf_path, pixel_um=img2d.pixel_size)
+    rep_bad = record.replay(rec_path)
+    assert not rep_bad.reproduced and "input:psf" in rep_bad.differs
+
+
+def test_wiener_zero_balance_and_anisotropic_tv_divergence() -> None:
+    """wiener(balance=0) stays finite; fast _tv_divergence matches np.gradient and supports anisotropic spacing."""
+    rng = np.random.default_rng(7)
+    img = rng.uniform(10.0, 200.0, (32, 32)).astype(np.float32)
+    k = P.gaussian_psf(1.5, ndim=2)
+    out = D.wiener(img, k, balance=0.0, reg="laplacian")
+    assert np.all(np.isfinite(out))
+
+    vol = rng.uniform(1.0, 100.0, (12, 24, 24)).astype(np.float32)
+    # Compare unit-spacing fast TV divergence against np.gradient reference
+    grads = np.gradient(vol.astype(np.float64))
+    delta = (1e-4 * float(np.abs(vol).max()) + 1e-12) ** 2
+    norm = np.sqrt(sum(g * g for g in grads) + delta)
+    ref = sum(np.gradient(g / norm, axis=i) for i, g in enumerate(grads))
+    got = D._tv_divergence(vol)
+    assert np.allclose(got, ref, atol=1e-4, rtol=1e-4)
+
+    # Anisotropic Z spacing (dz = 3 * dxy) reduces Z gradient contribution vs isotropic
+    aniso = D._tv_divergence(vol, spacing=(3.0, 1.0, 1.0))
+    assert np.all(np.isfinite(aniso)) and not np.allclose(aniso, got)
+    rl_tv = D.richardson_lucy(vol, P.gaussian_psf((1.0, 1.0, 1.0)), iterations=4, tv=0.005, spacing=(3.0, 1.0, 1.0))
+    assert rl_tv.shape == vol.shape and np.all(np.isfinite(rl_tv))

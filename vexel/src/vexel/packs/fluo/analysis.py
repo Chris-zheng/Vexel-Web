@@ -409,12 +409,23 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     p = make_prep(s, img)
     if rs.needed(s):
         say("去噪与反卷积")
-    seg_c = corrected(img, s, p)
-    log = list(p.log)
-    meas_c = corrected(img, s, p, measurement=True)
-    if rs.needed(s):
+        how = img.projection or "max"
+        from vexel.packs.fluo.io import _project
+
+        seg_c, meas_c = p.apply_both(
+            img.channels,
+            stack=img.stack,
+            restore=lambda d, lg: rs.restore(d, img, s, lg),
+            project=lambda st: _project(st, how)[0],
+            restore_measurement=s.measure_deconvolved,
+        )
+        log = list(p.log)
         log.append("measured on the " + ("restored (denoised / deconvolved) image" if s.measure_deconvolved else
                                          "corrected image, not denoised or deconvolved"))  # fmt: skip
+    else:
+        seg_c = p.apply(img.channels)
+        log = list(p.log)
+        meas_c = p.apply(img.channels, measurement=True)
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     qc = pp.channel_qc(img.channels, eff_sat)
     say("分割")
@@ -596,19 +607,33 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     qc = pp.channel_qc(stack, eff_sat)
     flat = load_flat(s.flat_path, img) if s.flat_path else {}
-    p = pp.Prep(offset=offs, flat=flat, mixing=None if s.mixing is None else np.asarray(s.mixing, np.float64))
-    seg_c = np.empty(stack.shape, np.float32)
-    meas_c = np.empty(stack.shape, np.float32)
-    for z in range(stack.shape[1]):
-        seg_c[:, z] = p.apply(stack[:, z])
-        meas_c[:, z] = p.apply(stack[:, z], measurement=True)
-    del stack
-    log = list(p.log)
-    if rs.needed(s):
+    mixing = None if s.mixing is None else np.asarray(s.mixing, np.float64)
+    if not rs.needed(s):
+        p = pp.Prep(offset=offs, flat=flat, mixing=mixing)
+        seg_c = np.empty(stack.shape, np.float32)
+        meas_c = np.empty(stack.shape, np.float32)
+        for z in range(stack.shape[1]):
+            seg_c[:, z] = p.apply(stack[:, z])
+            meas_c[:, z] = p.apply(stack[:, z], measurement=True)
+        del stack
+        log = list(p.log)
+    else:
+        # Physical order (matching 2D/projected `run`): offset -> flat -> 3D restore -> linear unmixing
+        p_base = pp.Prep(offset=offs, flat=flat)
+        base_u = np.empty(stack.shape, np.float32)
+        for z in range(stack.shape[1]):
+            base_u[:, z] = p_base.apply(stack[:, z], measurement=True)
+        del stack
+        log = list(p_base.log)
         say("去噪与反卷积")
-        seg_c = rs.restore(seg_c, img, s, log)
-        if s.measure_deconvolved:
-            meas_c = seg_c
+        restored = rs.restore(base_u if s.measure_deconvolved else np.maximum(base_u, 0.0), img, s, log)
+        if mixing is not None:
+            seg_c = pp.unmix(np.maximum(restored, 0.0), mixing, clip=True)
+            meas_c = pp.unmix(restored if s.measure_deconvolved else base_u, mixing, clip=False)
+            log.append("bleed-through removed (linear unmixing)")
+        else:
+            seg_c = np.maximum(restored, 0.0)
+            meas_c = restored if s.measure_deconvolved else base_u
         log.append("measured on the " + ("restored (denoised / deconvolved) stack" if s.measure_deconvolved else
                                          "corrected stack, not denoised or deconvolved"))  # fmt: skip
     log.append("3D: background measured per plane between cells; no rolling ball, no channel registration")

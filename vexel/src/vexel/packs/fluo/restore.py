@@ -172,10 +172,11 @@ def _denoise(a: np.ndarray, method: str, strength: float) -> np.ndarray:
     return np.asarray(_noise.denoise(a, method=method, strength=strength), np.float32)
 
 
-def _deconvolve(a: np.ndarray, k: np.ndarray, method: str, iterations: int, tv: float) -> np.ndarray:
+def _deconvolve(a: np.ndarray, k: np.ndarray, method: str, iterations: int, tv: float,
+                spacing: tuple[float, ...] | None = None) -> np.ndarray:  # fmt: skip
     a = np.maximum(np.asarray(a, np.float32), 0)
     if method == "rl":
-        return _decon.richardson_lucy(a, k, iterations, edges="reflect", tv=tv, pad=RL_PAD if a.ndim == 3 else 1.0)
+        return _decon.richardson_lucy(a, k, iterations, edges="reflect", tv=tv, pad=RL_PAD if a.ndim == 3 else 1.0, spacing=spacing)
     # Wiener: the regularisation from the noise relative to the signal's range (as the SEM option)
     lo, hi = float(np.percentile(a, 0.1)), float(np.percentile(a, 99.9))
     rel = float(_noise.noise_sigma(a, axis=-1)) / max(hi - lo, 1e-6)
@@ -195,11 +196,12 @@ def restore(data: np.ndarray, img: FluoImage, s: Any, log: list[str] | None = No
     iters = int(getattr(s, "decon_iterations", 30))
     tv = float(getattr(s, "decon_tv", 0.0))
     lines: list[str] = []
+    z_sp = (float(img.z_step) / float(img.pixel_size), 1.0, 1.0) if (out.ndim == 4 and img.z_step and img.pixel_size) else None
     for c in range(out.shape[0]):
         a = _denoise(np.asarray(data[c], np.float32), den, strength)
         if method != "none":
             k, where = channel_psf(img, c, s, a.ndim, a.shape)
-            a = _deconvolve(a, k, method, iters, tv)
+            a = _deconvolve(a, k, method, iters, tv, spacing=z_sp)
             lines.append(f"{img.names[c]}: {where}")
         out[c] = a
     if log is not None:

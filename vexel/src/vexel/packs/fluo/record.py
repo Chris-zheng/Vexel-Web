@@ -82,9 +82,14 @@ def save(res: an.Result, csv_path: str | Path, *, image_path: str | Path | None 
         if seg.nuclei is not None:
             files["nuclei"] = _write_labels(_labels_path(p, "nuclei"), seg.nuclei)
         edits = {"labels": files, "note": seg.note}
+    inputs = [prov.input_entry("image", image_path, None if image_path else res.image.channels)]
+    if res.settings.flat_path and Path(res.settings.flat_path).is_file():
+        inputs.append(prov.input_entry("flat_field", res.settings.flat_path))
+    if res.settings.psf_source == "file" and res.settings.psf_path and Path(res.settings.psf_path).is_file():
+        inputs.append(prov.input_entry("psf", res.settings.psf_path))
     record = prov.run_record(
         "fluo",
-        inputs=[prov.input_entry("image", image_path, None if image_path else res.image.channels)],
+        inputs=inputs,
         settings=res.settings.to_dict(),
         outputs={"cells": prov.table_digest(res.cells)},
         models=res.summary.get("models"),
@@ -166,7 +171,15 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, run_mode
         res = an.remeasure(res, cells, nuclei, note=edits.get("note") or "")
         mark_edited(res)
     got = {"cells": prov.table_digest(res.cells)}
-    return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), prov.compare_outputs(rec, got))
+    differs = prov.compare_outputs(rec, got)
+    for aux in rec["inputs"][1:]:
+        if aux.get("sha256") and aux.get("file"):
+            ap = Path(aux["file"])
+            if not ap.is_absolute() and not ap.exists():
+                ap = rp.parent / ap
+            if not ap.is_file() or prov.content_sha256(ap) != aux["sha256"]:
+                differs.append(f"input:{aux.get('name', 'aux')}")
+    return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), differs)
 
 
 def batch_recipe(
