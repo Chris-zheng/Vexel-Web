@@ -265,8 +265,62 @@ def test_restore_runs_on_the_corrected_stack_before_projection() -> None:
 
     out = p.apply(img.channels, stack=img.stack, restore=spy, project=lambda st: _project(st, "max")[0])
     assert seen["shape"] == img.stack.shape and seen["min"] >= 0  # the whole stack, offset already subtracted
-    assert p.log[0].startswith("offset") and p.log[1] == "spy"
-    assert np.allclose(out, p.apply(img.channels))  # offset and flat commute with the max projection
+    assert p.log[0].startswith("offset (from the z-stack)") and p.log[1] == "spy"
+    offs = [float(v) for v in p.log[0].rsplit(")", 1)[1].split(",")]
+    fixed = an.pp.Prep(offset=offs)  # the same offsets: offset subtraction commutes with the max projection
+    assert np.allclose(out, fixed.apply(img.channels), atol=0.51)  # (logged offsets are rounded)
+
+
+def test_automatic_offset_of_a_stack_comes_from_its_planes() -> None:
+    """A maximum projection's darkest pixels lie above the camera offset (the brightest of many
+    noisy planes); subtracting that from every plane would clip most of the background to 0."""
+    st, truth, _ = cells_stack(256, 20, planes=32)
+    img = dataclasses.replace(from_array(st, list(NAMES), axes="CZYX", pixel_size=0.3), z_step=0.8)
+    p = an.make_prep(an.workflow_settings("cells", img), img)
+    seen = {}
+
+    def spy(data, log):
+        seen["clipped"] = float((data <= 0).mean())
+        return data
+
+    from vexel.packs.fluo.io import _project
+
+    p.apply(img.channels, stack=img.stack, restore=spy, project=lambda x: _project(x, "max")[0])
+    assert seen["clipped"] < 0.02  # was about 78 % with the projection's offset
+    offs = [float(v) for v in p.log[0].rsplit(")", 1)[1].split(",")]
+    assert all(abs(o - truth.offset) < 10 for o in offs)
+
+
+def test_dye_names_give_wavelengths() -> None:
+    img = from_array(np.zeros((5, 16, 16), np.uint16), ["DAPI", "Alexa Fluor 568", "Cy5", "561 nm", "Actin"], pixel_size=0.2)
+    assert rs.wavelengths(img, 0) == (358.0, 461.0)
+    assert rs.wavelengths(img, 1) == (578.0, 603.0)
+    assert rs.wavelengths(img, 2) == (649.0, 670.0)
+    assert rs.wavelengths(img, 3) == (561.0, 591.0)  # a laser line: emission taken 30 nm above
+    assert rs.wavelengths(img, 4) == (490.0, 520.0)  # nothing known: a green dye
+    img.emission = [455.0, None, None, None, None]
+    assert rs.wavelengths(img, 0) == (358.0, 455.0)  # the metadata wins
+    assert rs.dye_wavelengths("Cy5.5") == (675.0, 694.0) and rs.dye_wavelengths("mCherry") == (587.0, 610.0)
+
+
+def test_psf_file_is_resampled_to_the_images_voxels(tmp_path) -> None:
+    fine = P.widefield_psf(1.2, 520, 0.05, 0.1, n=1.333, shape=(61, 61, 61))
+    path = rs.save_psf(fine, tmp_path / "fine.tif", pixel_um=0.05, z_step_um=0.1)
+    assert rs.psf_calibration(path) == pytest.approx((0.05, 0.1))
+    tifffile.imwrite(tmp_path / "plain.tif", fine.astype(np.float32))
+    assert rs.psf_calibration(tmp_path / "plain.tif") == (None, None)
+    img = dataclasses.replace(from_array(np.ones((1, 40, 96, 96), np.float32), ["GFP"], axes="CZYX", pixel_size=0.1), z_step=0.2)
+    k, where = rs.channel_psf(img, 0, an.Settings(psf_source="file", psf_path=str(path)), 3, (40, 96, 96))
+    assert "resampled from 0.05 to 0.1" in where and k.shape == (31, 31, 31)
+    assert np.unravel_index(int(np.argmax(k)), k.shape) == (15, 15, 15)
+    direct = P.widefield_psf(1.2, 520, 0.1, 0.2, n=1.333, shape=k.shape)
+    assert _fwhm(k[15, 15], 0.1) == pytest.approx(_fwhm(direct[15, 15], 0.1), rel=0.06)
+    assert _fwhm(k[:, 15, 15], 0.2) == pytest.approx(_fwhm(direct[:, 15, 15], 0.2), rel=0.06)
+    same = rs.save_psf(direct, tmp_path / "same.tif", pixel_um=0.1, z_step_um=0.2)
+    k2, where2 = rs.channel_psf(img, 0, an.Settings(psf_source="file", psf_path=str(same)), 3, (40, 96, 96))
+    assert "matches" in where2 and np.allclose(k2, direct / direct.sum(), atol=1e-6)
+    _, where3 = rs.channel_psf(img, 0, an.Settings(psf_source="file", psf_path=str(tmp_path / "plain.tif")), 3, (40, 96, 96))
+    assert "not recorded" in where3
 
 
 def test_segmentation_uses_the_restored_image_measurement_the_corrected_one() -> None:

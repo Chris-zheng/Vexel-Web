@@ -17,6 +17,7 @@ regularisation, or Wiener/Tikhonov in one step), ``vexel.ops.prep.noise.denoise`
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -57,11 +58,58 @@ def optics(img: FluoImage, s: Any) -> dict[str, Any]:
     return o
 
 
+# (pattern, excitation, emission) in nm, peak values; checked in order, first match wins
+DYE_WAVELENGTHS: tuple[tuple[str, float, float], ...] = (
+    (r"alexa\s*(fluor)?\s*-?\s*405|af405", 401, 421),
+    (r"alexa\s*(fluor)?\s*-?\s*488|af488", 490, 525),
+    (r"alexa\s*(fluor)?\s*-?\s*5(46|55)|af5(46|55)", 555, 568),
+    (r"alexa\s*(fluor)?\s*-?\s*568|af568", 578, 603),
+    (r"alexa\s*(fluor)?\s*-?\s*594|af594", 590, 617),
+    (r"alexa\s*(fluor)?\s*-?\s*633|af633", 632, 647),
+    (r"alexa\s*(fluor)?\s*-?\s*647|af647", 650, 668),
+    (r"alexa\s*(fluor)?\s*-?\s*750|af750", 749, 775),
+    (r"dapi", 358, 461),
+    (r"hoechst", 350, 461),
+    (r"draq\s*5", 647, 681),
+    (r"\bbfp\b|ebfp", 381, 445),
+    (r"\bcfp\b|ecfp|cerulean", 433, 475),
+    (r"\byfp\b|eyfp|venus|citrine", 514, 527),
+    (r"gfp|egfp|emerald", 488, 507),
+    (r"fitc|fluorescein|calcein|cfse", 495, 519),
+    (r"tdtomato", 554, 581),
+    (r"mcherry", 587, 610),
+    (r"mscarlet", 569, 594),
+    (r"\brfp\b|tagrfp|dsred", 555, 584),
+    (r"texas\s*red", 589, 615),
+    (r"propidium|\bpi\b|ethd|ethidium", 535, 617),
+    (r"tritc|rhodamine", 557, 576),
+    (r"cy\s*3\.5", 581, 596),
+    (r"cy\s*3", 550, 570),
+    (r"cy\s*5\.5", 675, 694),
+    (r"cy\s*5|\bapc\b", 649, 670),
+    (r"cy\s*7", 750, 773),
+)
+
+
+def dye_wavelengths(name: str) -> tuple[float, float] | None:
+    """(excitation, emission) peaks of the dye a channel's name mentions ("DAPI", "Alexa Fluor 568",
+    "mCherry", "Cy5"), or None."""
+    low = name.lower()
+    for pattern, ex, em in DYE_WAVELENGTHS:
+        if re.search(pattern, low):
+            return float(ex), float(em)
+    return None
+
+
 def wavelengths(img: FluoImage, channel: int) -> tuple[float, float]:
-    """(excitation, emission) in nm for ``channel``: the metadata, a laser line in its name, or
-    a green dye (488 / 520 nm)."""
+    """(excitation, emission) in nm for ``channel``: the metadata, else the dye its name mentions,
+    else a laser line in its name (emission taken 30 nm above), else a green dye (488 / 520 nm)."""
     ex = img.excitation[channel] if channel < len(img.excitation) else None
     em = img.emission[channel] if channel < len(img.emission) else None
+    dye = dye_wavelengths(img.names[channel])
+    if dye is not None:
+        ex = ex if ex else dye[0]
+        em = em if em else dye[1]
     ex, em = wavelength_of(img.names[channel], ex, em)
     if em is None:
         em = (ex + 30.0) if ex else 520.0
@@ -93,6 +141,87 @@ def load_psf(path: str | Path) -> np.ndarray:
     if a.sum() <= 0:
         raise ValueError("PSF 文件里没有高于背景的信号")
     return a / a.sum()
+
+
+_UNIT_UM = {"um": 1.0, "µm": 1.0, "micron": 1.0, "microns": 1.0, "micrometer": 1.0, "\\u00b5m": 1.0, "nm": 1e-3, "mm": 1e3}
+
+
+def psf_calibration(path: str | Path) -> tuple[float | None, float | None]:
+    """``(pixel size, z step)`` in µm recorded in a PSF TIFF (ImageJ or OME calibration, as
+    :func:`save_psf` writes it); None for what is not recorded (and for ``.npy`` files)."""
+    path = Path(path)
+    if path.suffix.lower() not in (".tif", ".tiff"):
+        return None, None
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tf:
+            if tf.is_ome and tf.ome_metadata:
+                import xml.etree.ElementTree as ET
+
+                for el in ET.fromstring(tf.ome_metadata).iter():
+                    if el.tag.rsplit("}", 1)[-1] == "Pixels":
+                        def size(axis: str) -> float | None:
+                            v = el.attrib.get(f"PhysicalSize{axis}")
+                            scale = _UNIT_UM.get(el.attrib.get(f"PhysicalSize{axis}Unit", "µm").lower())
+                            return float(v) * scale if v and scale else None
+
+                        return size("X"), size("Z")
+            ij = tf.imagej_metadata or {}
+            scale = _UNIT_UM.get(str(ij.get("unit", "")).lower())
+            if scale is None:  # plain TIFF resolution is in inches or centimetres: not a voxel size
+                return None, None
+            px = None
+            tag = tf.pages[0].tags.get("XResolution")
+            if tag is not None:
+                num, den = tag.value
+                px = den / num * scale if num else None
+            z = ij.get("spacing")
+            return px, (float(z) * scale if z else None)
+    except Exception:  # noqa: BLE001 - an unreadable calibration is an unknown one
+        return None, None
+
+
+def fit_psf(psf: np.ndarray, psf_pixel: float | None, psf_z: float | None, pixel: float | None,
+            z_step: float | None) -> tuple[np.ndarray, str]:  # fmt: skip
+    """``psf`` resampled from its voxel size to the image's (linear interpolation, odd sizes,
+    sum 1) when both are known and differ by more than 5 %; with a line saying what was done."""
+    from scipy import ndimage as ndi
+
+    if not psf_pixel or not pixel:
+        return psf, "voxel size not recorded: taken as the image's"
+    factors = [psf_pixel / pixel] * 2
+    note = ""
+    if psf.ndim == 3:
+        if psf_z and z_step:
+            factors.insert(0, psf_z / z_step)
+        else:
+            factors.insert(0, 1.0)
+            note = "; z step not known: planes taken as the image's"
+    if all(abs(f - 1) <= 0.05 for f in factors):
+        return psf, "voxel size matches the image" + note
+    a = np.asarray(psf, np.float64)
+    # sampled around the PSF's centre (index n // 2), which stays the centre voxel; each camera
+    # pixel averages the PSF over its area (sub-samples across y and x), planes are point samples
+    axes = []
+    for ax, (n, f) in enumerate(zip(a.shape, factors)):
+        r = int((n // 2) * f)
+        m = 1 if ax < a.ndim - 2 else 2 * int(math.ceil(1 / f)) + 1
+        sub = (np.arange(m) + 0.5) / m - 0.5
+        axes.append((n // 2 + (np.arange(-r, r + 1)[:, None] + sub[None, :]) / f).ravel())
+        if r < 1 and ax >= a.ndim - 2:
+            raise ValueError("PSF 文件的体素比图像大太多，重采样后没有信号")
+    grid = np.meshgrid(*axes, indexing="ij")
+    out = ndi.map_coordinates(a, grid, order=1, mode="constant", cval=0.0)
+    shape = []
+    for ax, (n, f) in enumerate(zip(a.shape, factors)):
+        r = int((n // 2) * f)
+        shape += [2 * r + 1, 1 if ax < a.ndim - 2 else 2 * int(math.ceil(1 / f)) + 1]
+    out = np.maximum(out.reshape(shape).mean(axis=tuple(range(1, 2 * a.ndim, 2))), 0)
+    if out.sum() <= 0 or min(out.shape) < 1:
+        raise ValueError("PSF 文件的体素比图像大太多，重采样后没有信号")
+    z_text = f", z {psf_z:g} → {z_step:g} µm" if psf.ndim == 3 and psf_z and z_step else ""
+    return out / out.sum(), f"resampled from {psf_pixel:g} to {pixel:g} µm pixels{z_text}{note}"
 
 
 def save_psf(psf: np.ndarray, path: str | Path, *, pixel_um: float | None = None, z_step_um: float | None = None) -> Path:
@@ -135,10 +264,11 @@ def channel_psf(img: FluoImage, channel: int, s: Any, ndim: int, shape: tuple[in
             k = k / k.sum()
         elif k.ndim == 2 and ndim == 3:
             raise ValueError("PSF 文件是二维的，z-stack 需要三维 PSF")
+        k, fitted = fit_psf(k, *psf_calibration(s.psf_path), img.pixel_size, img.z_step if ndim == 3 else None)
         limit = [n if n % 2 else n - 1 for n in shape]  # at most the stack's size
         cut = [max(0, (m - lim) // 2) for m, lim in zip(k.shape, limit)]
         k = k[tuple(slice(c, m - c) for c, m in zip(cut, k.shape))]
-        return k / k.sum(), f"PSF file {Path(s.psf_path).name} {k.shape}"
+        return k / k.sum(), f"PSF file {Path(s.psf_path).name} {k.shape} ({fitted})"
     if not img.pixel_size:
         raise ValueError(NO_PIXEL)
     if ndim == 3 and not img.z_step:
@@ -213,5 +343,5 @@ def restore(data: np.ndarray, img: FluoImage, s: Any, log: list[str] | None = No
     return out
 
 
-__all__ = ["DECON_METHODS", "DENOISE_METHODS", "NO_PIXEL", "NO_Z_STEP", "PSF_SOURCES", "channel_psf", "load_psf", "needed",
+__all__ = ["DECON_METHODS", "DENOISE_METHODS", "NO_PIXEL", "NO_Z_STEP", "DYE_WAVELENGTHS", "PSF_SOURCES", "channel_psf", "dye_wavelengths", "fit_psf", "load_psf", "psf_calibration", "needed",
            "optics", "psf_from_beads", "restore", "save_psf", "wavelengths"]

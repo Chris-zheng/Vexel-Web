@@ -3033,5 +3033,6 @@
  "平场图大小 {}×{} 与图像 {}×{} 不同": "The flat image is {}×{}, the image {}×{}",
  "平场图有 {} 个通道，图像有 {} 个：请用单通道或同样通道数的平场图": "The flat image has {} channels, the image {}: use a single-channel flat or one with as many channels",
  "去噪与反卷积": "Denoising and deconvolution",
- "校正与复原": "Correction and restoration"
+ "校正与复原": "Correction and restoration",
+ "PSF 文件的体素比图像大太多，重采样后没有信号": "The PSF file's voxels are far larger than the image's: nothing is left after resampling"
 }

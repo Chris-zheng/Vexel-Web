@@ -257,6 +257,26 @@ class Prep:
     background_method: str = "rolling_ball"
     log: list[str] = field(default_factory=list)  # filled by apply(): what was done
 
+    def _offsets(self, channels: np.ndarray, work: np.ndarray) -> np.ndarray | None:
+        """The offsets to subtract from ``work`` (``channels`` or a ``(C, Z, Y, X)`` stack), logged.
+        Automatic offsets of a stack come from its planes (every eighth or so, as ``run_3d``)."""
+        if self.offset_auto:
+            if work.ndim == 4:
+                step = max(1, work.shape[1] // 8)
+                offs = np.array([estimate_offset(ch[::step]) for ch in work])
+                self.log.append("offset (from the z-stack) " + ", ".join(f"{o:.0f}" for o in offs))
+            else:
+                offs = np.array([estimate_offset(ch) for ch in channels])
+                self.log.append("offset " + ", ".join(f"{o:.0f}" for o in offs))
+        elif self.offset is not None:
+            offs = np.asarray(self.offset, np.float32)
+            self.log.append(f"offset {self.offset}")
+        else:
+            return None
+        if offs.ndim == 1 and work.ndim == 4:
+            offs = offs.reshape(-1, 1, 1, 1)
+        return offs
+
     def apply(self, channels: np.ndarray, *, measurement: bool = False, stack: np.ndarray | None = None,
               restore: Any = None, project: Any = None) -> np.ndarray:  # fmt: skip
         """The corrected channels. ``measurement=True`` gives the version intensities and
@@ -267,22 +287,15 @@ class Prep:
 
         ``restore(data, log)``: denoising / deconvolution, applied after the offset and the flat
         field and before everything else; with a ``stack`` ``(C, Z, Y, X)`` it runs on the whole
-        stack (offset and flat applied plane by plane, the automatic offset still taken from
-        ``channels``) and ``project(stack)`` makes the ``(C, Y, X)`` the later steps use."""
+        stack (offset and flat applied plane by plane; the automatic offset is then estimated from
+        the stack's planes, since a maximum projection's darkest pixels lie above the camera
+        offset) and ``project(stack)`` makes the ``(C, Y, X)`` the later steps use."""
         c = np.asarray(channels, np.float32)
         clip = not measurement
         self.log = []
         work = c if restore is None or stack is None else np.asarray(stack, np.float32)
-        offs = None
-        if self.offset_auto:
-            offs = np.array([estimate_offset(ch) for ch in c])
-            self.log.append("offset " + ", ".join(f"{o:.0f}" for o in offs))
-        elif self.offset is not None:
-            offs = np.asarray(self.offset, np.float32)
-            self.log.append(f"offset {self.offset}")
+        offs = self._offsets(c, work)
         if offs is not None:
-            if offs.ndim == 1 and work.ndim == 4:
-                offs = offs.reshape(-1, 1, 1, 1)
             work = subtract_offset(work, offs, clip=clip)
         if self.flat:
             work = work.copy()
@@ -326,16 +339,8 @@ class Prep:
         c = np.asarray(channels, np.float32)
         self.log = []
         work = c if stack is None else np.asarray(stack, np.float32)
-        offs = None
-        if self.offset_auto:
-            offs = np.array([estimate_offset(ch) for ch in c])
-            self.log.append("offset " + ", ".join(f"{o:.0f}" for o in offs))
-        elif self.offset is not None:
-            offs = np.asarray(self.offset, np.float32)
-            self.log.append(f"offset {self.offset}")
+        offs = self._offsets(c, work)
         if offs is not None:
-            if offs.ndim == 1 and work.ndim == 4:
-                offs = offs.reshape(-1, 1, 1, 1)
             work = subtract_offset(work, offs, clip=False)
         if self.flat:
             work = work.copy()
