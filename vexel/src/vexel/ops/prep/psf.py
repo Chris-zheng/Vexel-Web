@@ -6,7 +6,7 @@ Kernels are odd-sized, centred, normalised to sum 1, for 2-D ``(Y, X)`` or 3-D `
   optical PSF (per-axis sigmas for a z-stack, where the axial blur is several times wider).
 - :func:`lorentzian_psf`: a heavier-tailed spot (Cauchy profile), closer to SEM beams with a
   backscatter halo.
-- :func:`widefield_psf` / :func:`confocal_psf`: a light microscope's theoretical 3-D PSF from
+- :func:`widefield_psf` / :func:`confocal_psf` / :func:`twophoton_psf`: a light microscope's theoretical 3-D PSF from
   its optics (numerical aperture, immersion index, wavelengths, voxel size, pinhole), scalar
   diffraction with a non-paraxial defocus (no aberrations).
 - :func:`bead_psf`: a measured PSF, the average of isolated beads in a bead image.
@@ -134,8 +134,9 @@ def psf_extent(na: float, n: float, wavelength_nm: float, pixel_um: float, z_ste
 
 
 def _sampled(na: float, n: float, wavelength_um: float, pixel_um: float, z_step_um: float, rz: int, rxy: int,
-             oversample: int = 3) -> np.ndarray:  # fmt: skip
-    """The intensity PSF on the voxel grid (Z, Y, X), each pixel the mean of oversample² points."""
+             oversample: int = 3, power: int = 1) -> np.ndarray:  # fmt: skip
+    """The intensity PSF (to ``power``: 2 for two-photon excitation) on the voxel grid (Z, Y, X),
+    each pixel the mean of oversample² points."""
     z = np.arange(-rz, rz + 1) * z_step_um
     sub = (np.arange(oversample) + 0.5) / oversample - 0.5
     coords = (np.arange(-rxy, rxy + 1)[:, None] + sub[None, :]).ravel() * pixel_um
@@ -148,6 +149,8 @@ def _sampled(na: float, n: float, wavelength_um: float, pixel_um: float, z_step_
     i0 = np.minimum(idx.astype(int), len(r) - 2)
     f = (idx - i0)[None]
     planes = prof[:, i0] * (1 - f) + prof[:, i0 + 1] * f  # (z, Y·o, X·o)
+    if power != 1:
+        planes = planes**power
     m = 2 * rxy + 1
     return planes.reshape(len(z), m, oversample, m, oversample).mean(axis=(2, 4))
 
@@ -204,6 +207,20 @@ def confocal_psf(na: float, excitation_nm: float, emission_nm: float, pixel_um: 
         m2 = 2 * rxy + 1
         em = full[:, off:off + m2, off:off + m2]
     h = np.maximum(ex * em, 0.0)
+    return h / h.sum()
+
+
+def twophoton_psf(na: float, excitation_nm: float, pixel_um: float, z_step_um: float, *, n: float = 1.518,
+                  shape: Sequence[int] | None = None, max_shape: Sequence[int] | None = None) -> np.ndarray:  # fmt: skip
+    """A two-photon microscope's 3-D PSF: the square of the excitation PSF at the laser's
+    (infrared) wavelength ``excitation_nm``; the light is collected without a pinhole, so the
+    emission wavelength does not enter. Same conventions as :func:`widefield_psf`."""
+    _optics_check(na, n, excitation_nm, pixel_um, z_step_um)
+    if shape is None:  # about as compact as a confocal PSF at half the laser wavelength
+        rz, rxy = psf_extent(na, n, excitation_nm / 1.4, pixel_um, z_step_um, max_shape=max_shape, confocal=True)
+    else:
+        rz, rxy = int(shape[0]) // 2, int(shape[-1]) // 2
+    h = _sampled(na, n, excitation_nm / 1000.0, pixel_um, z_step_um, rz, rxy, power=2)
     return h / h.sum()
 
 
@@ -276,4 +293,4 @@ def bead_psf(stack: np.ndarray, half_size: Sequence[int] = (8, 8, 8), *, saturat
 
 
 __all__ = ["IMMERSION_INDEX", "bead_psf", "confocal_psf", "edge_sigma", "gaussian_psf", "lorentzian_psf", "otf",
-           "psf_extent", "widefield_psf"]
+           "psf_extent", "twophoton_psf", "widefield_psf"]

@@ -674,3 +674,19 @@ def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window,
 
     w._prep_from_settings(an.Settings())  # a record without corrections switches them off
     assert w.decon_combo.currentData() == "none" and not w.flat_box.isChecked() and not w.register_box.isChecked()
+
+
+def test_flat_field_that_does_not_fit_a_new_image_is_switched_off(window, tmp_path):
+    from vexel.packs.fluo.io import from_array
+
+    w = window
+    flat = tmp_path / "flat.tif"
+    tifffile.imwrite(flat, np.ones((256, 256), np.float32))
+    assert w.choose_flat(str(flat)) and w.flat_box.isChecked()
+    img, _ = cells_image(256, 10, seed=3)
+    w.set_image(from_array(img, NAMES, pixel_size=0.325))  # the same size: kept
+    assert w.flat_box.isChecked()
+    small, _ = cells_image(128, 4, seed=4)
+    w.set_image(from_array(small, NAMES, pixel_size=0.325))
+    assert not w.flat_box.isChecked() and w._flat_path is None
+    assert "不符" in w.flat_label.text() and "平场图大小" in w.flat_label.toolTip()

@@ -139,8 +139,33 @@ class Replay:
         return self.image_matches and not self.differs
 
 
-def replay(record_path: str | Path, *, image: str | Path | None = None, run_model=None) -> Replay:
-    """Run a saved fluorescence result again. ``image``: the image file if it has moved."""
+_AUX = {"flat_field": ("flat_path", "--flat", "flat-field image"), "psf": ("psf_path", "--psf", "PSF file")}
+
+
+def _aux_file(rec: dict[str, Any], rp: Path, name: str, recorded: str | None, override: str | Path | None) -> Path:
+    """Where a record's extra input (flat field, PSF) is now: ``override``, the recorded path, or a
+    file of the same name next to the record; raises ``FileNotFoundError`` saying how to give it."""
+    _key, flag, what = _AUX[name]
+    if override:
+        p = Path(override)
+        if not p.is_file():
+            raise FileNotFoundError(f"{p}: the {what} given for this record does not exist")
+        return p
+    entry = next((e for e in rec.get("inputs", [])[1:] if e.get("name") == name), {})
+    candidates = [Path(recorded)] if recorded else []
+    if entry.get("file"):
+        candidates.append(Path(entry["file"]))
+    candidates += [rp.parent / c.name for c in candidates]
+    for c in candidates:
+        if c.is_file():
+            return c
+    raise FileNotFoundError(f"{recorded}: the {what} of this record (give its new place with {flag})")
+
+
+def replay(record_path: str | Path, *, image: str | Path | None = None, flat: str | Path | None = None,
+           psf: str | Path | None = None, run_model=None) -> Replay:  # fmt: skip
+    """Run a saved fluorescence result again. ``image``, ``flat``, ``psf``: the image, flat-field
+    image and PSF file if they have moved (otherwise also looked for next to the record)."""
     from vexel.packs.fluo.io import read
 
     rp = Path(record_path)
@@ -158,6 +183,13 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, run_mode
     if names and len(names) == img.n_channels:
         img.names = list(names)  # renamed in the window: gates and colocalisation use the names
     settings = an.Settings.from_dict(rec["settings"])
+    aux: dict[str, Path] = {}  # the extra inputs, found before running (a missing one would fail inside the run)
+    if settings.flat_path or flat:
+        aux["flat_field"] = settings_path = _aux_file(rec, rp, "flat_field", settings.flat_path, flat)
+        settings.flat_path = str(settings_path)
+    if settings.psf_source == "file" and (settings.psf_path or psf):
+        aux["psf"] = settings_path = _aux_file(rec, rp, "psf", settings.psf_path, psf)
+        settings.psf_path = str(settings_path)
     runner = an.run_3d if rec.get("dims") == 3 else an.run
     res = runner(img, settings, adapt_to_image=False, run_model=run_model)
     edits = rec.get("edits") or {}
@@ -172,13 +204,12 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, run_mode
         mark_edited(res)
     got = {"cells": prov.table_digest(res.cells)}
     differs = prov.compare_outputs(rec, got)
-    for aux in rec["inputs"][1:]:
-        if aux.get("sha256") and aux.get("file"):
-            ap = Path(aux["file"])
-            if not ap.is_absolute() and not ap.exists():
-                ap = rp.parent / ap
-            if not ap.is_file() or prov.content_sha256(ap) != aux["sha256"]:
-                differs.append(f"input:{aux.get('name', 'aux')}")
+    for entry_aux in rec["inputs"][1:]:
+        name = entry_aux.get("name", "aux")
+        if entry_aux.get("sha256") and (name in aux or entry_aux.get("file")):
+            ap = aux.get(name) or Path(entry_aux["file"])
+            if not ap.is_file() or prov.content_sha256(ap) != entry_aux["sha256"]:
+                differs.append(f"input:{name}")
     return Replay(res, rec, prov.content_sha256(path) == entry.get("sha256"), differs)
 
 

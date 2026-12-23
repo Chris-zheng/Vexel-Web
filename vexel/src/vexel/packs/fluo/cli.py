@@ -166,7 +166,7 @@ def cmd_rerun(args: argparse.Namespace) -> int:
     """Run a saved result (its ``.summary.json`` run record) again and compare the table."""
     from vexel.packs.fluo import record
 
-    rp = record.replay(args.record, image=args.image)
+    rp = record.replay(args.record, image=args.image, flat=args.flat, psf=args.psf)
     if args.out:
         rp.result.cells.to_csv(args.out, index=False)
     report = {"record": str(args.record), "image_matches": rp.image_matches, "differs": rp.differs,
@@ -257,6 +257,8 @@ def add_parser(sub: Any) -> None:
     c = fsub.add_parser("rerun", help="run a saved result again from its run record (<name>.cells.summary.json); exit 1 if it differs")
     c.add_argument("record", help="the .summary.json written next to the CSV")
     c.add_argument("--image", help="the image file, if it has moved since")
+    c.add_argument("--flat", help="the flat-field image, if it has moved since")
+    c.add_argument("--psf", help="the PSF file, if it has moved since")
     c.add_argument("--out", "-o", help="write the replayed table here (CSV)")
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=cmd_rerun)

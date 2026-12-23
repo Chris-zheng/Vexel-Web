@@ -480,3 +480,86 @@ def test_wiener_zero_balance_and_anisotropic_tv_divergence() -> None:
     assert np.all(np.isfinite(aniso)) and not np.allclose(aniso, got)
     rl_tv = D.richardson_lucy(vol, P.gaussian_psf((1.0, 1.0, 1.0)), iterations=4, tv=0.005, spacing=(3.0, 1.0, 1.0))
     assert rl_tv.shape == vol.shape and np.all(np.isfinite(rl_tv))
+
+
+def test_replay_finds_moved_flat_and_psf_files(tmp_path) -> None:
+    """A moved flat-field image or PSF file: looked for next to the record, given with flat= /
+    psf= (--flat / --psf), or a clear error before anything runs."""
+    import shutil
+
+    from vexel.packs.fluo import io as fio
+    from vexel.packs.fluo import record
+
+    img, s = _stack_image()
+    src = tmp_path / "src"
+    src.mkdir()
+    img_path = fio.write_ome_tiff(src / "img.ome.tif", img.analysed_as("max"))
+    img2d = fio.read(img_path)
+    flat_path = src / "flat.tif"
+    tifffile.imwrite(flat_path, np.ones(img2d.shape, np.float32))
+    psf_path = rs.save_psf(P.gaussian_psf(1.2, ndim=2), src / "psf.tif", pixel_um=img2d.pixel_size)
+    s2 = an.Settings.from_dict({**s.to_dict(), "flat_path": str(flat_path), "decon": "rl", "decon_iterations": 5,
+                                "psf_source": "file", "psf_path": str(psf_path)})  # fmt: skip
+    res = an.run(img2d, s2, adapt_to_image=False)
+    out = tmp_path / "out"
+    out.mkdir()
+    rec_path = record.save(res, out / "x.cells.csv", image_path=img_path, workflow="cells")
+    moved = tmp_path / "moved"
+    shutil.move(str(src), str(moved))
+    with pytest.raises(FileNotFoundError, match="--flat"):
+        record.replay(rec_path, image=moved / "img.ome.tif")
+    rep = record.replay(rec_path, image=moved / "img.ome.tif", flat=moved / "flat.tif", psf=moved / "psf.tif")
+    assert rep.reproduced
+    shutil.copy(moved / "flat.tif", out / "flat.tif")  # next to the record: found without being given
+    shutil.copy(moved / "psf.tif", out / "psf.tif")
+    assert record.replay(rec_path, image=moved / "img.ome.tif").reproduced
+    with pytest.raises(FileNotFoundError):
+        record.replay(rec_path, image=moved / "img.ome.tif", flat=tmp_path / "nowhere.tif")
+
+
+def test_remeasure_reuses_the_runs_measurement_image() -> None:
+    img, s = _stack_image()
+    s2 = an.Settings.from_dict({**s.to_dict(), "decon": "rl", "decon_iterations": 8, "measure_deconvolved": True, "register_to": 0})
+    res = an.run(img, s2, adapt_to_image=False)
+    again = an.remeasure(res, res.segmentation.cells, res.segmentation.nuclei)
+    assert again.meas_base is res.meas_base
+    cols = [c for c in res.cells.columns if c.endswith("_mean")]
+    assert np.allclose(res.cells[cols].to_numpy(), again.cells[cols].to_numpy())
+    res.meas_base = None  # a result without it (older session): rebuilt the same way as the run
+    rebuilt = an.remeasure(res, res.segmentation.cells, res.segmentation.nuclei)
+    assert np.allclose(res.cells[cols].to_numpy(), rebuilt.cells[cols].to_numpy(), rtol=1e-5)
+
+
+def test_multichannel_bead_psf_file_gives_each_channel_its_psf(tmp_path) -> None:
+    narrow, _ = _beads(seed=1, sigma=(1.6, 1.0, 1.0), n=10, shape=(32, 128, 128))
+    wide, _ = _beads(seed=1, sigma=(2.4, 1.6, 1.6), n=10, shape=(32, 128, 128))
+    beads = dataclasses.replace(from_array(np.stack([narrow, wide]), ["GFP", "Cy5"], axes="CZYX", pixel_size=0.1), z_step=0.2)
+    psfs, counts = rs.psf_from_beads_all(beads)
+    assert len(psfs) == 2 and min(counts) >= 5
+    path = rs.save_psf(psfs, tmp_path / "beads_psf.tif", pixel_um=0.1, z_step_um=0.2)
+    assert rs.psf_channels(path) == 2 and rs.psf_calibration(path) == pytest.approx((0.1, 0.2))
+    sample = dataclasses.replace(from_array(np.ones((2, 32, 96, 96), np.float32), ["GFP", "Cy5"], axes="CZYX", pixel_size=0.1),
+                                 z_step=0.2)  # fmt: skip
+    s = an.Settings(psf_source="file", psf_path=str(path))
+    k0, w0 = rs.channel_psf(sample, 0, s, 3, (32, 96, 96))
+    k1, w1 = rs.channel_psf(sample, 1, s, 3, (32, 96, 96))
+    c = [n // 2 for n in k0.shape]
+    assert "channel 1" in w0 and "channel 2" in w1
+    assert _fwhm(k1[c[0], c[1]], 1.0) > 1.3 * _fwhm(k0[c[0], c[1]], 1.0)
+    three = dataclasses.replace(from_array(np.ones((3, 32, 96, 96), np.float32), axes="CZYX", pixel_size=0.1), z_step=0.2)
+    with pytest.raises(ValueError, match="2 个通道"):
+        rs.channel_psf(three, 0, s, 3, (32, 96, 96))
+
+
+def test_two_photon_psf() -> None:
+    kw = dict(pixel_um=0.04, z_step_um=0.04, n=1.333, shape=(81, 41, 41))
+    tp = P.twophoton_psf(1.0, 920, **kw)
+    assert abs(tp.sum() - 1) < 1e-9
+    # Zipfel et al. 2003 (NA > 0.7): lateral FWHM 0.36 µm, axial 1.28 µm at 920 nm, NA 1.0, water
+    assert _fwhm(tp[40, 20], 0.04) == pytest.approx(0.36, rel=0.1)
+    assert _fwhm(tp[:, 20, 20], 0.04) == pytest.approx(1.28, rel=0.1)
+    img = dataclasses.replace(from_array(np.ones((1, 30, 64, 64), np.float32), ["GFP"], axes="CZYX", pixel_size=0.2), z_step=0.5)
+    img.optics = {"na": 1.0, "immersion": "water", "modality": "multiphoton"}
+    assert read_optics(img)["modality"] == "multiphoton"
+    k, where = rs.channel_psf(img, 0, an.Settings(), 3, (30, 64, 64))
+    assert "multiphoton" in where and "laser 976 nm" in where  # GFP's 488 nm one-photon peak, doubled

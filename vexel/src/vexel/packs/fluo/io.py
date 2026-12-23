@@ -353,7 +353,7 @@ def _bioio_optics(img: Any) -> dict[str, Any]:
 
 def read_optics(img: "FluoImage") -> dict[str, Any]:
     """The image's optics with what is missing filled in, for a theoretical PSF: ``na``,
-    ``immersion``, ``refractive_index``, ``modality`` ("widefield" or "confocal"), ``pinhole_au``
+    ``immersion``, ``refractive_index``, ``modality`` ("widefield", "confocal" or "multiphoton"), ``pinhole_au``
     and ``known`` (the keys that came from the file). Unknown NA: 0.8 dry or 1.3 immersion;
     unknown index: from the immersion medium (air when nothing is known)."""
     from vexel.ops.prep.psf import IMMERSION_INDEX
@@ -371,8 +371,8 @@ def read_optics(img: "FluoImage") -> dict[str, Any]:
     modality = o.get("modality") or ("confocal" if o.get("pinhole_um") else "widefield")
     if modality in ("spinning_disk", "confocal"):
         modality = "confocal"
-    elif modality != "widefield":
-        modality = "widefield" if modality != "multiphoton" else "confocal"
+    elif modality not in ("widefield", "multiphoton"):  # light sheet and others: the widefield model
+        modality = "widefield"
     pinhole_au = 1.0
     ph = [p for p in (o.get("pinhole_um") or []) if p]
     em = next((e for e in img.emission if e), None) or 520.0

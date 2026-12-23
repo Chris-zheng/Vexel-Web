@@ -53,7 +53,7 @@ def optics(img: FluoImage, s: Any) -> dict[str, Any]:
         o["na"] = float(s.na)
         o["known"] = [k for k in o["known"] if k != "na"]
     o["na"] = min(o["na"], 0.98 * o["refractive_index"])
-    if getattr(s, "modality", None) in ("widefield", "confocal"):
+    if getattr(s, "modality", None) in ("widefield", "confocal", "multiphoton"):
         o["modality"] = s.modality
     return o
 
@@ -118,20 +118,39 @@ def wavelengths(img: FluoImage, channel: int) -> tuple[float, float]:
     return float(ex), float(em)
 
 
-def load_psf(path: str | Path) -> np.ndarray:
+def _read_psf_file(path: Path) -> np.ndarray:
+    """A PSF file's data with the channels first: ``(C, [Z,] Y, X)`` (C = 1 without channels)."""
+    if path.suffix.lower() == ".npy":
+        a = np.squeeze(np.load(path))
+        return a if a.ndim == 4 else a[None]
+    import tifffile
+
+    with tifffile.TiffFile(path) as tf:
+        series = tf.series[0]
+        axes = series.axes
+        a = np.asarray(series.asarray())
+    if "C" in axes and a.shape[axes.index("C")] > 1:
+        a = np.moveaxis(a, axes.index("C"), 0)
+        return np.squeeze(a, axis=tuple(i for i in range(1, a.ndim) if a.shape[i] == 1)) if a.ndim > 3 else a
+    return np.squeeze(a)[None]
+
+
+def psf_channels(path: str | Path) -> int:
+    """How many channels a PSF file holds (one PSF per channel, as a multi-channel bead image gives)."""
+    return int(_read_psf_file(Path(path)).shape[0])
+
+
+def load_psf(path: str | Path, channel: int = 0) -> np.ndarray:
     """A PSF from a TIFF (or ``.npy``) file: 2D ``(Y, X)`` or 3D ``(Z, Y, X)``, background-free
     (negative values set to 0), cropped to odd sizes around its brightest voxel and normalised
-    to sum 1."""
+    to sum 1. A file with several channels holds one PSF per channel: ``channel`` picks it."""
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"PSF 文件不存在：{path}")
-    if path.suffix.lower() == ".npy":
-        a = np.load(path)
-    else:
-        import tifffile
-
-        a = tifffile.imread(path)
-    a = np.squeeze(np.asarray(a, np.float64))
+    stack = _read_psf_file(path)
+    if not 0 <= channel < stack.shape[0]:
+        raise ValueError(f"PSF 文件有 {stack.shape[0]} 个通道，没有第 {channel + 1} 个")
+    a = np.asarray(stack[channel], np.float64)
     if a.ndim not in (2, 3) or a.size < 9:
         raise ValueError(f"PSF 文件应为二维或三维单通道图像，这个是 {a.shape}")
     peak = np.unravel_index(int(np.argmax(a)), a.shape)
@@ -224,18 +243,29 @@ def fit_psf(psf: np.ndarray, psf_pixel: float | None, psf_z: float | None, pixel
     return out / out.sum(), f"resampled from {psf_pixel:g} to {pixel:g} µm pixels{z_text}{note}"
 
 
-def save_psf(psf: np.ndarray, path: str | Path, *, pixel_um: float | None = None, z_step_um: float | None = None) -> Path:
-    """Save a PSF as a float32 TIFF (ImageJ calibration when known)."""
+def save_psf(psf: np.ndarray | list[np.ndarray], path: str | Path, *, pixel_um: float | None = None,
+             z_step_um: float | None = None) -> Path:  # fmt: skip
+    """Save a PSF as a float32 ImageJ TIFF (with its calibration when known); a list saves one
+    PSF per channel (same sizes), in the channels' order."""
     import tifffile
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    a = np.asarray(psf, np.float32)
-    kw: dict[str, Any] = {}
+    many = isinstance(psf, (list, tuple))
+    a = np.stack([np.asarray(k, np.float32) for k in psf]) if many else np.asarray(psf, np.float32)
+    ndim = a.ndim - 1 if many else a.ndim
+    if many:  # ImageJ hyperstacks order channels after z
+        a = np.moveaxis(a, 0, 1) if ndim == 3 else a
+        axes = "ZCYX" if ndim == 3 else "CYX"
+    else:
+        axes = "ZYX" if ndim == 3 else "YX"
+    meta: dict[str, Any] = {"axes": axes}
+    kw: dict[str, Any] = {"imagej": True, "metadata": meta}
     if pixel_um:
         kw["resolution"] = (1.0 / pixel_um, 1.0 / pixel_um)
-        kw["metadata"] = {"unit": "um", "axes": "ZYX" if a.ndim == 3 else "YX", **({"spacing": z_step_um} if z_step_um else {})}
-        kw["imagej"] = True
+        meta["unit"] = "um"
+        if z_step_um:
+            meta["spacing"] = z_step_um
     tifffile.imwrite(path, a, **kw)
     return path
 
@@ -252,13 +282,30 @@ def psf_from_beads(img: FluoImage, channel: int = 0, *, half_um: tuple[float, fl
     return _psf.bead_psf(data, half, saturation=img.saturation)
 
 
+def psf_from_beads_all(img: FluoImage, *, half_um: tuple[float, float] = (2.0, 1.0)) -> tuple[list[np.ndarray], list[int]]:
+    """One measured PSF per channel of a multi-colour bead image (``psf_from_beads`` on each);
+    raises ``ValueError`` naming the channel where no bead qualifies."""
+    psfs, counts = [], []
+    for c in range(img.n_channels):
+        try:
+            k, n = psf_from_beads(img, c, half_um=half_um)
+        except ValueError as e:
+            raise ValueError(f"{img.names[c]}: {e}") from e
+        psfs.append(k)
+        counts.append(n)
+    return psfs, counts
+
+
 def channel_psf(img: FluoImage, channel: int, s: Any, ndim: int, shape: tuple[int, ...]) -> tuple[np.ndarray, str]:
     """The PSF to deconvolve ``channel`` with (``ndim`` axes, fitting a stack of ``shape``) and
     a line saying where it came from."""
     if getattr(s, "psf_source", "theoretical") == "file":
         if not getattr(s, "psf_path", None):
             raise ValueError("选择了 PSF 文件，但还没有指定文件")
-        k = load_psf(s.psf_path)
+        n_psf = psf_channels(s.psf_path)
+        if n_psf not in (1, img.n_channels):
+            raise ValueError(f"PSF 文件有 {n_psf} 个通道，图像有 {img.n_channels} 个：请用单通道 PSF，或每个通道一个 PSF 的文件")
+        k = load_psf(s.psf_path, channel if n_psf > 1 else 0)
         if k.ndim == 3 and ndim == 2:
             k = k[k.shape[0] // 2]
             k = k / k.sum()
@@ -268,7 +315,8 @@ def channel_psf(img: FluoImage, channel: int, s: Any, ndim: int, shape: tuple[in
         limit = [n if n % 2 else n - 1 for n in shape]  # at most the stack's size
         cut = [max(0, (m - lim) // 2) for m, lim in zip(k.shape, limit)]
         k = k[tuple(slice(c, m - c) for c, m in zip(cut, k.shape))]
-        return k / k.sum(), f"PSF file {Path(s.psf_path).name} {k.shape} ({fitted})"
+        which = f" channel {channel + 1}" if n_psf > 1 else ""
+        return k / k.sum(), f"PSF file {Path(s.psf_path).name}{which} {k.shape} ({fitted})"
     if not img.pixel_size:
         raise ValueError(NO_PIXEL)
     if ndim == 3 and not img.z_step:
@@ -277,19 +325,26 @@ def channel_psf(img: FluoImage, channel: int, s: Any, ndim: int, shape: tuple[in
     ex, em = wavelengths(img, channel)
     dz = float(img.z_step or img.pixel_size)
     limit = (shape[0], shape[1], shape[2]) if ndim == 3 else (1, shape[0], shape[1])
-    confocal = o["modality"] == "confocal"
-    rz, rxy = _psf.psf_extent(o["na"], o["refractive_index"], em, img.pixel_size, dz, max_shape=limit, confocal=confocal)
+    how = o["modality"]
+    n = o["refractive_index"]
+    if how == "multiphoton":  # a one-photon excitation peak in the metadata: the laser is near twice it
+        laser = ex if ex >= 680 else 2 * ex
+        rz, rxy = _psf.psf_extent(o["na"], n, laser / 1.4, img.pixel_size, dz, max_shape=limit, confocal=True)
+    else:
+        rz, rxy = _psf.psf_extent(o["na"], n, em, img.pixel_size, dz, max_shape=limit, confocal=how == "confocal")
     if ndim == 2:
         rz = 0
     size = (2 * rz + 1, 2 * rxy + 1, 2 * rxy + 1)
-    if confocal:
-        k = _psf.confocal_psf(o["na"], ex, em, img.pixel_size, dz, n=o["refractive_index"], pinhole_au=o["pinhole_au"], shape=size)
+    if how == "confocal":
+        k = _psf.confocal_psf(o["na"], ex, em, img.pixel_size, dz, n=n, pinhole_au=o["pinhole_au"], shape=size)
+    elif how == "multiphoton":
+        k = _psf.twophoton_psf(o["na"], laser, img.pixel_size, dz, n=n, shape=size)
     else:
-        k = _psf.widefield_psf(o["na"], em, img.pixel_size, dz, n=o["refractive_index"], shape=size)
+        k = _psf.widefield_psf(o["na"], em, img.pixel_size, dz, n=n, shape=size)
     if ndim == 2:
         k = k[0] / k[0].sum()
-    how = "confocal" if confocal else "widefield"
-    return k, f"theoretical {how} PSF NA {o['na']:.2f} n {o['refractive_index']:.3f} λ {em:.0f} nm {k.shape}"
+    lam = f"laser {laser:.0f} nm" if how == "multiphoton" else f"λ {em:.0f} nm"
+    return k, f"theoretical {how} PSF NA {o['na']:.2f} n {n:.3f} {lam} {k.shape}"
 
 
 def _denoise(a: np.ndarray, method: str, strength: float) -> np.ndarray:
@@ -343,5 +398,5 @@ def restore(data: np.ndarray, img: FluoImage, s: Any, log: list[str] | None = No
     return out
 
 
-__all__ = ["DECON_METHODS", "DENOISE_METHODS", "NO_PIXEL", "NO_Z_STEP", "DYE_WAVELENGTHS", "PSF_SOURCES", "channel_psf", "dye_wavelengths", "fit_psf", "load_psf", "psf_calibration", "needed",
+__all__ = ["DECON_METHODS", "DENOISE_METHODS", "NO_PIXEL", "NO_Z_STEP", "DYE_WAVELENGTHS", "PSF_SOURCES", "channel_psf", "dye_wavelengths", "fit_psf", "load_psf", "psf_calibration", "psf_channels", "psf_from_beads_all", "needed",
            "optics", "psf_from_beads", "restore", "save_psf", "wavelengths"]

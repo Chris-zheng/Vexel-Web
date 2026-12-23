@@ -29,7 +29,7 @@ from vexel.packs.fluo import restore as rs
 DENOISE = (("none", "关"), ("gaussian", "高斯"), ("median", "中值"), ("nlm", "非局部均值（保边，较慢）"))
 DECON = (("none", "关"), ("rl", "Richardson–Lucy（迭代，效果好）"), ("wiener", "Wiener（一次计算，快）"))
 IMMERSION = (("air", "空气"), ("water", "水"), ("silicone", "硅油"), ("glycerol", "甘油"), ("oil", "油"))
-MODALITY = (("widefield", "宽场"), ("confocal", "共聚焦"))
+MODALITY = (("widefield", "宽场"), ("confocal", "共聚焦"), ("multiphoton", "双光子"))
 
 
 def _row(*widgets: QWidget, stretch: int | None = None) -> QWidget:
@@ -85,7 +85,8 @@ class FluoPrepMixin:
         self.psf_file_btn = QPushButton(tr("选择文件…"))
         self.psf_file_btn.clicked.connect(lambda: self.choose_psf_file())
         self.bead_btn = QPushButton(tr("从珠子图生成…"))
-        self.bead_btn.setToolTip(tr("选一张亚分辨率荧光珠的图（最好是 z-stack），把孤立、未饱和的珠子对齐平均，得到实测 PSF"))
+        self.bead_btn.setToolTip(tr("选一张亚分辨率荧光珠的图（最好是 z-stack），把孤立、未饱和的珠子对齐平均，得到实测 PSF；"
+                                    "多色珠子图每个通道各得一个 PSF，通道顺序须与样品图相同"))  # fmt: skip
         self.bead_btn.clicked.connect(lambda: self.psf_from_bead_image())
         form.addRow(tr("PSF"), _row(self.psf_combo, self.psf_file_btn, self.bead_btn, stretch=0))
         self.psf_label = QLabel("")
@@ -143,6 +144,23 @@ class FluoPrepMixin:
         self.immersion_combo.setCurrentIndex(max(0, self.immersion_combo.findData(o["immersion"])))
         self.modality_combo.setCurrentIndex(max(0, self.modality_combo.findData(o["modality"])))
         self._show_psf_source()
+        self._check_flat_fits()
+
+    def _check_flat_fits(self: Any) -> None:
+        """A new image: the chosen flat-field image stays only if it fits (size, channels)."""
+        if not self._flat_path:
+            return
+        from vexel.packs.fluo.analysis import load_flat
+
+        try:
+            load_flat(self._flat_path, self.img)
+        except (OSError, ValueError) as e:
+            self._flat_path = None
+            self.flat_box.blockSignals(True)
+            self.flat_box.setChecked(False)
+            self.flat_box.blockSignals(False)
+            self.flat_label.setText(tr("已关闭：平场图与这张图不符"))
+            self.flat_label.setToolTip(tr(str(e)))
 
     def choose_flat(self: Any, path: str | None = None) -> bool:
         if path is None:
@@ -153,6 +171,7 @@ class FluoPrepMixin:
             return False
         self._flat_path = str(path)
         self.flat_label.setText(Path(path).name)
+        self.flat_label.setToolTip(str(path))
         self.flat_box.setChecked(True)
         return True
 
@@ -183,7 +202,11 @@ class FluoPrepMixin:
             return None
         try:
             beads = read(path)
-            psf, n = rs.psf_from_beads(beads, 0)
+            if beads.n_channels > 1:  # multi-colour beads: one PSF per channel, in the channels' order
+                psf, counts = rs.psf_from_beads_all(beads)
+                n = min(counts)
+            else:
+                psf, n = rs.psf_from_beads(beads, 0)
             target = Path(out) if out else vexel_home() / "psf" / f"{Path(path).name.split('.')[0]}_psf.tif"
             rs.save_psf(psf, target, pixel_um=beads.pixel_size, z_step_um=beads.z_step)
         except (OSError, ValueError) as e:

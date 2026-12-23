@@ -3034,5 +3034,10 @@
  "平场图有 {} 个通道，图像有 {} 个：请用单通道或同样通道数的平场图": "The flat image has {} channels, the image {}: use a single-channel flat or one with as many channels",
  "去噪与反卷积": "Denoising and deconvolution",
  "校正与复原": "Correction and restoration",
- "PSF 文件的体素比图像大太多，重采样后没有信号": "The PSF file's voxels are far larger than the image's: nothing is left after resampling"
+ "PSF 文件的体素比图像大太多，重采样后没有信号": "The PSF file's voxels are far larger than the image's: nothing is left after resampling",
+ "已关闭：平场图与这张图不符": "Switched off: the flat-field image does not fit this image",
+ "双光子": "Two-photon",
+ "PSF 文件有 {} 个通道，没有第 {} 个": "The PSF file has {} channels, there is no channel {}",
+ "PSF 文件有 {} 个通道，图像有 {} 个：请用单通道 PSF，或每个通道一个 PSF 的文件": "The PSF file has {} channels, the image {}: use a single-channel PSF, or a file with one PSF per channel",
+ "多色珠子图每个通道各得一个 PSF，通道顺序须与样品图相同": "a multi-colour bead image gives one PSF per channel, in the same channel order as the sample"
 }

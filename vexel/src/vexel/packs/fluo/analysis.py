@@ -361,6 +361,7 @@ class Result:
     changes: list[Change] = field(default_factory=list)
     gates: dict[str, float] = field(default_factory=dict)
     dims: int = 2  # 3: a z-stack analysed in 3D (labels (Z, Y, X), channels (C, Z, Y, X))
+    meas_base: np.ndarray | None = None  # 2D: the measurement version before the background between cells (for remeasure)
 
 
 def load_flat(path: str, img: FluoImage) -> dict[int, np.ndarray]:
@@ -386,15 +387,28 @@ def make_prep(s: Settings, img: FluoImage | None = None) -> pp.Prep:
 
 
 def corrected(img: FluoImage, s: Settings, p: pp.Prep, *, measurement: bool = False) -> np.ndarray:
-    """``p`` applied to ``img``; with denoising or deconvolution in ``s`` (and, for the
-    measurement version, ``measure_deconvolved``) the z-stack is restored before projection."""
-    if not rs.needed(s) or (measurement and not s.measure_deconvolved):
+    """The segmentation (or ``measurement``) version of ``img`` after ``p``, as ``prepared`` makes it."""
+    if not rs.needed(s):
         return p.apply(img.channels, measurement=measurement)
+    return prepared(img, s, p)[1 if measurement else 0]
+
+
+def prepared(img: FluoImage, s: Settings, p: pp.Prep) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """The segmentation and measurement versions of ``img`` after ``p`` (restoring the z-stack
+    once when ``s`` asks for it) and the log of what was done."""
+    if not rs.needed(s):
+        seg_c = p.apply(img.channels)
+        log = list(p.log)
+        return seg_c, p.apply(img.channels, measurement=True), log
     how = img.projection or "max"
     from vexel.packs.fluo.io import _project
 
-    return p.apply(img.channels, measurement=measurement, stack=img.stack,
-                   restore=lambda d, log: rs.restore(d, img, s, log), project=lambda st: _project(st, how)[0])  # fmt: skip
+    seg_c, meas_c = p.apply_both(img.channels, stack=img.stack, restore=lambda d, lg: rs.restore(d, img, s, lg),
+                                 project=lambda st: _project(st, how)[0], restore_measurement=s.measure_deconvolved)  # fmt: skip
+    log = list(p.log)
+    log.append("measured on the " + ("restored (denoised / deconvolved) image" if s.measure_deconvolved else
+                                     "corrected image, not denoised or deconvolved"))  # fmt: skip
+    return seg_c, meas_c, log
 
 
 def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, progress=None, run_model=None) -> Result:
@@ -409,23 +423,7 @@ def run(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, prog
     p = make_prep(s, img)
     if rs.needed(s):
         say("去噪与反卷积")
-        how = img.projection or "max"
-        from vexel.packs.fluo.io import _project
-
-        seg_c, meas_c = p.apply_both(
-            img.channels,
-            stack=img.stack,
-            restore=lambda d, lg: rs.restore(d, img, s, lg),
-            project=lambda st: _project(st, how)[0],
-            restore_measurement=s.measure_deconvolved,
-        )
-        log = list(p.log)
-        log.append("measured on the " + ("restored (denoised / deconvolved) image" if s.measure_deconvolved else
-                                         "corrected image, not denoised or deconvolved"))  # fmt: skip
-    else:
-        seg_c = p.apply(img.channels)
-        log = list(p.log)
-        meas_c = p.apply(img.channels, measurement=True)
+    seg_c, meas_c, log = prepared(img, s, p)
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     qc = pp.channel_qc(img.channels, eff_sat)
     say("分割")
@@ -448,8 +446,10 @@ def remeasure(res: Result, cells: np.ndarray, nuclei: np.ndarray | None, *, note
     if res.dims != 2:
         raise ValueError("editing labels works on 2D results")
     img, s = res.image, res.settings
-    p = make_prep(s, img)
-    meas_c = corrected(img, s, p, measurement=True)
+    if res.meas_base is not None:  # the run's own measurement version: same numbers, no second restoration
+        meas_c = res.meas_base
+    else:
+        meas_c = prepared(img, s, make_prep(s, img))[1]
     eff_sat = float(2 ** int(s.bit_depth_override) - 1) if s.bit_depth_override else img.saturation
     old = res.segmentation
     used = old.used if old.used.endswith("edited") else f"{old.used} + edited"
@@ -492,6 +492,7 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
     """Everything after segmentation: background between the cells, per-cell measurements,
     gates, live/dead, spots, colocalisation and the summary."""
     cells = seg.cells if seg.cells is not None else seg.nuclei
+    meas_base = meas_c
     if s.background_radius:  # the measurement version: background surface between the cells
         from skimage.segmentation import expand_labels
 
@@ -569,7 +570,7 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
         summary[f"coloc {key}"] = {k: v for k, v in co.to_dict().items() if k != "n_pixels"}
         if not co.costes:
             summary[f"coloc {key}"]["note"] = COSTES_NOTE
-    return Result(img, s, seg_c, meas_c, seg, df, summary, coloc, spots, qc, log, changes, gates)
+    return Result(img, s, seg_c, meas_c, seg, df, summary, coloc, spots, qc, log, changes, gates, meas_base=meas_base)
 
 
 NOT_IN_3D = "三维分析暂不支持斑点计数和共定位：请在“分析用”里选投影或单层"
@@ -681,5 +682,5 @@ def run_3d(img: FluoImage, settings: Settings, *, adapt_to_image: bool = True, p
 
 
 __all__ = ["DEAD", "DOUBLE", "LIVE", "NOT_IN_3D", "UNSTAINED", "VIABILITY_NOT_IN_3D", "WORKFLOWS", "Change", "Result", "Settings", "Workflow",
-           "add_dead_cells", "adapt", "classify_viability", "corrected", "guess_roles", "load_flat", "make_prep", "remeasure", "run", "run_3d", "viability_channels", "viability_summary",
+           "add_dead_cells", "adapt", "classify_viability", "corrected", "guess_roles", "prepared", "load_flat", "make_prep", "remeasure", "run", "run_3d", "viability_channels", "viability_summary",
            "workflow_settings"]  # fmt: skip
