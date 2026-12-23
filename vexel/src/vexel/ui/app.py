@@ -80,6 +80,8 @@ def release_freed_memory() -> None:
 
     if sys.platform != "darwin" or "MallocLargeCache" in os.environ or os.environ.get("VEXEL_KEEP_MALLOC_CACHE"):
         return
+    if getattr(sys, "frozen", False):  # PyInstaller .app sets MallocLargeCache=0 via Info.plist LSEnvironment
+        return
     if "pytest" in sys.modules:
         return
     from qtpy.QtWidgets import QApplication
@@ -97,7 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     """``vexel gui [file] [--module ID] [--preview]``: the module named, else the one the file belongs
     to, else the module launcher (see :mod:`vexel.ui.launcher`)."""
     import argparse
+    import multiprocessing
 
+    multiprocessing.freeze_support()
     release_freed_memory()
 
     from qtpy.QtWidgets import QApplication
