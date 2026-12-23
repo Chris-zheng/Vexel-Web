@@ -303,6 +303,71 @@ def test_cellsam_blocked_by_policy_or_missing_terms_or_token(tmp_path, monkeypat
     assert models.terms_accepted() is None and models.set_token(None) == "removed" and models.get_token() is None
 
 
+def test_instanseg_isolated_env_discovery_compat_and_installer(tmp_path, monkeypatch):
+    """InstanSeg isolated venv discovery, torch < 2.12 compatibility check, frozen worker dispatch,
+    and pinned installer command (torch>=2.4,<2.12 + instanseg-torch)."""
+    import os
+    import subprocess
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    models._PROBE_CACHE.clear()
+
+    # Create a fake isolated venv under $VEXEL_HOME/fluo/envs/instanseg with an instanseg package dir
+    venv_root = models.env_dir("instanseg")
+    py_exe = models._venv_python(venv_root)
+    py_exe.parent.mkdir(parents=True, exist_ok=True)
+    py_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    sp = venv_root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages")
+    (sp / "instanseg" / "bioimageio_models").mkdir(parents=True)
+
+    # Discovered automatically even when running frozen
+    monkeypatch.setattr(models.sys, "frozen", True, raising=False)
+    assert models.model_python("instanseg") == str(py_exe)
+    assert models.installed("instanseg") is True
+    assert models._weights_paths("instanseg") == [sp / "instanseg" / "bioimageio_models"]
+    cmd = models._worker_command(str(py_exe))
+    assert cmd[0] == str(py_exe) and cmd[1].endswith("models.py")
+
+    # Incompatible torch (>= 2.12) produces a clear actionable message
+    def fake_probe_bad(args, **kw):
+        return subprocess.CompletedProcess(args, 2, stdout="2.16.0\n", stderr="")
+
+    monkeypatch.setattr(models.subprocess, "run", fake_probe_bad)
+    models._PROBE_CACHE.clear()
+    ok, why = models.available("instanseg")
+    assert not ok and "torch < 2.12" in why and "--install instanseg" in why
+
+    # Compatible torch (< 2.12) marks InstanSeg ready
+    def fake_probe_ok(args, **kw):
+        return subprocess.CompletedProcess(args, 0, stdout="2.11.0\n", stderr="")
+
+    monkeypatch.setattr(models.subprocess, "run", fake_probe_ok)
+    models._PROBE_CACHE.clear()
+    assert models.available("instanseg") == (True, "")
+
+    # install_env pins torch>=2.4,<2.12 + instanseg-torch
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+
+    def fake_install(args, **kw):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_install)
+    out_py = models.install_env("instanseg", target_dir=tmp_path / "inst")
+    assert out_py == models._venv_python(tmp_path / "inst")
+    assert len(calls) == 2 and calls[0][:2] == ["/usr/bin/uv", "venv"]
+    assert "torch>=2.4,<2.12" in calls[1] and "instanseg-torch" in calls[1]
+
+    # set_model_python persists custom interpreter path in config.json
+    custom = tmp_path / "my_python"
+    custom.write_text("", encoding="utf-8")
+    models.set_model_python("instanseg", custom)
+    assert models._configured_python("instanseg") == custom.resolve()
+    models.set_model_python("instanseg", None)
+    assert models._configured_python("instanseg") is None
+
+
 # -- measurements ----------------------------------------------------------------------------------
 
 

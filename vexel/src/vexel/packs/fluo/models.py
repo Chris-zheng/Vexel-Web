@@ -59,16 +59,26 @@ class ModelInfo:
 
 
 MODELS: dict[str, ModelInfo] = {
-    "cellsam": ModelInfo("cellsam", "CellSAM", "cellSAM", "uv pip install git+https://github.com/vanvalenlab/cellSAM.git",
+    "cellsam": ModelInfo("cellsam", "CellSAM", "cellSAM", "vexel fluo models --install cellsam",
                          "both", "仅限非商业学术使用（DeepCell 条款）", False, True, "https://github.com/vanvalenlab/cellSAM"),
-    "stardist": ModelInfo("stardist", "StarDist", "stardist", "uv pip install stardist tensorflow",
+    "stardist": ModelInfo("stardist", "StarDist", "stardist", "vexel fluo models --install stardist",
                           "nuclei", "BSD-3（代码）", True, False, "https://github.com/stardist/stardist"),
-    "instanseg": ModelInfo("instanseg", "InstanSeg", "instanseg", "uv pip install instanseg-torch",
+    "instanseg": ModelInfo("instanseg", "InstanSeg", "instanseg", "vexel fluo models --install instanseg",
                            "both", "Apache-2.0（代码）", True, False, "https://github.com/instanseg/instanseg"),
 }  # fmt: skip
 
+# Pinned package sets for isolated model environments ($VEXEL_HOME/fluo/envs/<id>).
+# InstanSeg relies on torch.jit.load, which PyTorch >= 2.12/2.16 removed, so it is isolated with torch < 2.12.
+ENV_PACKAGES: dict[str, tuple[str, ...]] = {
+    "instanseg": ("numpy>=1.26,<3", "torch>=2.4,<2.12", "instanseg-torch"),
+    "stardist": ("numpy>=1.26,<3", "stardist", "tensorflow"),
+    "cellsam": ("numpy>=1.26,<3", "git+https://github.com/vanvalenlab/cellSAM.git"),
+}
+
 TERMS_KEY = "fluo_cellsam_terms"
 TOKEN_ENV = "DEEPCELL_ACCESS_TOKEN"
+MODEL_PYTHON_CONFIG_KEY = "fluo_model_python"
+_PROBE_CACHE: dict[tuple[str, str], tuple[bool, str]] = {}
 
 
 # -- user acceptance and token --------------------------------------------------------------------
@@ -152,11 +162,190 @@ def set_token(token: str | None) -> str:
     return str(f)
 
 
-# -- availability ----------------------------------------------------------------------------------
+# -- isolated model environments & availability ----------------------------------------------------
+
+
+def env_dir(model_id: str) -> Path:
+    """Default folder for an isolated model virtual environment (``$VEXEL_HOME/fluo/envs/<id>``)."""
+    return Path(os.environ.get("VEXEL_HOME", Path.home() / ".vexel")) / "fluo" / "envs" / model_id
+
+
+def _venv_python(root: Path) -> Path:
+    return root / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+
+
+def _site_packages_dirs(python_exe: Path) -> list[Path]:
+    """Candidate ``site-packages`` directories of a virtual environment (fast, no subprocess)."""
+    root = python_exe.parent.parent
+    out: list[Path] = []
+    if os.name == "nt":
+        sp = root / "Lib" / "site-packages"
+        if sp.is_dir():
+            out.append(sp)
+    else:
+        lib = root / "lib"
+        if lib.is_dir():
+            out.extend(p for p in sorted(lib.glob("python*/site-packages")) if p.is_dir())
+    return out
+
+
+def _package_in_venv(python_exe: Path, package: str) -> bool:
+    for sp in _site_packages_dirs(python_exe):
+        if (sp / package).is_dir() or (sp / f"{package}.py").is_file():
+            return True
+    key = (str(python_exe), f"spec:{package}")
+    if key not in _PROBE_CACHE:
+        try:
+            r = subprocess.run(
+                [str(python_exe), "-c", f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({package!r}) else 1)"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            _PROBE_CACHE[key] = (r.returncode == 0, "")
+        except (OSError, subprocess.SubprocessError):
+            _PROBE_CACHE[key] = (False, "")
+    return _PROBE_CACHE[key][0]
+
+
+def _configured_python(model_id: str) -> Path | None:
+    """User- or env-configured Python interpreter for ``model_id`` (if it exists on disk)."""
+    for var in (f"VEXEL_{model_id.upper()}_PYTHON", "VEXEL_FLUO_MODEL_PYTHON"):
+        val = os.environ.get(var, "").strip()
+        if val and Path(val).is_file():
+            return Path(val)
+    cfg = _config().get(MODEL_PYTHON_CONFIG_KEY)
+    if isinstance(cfg, dict):
+        val = str(cfg.get(model_id) or cfg.get("default") or "").strip()
+        if val and Path(val).is_file():
+            return Path(val)
+    elif isinstance(cfg, str) and cfg.strip() and Path(cfg.strip()).is_file():
+        return Path(cfg.strip())
+    return None
+
+
+def set_model_python(model_id: str, python_path: str | Path | None) -> None:
+    """Persist a custom Python interpreter path for ``model_id`` in ``config.json`` (None removes it)."""
+    if model_id not in MODELS and model_id != "default":
+        raise ValueError(f"unknown model {model_id!r}")
+    cfg = _config()
+    cur = cfg.get(MODEL_PYTHON_CONFIG_KEY)
+    mapping = dict(cur) if isinstance(cur, dict) else ({"default": cur} if isinstance(cur, str) and cur else {})
+    if python_path is None:
+        mapping.pop(model_id, None)
+    else:
+        p = Path(python_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"python interpreter not found: {p}")
+        mapping[model_id] = str(p)
+    if mapping:
+        cfg[MODEL_PYTHON_CONFIG_KEY] = mapping
+    else:
+        cfg.pop(MODEL_PYTHON_CONFIG_KEY, None)
+    p_cfg = _config_path()
+    p_cfg.parent.mkdir(parents=True, exist_ok=True)
+    p_cfg.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    _PROBE_CACHE.clear()
+
+
+def model_python(model_id: str) -> str | None:
+    """Python interpreter that has ``model_id`` installed, preferring isolated environments.
+
+    Resolution order:
+    1. Explicit env var (``VEXEL_<MODEL>_PYTHON`` / ``VEXEL_FLUO_MODEL_PYTHON``) or ``config.json``;
+    2. Isolated venv ``$VEXEL_HOME/fluo/envs/<model_id>`` (or shared ``$VEXEL_HOME/fluo/envs/models``);
+    3. Current ``sys.executable`` when running unfrozen and the package is importable.
+    """
+    pkg = MODELS[model_id].package
+    candidates: list[Path] = []
+    cfg_py = _configured_python(model_id)
+    if cfg_py is not None:
+        candidates.append(cfg_py)
+    for name in (model_id, "models"):
+        p = _venv_python(env_dir(name))
+        if p.is_file():
+            candidates.append(p)
+    for py in candidates:
+        if _package_in_venv(py, pkg):
+            return str(py)
+    if not getattr(sys, "frozen", False) and importlib.util.find_spec(pkg) is not None:
+        return sys.executable
+    return None
+
+
+def _check_runtime_compat(model_id: str, python_exe: str | None) -> tuple[bool, str]:
+    """Verify runtime compatibility of an installed model (e.g. InstanSeg requires torch.jit.load / torch < 2.12)."""
+    if model_id != "instanseg" or not python_exe:
+        return True, ""
+    key = (python_exe, "compat:instanseg")
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    code = (
+        "import sys, torch; "
+        "v = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2] if x.isdigit()); "
+        "ok = hasattr(getattr(torch, 'jit', None), 'load') and v < (2, 12); "
+        "print(torch.__version__); sys.exit(0 if ok else 2)"
+    )
+    try:
+        r = subprocess.run([python_exe, "-c", code], capture_output=True, text=True, timeout=20)
+        if r.returncode == 0:
+            res = (True, "")
+        else:
+            ver = (r.stdout or "").strip().splitlines()[-1:] or ["unknown"]
+            res = (
+                False,
+                f"当前环境的 PyTorch {ver[0]} 不兼容 InstanSeg（需要 torch < 2.12 且含 torch.jit.load）；"
+                "请运行 vexel fluo models --install instanseg 安装独立兼容环境",
+            )
+    except (OSError, subprocess.SubprocessError):
+        res = (True, "")
+    _PROBE_CACHE[key] = res
+    return res
+
+
+def install_env(
+    model_id: str,
+    *,
+    python_version: str = "3.12",
+    target_dir: str | Path | None = None,
+    progress: Any = None,
+) -> Path:
+    """Create an isolated virtual environment for ``model_id`` with pinned compatible dependencies
+    (for ``instanseg``: ``torch>=2.4,<2.12`` + ``instanseg-torch``). Returns the Python executable path."""
+    import shutil
+
+    if model_id not in ENV_PACKAGES:
+        raise ValueError(f"unknown model {model_id!r}; expected one of {sorted(ENV_PACKAGES)}")
+    from vexel.policy import load_policy
+
+    if load_policy().offline:
+        raise ModelUnavailable("离线策略下无法在线安装模型环境")
+
+    say = progress or (lambda _m: None)
+    dest = Path(target_dir) if target_dir else env_dir(model_id)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    pkgs = list(ENV_PACKAGES[model_id])
+    uv = shutil.which("uv")
+    if uv:
+        say(f"使用 uv 创建独立环境：{dest}")
+        subprocess.run([uv, "venv", "--python", python_version, str(dest)], check=True)
+        py = _venv_python(dest)
+        say(f"安装 {model_id} 依赖：{', '.join(pkgs)}")
+        subprocess.run([uv, "pip", "install", "--python", str(py), *pkgs], check=True)
+    elif not getattr(sys, "frozen", False):
+        say(f"创建独立虚拟环境：{dest}")
+        subprocess.run([sys.executable, "-m", "venv", str(dest)], check=True)
+        py = _venv_python(dest)
+        say(f"安装 {model_id} 依赖：{', '.join(pkgs)}")
+        subprocess.run([str(py), "-m", "pip", "install", *pkgs], check=True)
+    else:
+        raise ModelUnavailable("未找到 uv：独立安装包需要 uv 才能自动创建模型环境，请先安装 uv 或用 --set-python 指定已有环境")
+    _PROBE_CACHE.clear()
+    return py
 
 
 def installed(model_id: str) -> bool:
-    return importlib.util.find_spec(MODELS[model_id].package) is not None
+    return model_python(model_id) is not None
 
 
 def available(model_id: str) -> tuple[bool, str]:
@@ -173,6 +362,9 @@ def available(model_id: str) -> tuple[bool, str]:
         return False, "没有 DeepCell 访问令牌"
     if not installed(model_id):
         return False, f"未安装（{info.install}）"
+    ok_compat, why_compat = _check_runtime_compat(model_id, model_python(model_id))
+    if not ok_compat:
+        return False, why_compat
     if pol.offline and not _weights_cached(model_id):
         return False, "离线策略下不能下载模型权重"
     return True, ""
@@ -198,6 +390,12 @@ def _weights_paths(model_id: str) -> list[Path]:
         env = os.environ.get("INSTANSEG_BIOIMAGEIO_PATH")
         if env:
             return [Path(env)]
+        py = model_python("instanseg")
+        if py and py != sys.executable:
+            for sp in _site_packages_dirs(Path(py)):
+                cand = sp / "instanseg" / "bioimageio_models"
+                if cand.exists():
+                    return [cand]
         spec = importlib.util.find_spec("instanseg")
         if spec and spec.origin:
             return [Path(spec.origin).parent / "bioimageio_models"]
@@ -222,8 +420,26 @@ def status() -> list[dict[str, Any]]:
     for mid, info in MODELS.items():
         ok, why = available(mid)
         out.append({"id": mid, "name": info.name, "task": info.task, "licence": info.licence, "commercial": info.commercial,
-                    "installed": installed(mid), "available": ok, "why": why})  # fmt: skip
+                    "installed": installed(mid), "available": ok, "why": why, "python": model_python(mid)})  # fmt: skip
     return out
+
+
+def _worker_command(python_exe: str) -> list[str]:
+    """Command prefix to invoke this module as a standalone child worker.
+
+    When running inside the current unfrozen interpreter, uses ``-m vexel.packs.fluo.models``.
+    When running inside an isolated model venv (which does not install ``vexel``) or from a
+    PyInstaller frozen executable, passes the ``models.py`` script path directly because this
+    file's top-level imports are stdlib + numpy only.
+    """
+    if python_exe == sys.executable and not getattr(sys, "frozen", False):
+        return [python_exe, "-m", "vexel.packs.fluo.models"]
+    script = Path(__file__).with_suffix(".py")
+    if not script.is_file() and getattr(sys, "_MEIPASS", None):
+        bundled = Path(getattr(sys, "_MEIPASS")) / "vexel" / "packs" / "fluo" / "models.py"
+        if bundled.is_file():
+            script = bundled
+    return [python_exe, str(script.resolve())]
 
 
 # -- running ---------------------------------------------------------------------------------------
@@ -237,6 +453,9 @@ def run(model_id: str, channels: np.ndarray, *, nuclear: int | None, cytoplasm: 
     ok, why = available(model_id)
     if not ok:
         raise ModelUnavailable(f"{MODELS[model_id].name}: {why}")
+    py = model_python(model_id)
+    if not py:
+        raise ModelUnavailable(f"{MODELS[model_id].name}: 未找到可用的 Python 模型环境")
     if np.ndim(channels) == 4:  # a stack: allow up to two minutes a plane (CellSAM on a CPU)
         timeout = max(timeout, 120.0 * np.shape(channels)[1])
     env = dict(os.environ)
@@ -245,7 +464,7 @@ def run(model_id: str, channels: np.ndarray, *, nuclear: int | None, cytoplasm: 
     with tempfile.TemporaryDirectory(prefix="vexel-fluo-") as d:
         src, nuc_out, cell_out = Path(d) / "in.npy", Path(d) / "nuclei.npy", Path(d) / "cells.npy"
         np.save(src, np.asarray(channels, np.float32))
-        args = [sys.executable, "-m", "vexel.packs.fluo.models", model_id, str(src), str(d),
+        args = [*_worker_command(py), model_id, str(src), str(d),
                 "--nuclear", str(-1 if nuclear is None else nuclear), "--cytoplasm", str(-1 if cytoplasm is None else cytoplasm),
                 "--pixel-size", str(pixel_size or 0), "--diameter", str(diameter or 0)]  # fmt: skip
         p = subprocess.run(args, capture_output=True, text=True, env=env, timeout=timeout)
@@ -334,4 +553,22 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["MODELS", "ModelInfo", "ModelUnavailable", "accept_terms", "available", "get_token", "installed", "provenance", "run", "set_token", "status", "terms_accepted"]
+__all__ = [
+    "ENV_PACKAGES",
+    "MODELS",
+    "ModelInfo",
+    "ModelUnavailable",
+    "accept_terms",
+    "available",
+    "env_dir",
+    "get_token",
+    "install_env",
+    "installed",
+    "model_python",
+    "provenance",
+    "run",
+    "set_model_python",
+    "set_token",
+    "status",
+    "terms_accepted",
+]

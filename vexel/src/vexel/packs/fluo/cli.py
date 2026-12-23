@@ -198,13 +198,24 @@ def cmd_models(args: argparse.Namespace) -> int:
 
         token = getpass.getpass("DeepCell access token (from users.deepcell.org): ").strip()
         print(f"token stored: {models.set_token(token or None)}")
+    if getattr(args, "set_python", None):
+        spec = args.set_python
+        if "=" not in spec:
+            raise SystemExit("--set-python expects MODEL=PATH (e.g. instanseg=/path/to/python)")
+        mid, py_path = spec.split("=", 1)
+        models.set_model_python(mid.strip(), py_path.strip() or None)
+        print(f"configured python for {mid.strip()}: {py_path.strip() or '(cleared)'}")
+    if getattr(args, "install", None):
+        py = models.install_env(args.install, progress=print)
+        print(f"installed {args.install} in isolated environment: {py}")
     rows = models.status()
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
     for r in rows:
         state = "ready" if r["available"] else f"not available: {r['why']}"
-        print(f"{r['id']:<10} {r['name']:<10} {r['task']:<7} commercial use: {'yes' if r['commercial'] else 'NO'}  ({r['licence']})  {state}")
+        py_note = f"  [{r['python']}]" if r.get("python") else ""
+        print(f"{r['id']:<10} {r['name']:<10} {r['task']:<7} commercial use: {'yes' if r['commercial'] else 'NO'}  ({r['licence']})  {state}{py_note}")
     return 0
 
 
@@ -259,7 +270,11 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=cmd_mixing)
 
-    c = fsub.add_parser("models", help="segmentation models: licences, whether they can run; CellSAM terms and token")
+    c = fsub.add_parser("models", help="segmentation models: licences, isolated envs, CellSAM terms and token")
+    c.add_argument("--install", choices=["instanseg", "stardist", "cellsam"],
+                   help="install a model into an isolated venv under $VEXEL_HOME/fluo/envs/<model> (pins torch<2.12 for InstanSeg)")
+    c.add_argument("--set-python", metavar="MODEL=PATH",
+                   help="point a model (instanseg/stardist/cellsam/default) to an existing Python interpreter (empty PATH clears)")
     c.add_argument("--accept-cellsam-terms", action="store_true", help="accept CellSAM's non-commercial academic-use terms")
     c.add_argument("--revoke-cellsam-terms", action="store_true")
     c.add_argument("--set-deepcell-token", action="store_true", help="store the DeepCell access token (keychain or a private file)")
