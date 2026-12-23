@@ -86,6 +86,8 @@ def test_build_scripts_bundle_the_same_extras_and_run_the_self_check():
         assert f"--extra {extra}" in mac and f'"--extra", "{extra}"' in win, extra
     assert "-m vexel.ui.selfcheck --smoke" in mac and '"vexel.ui.selfcheck", "--smoke"' in win
     assert "|| true" not in mac
+    assert "Invoke-Checked" not in win  # PowerShell turned `--version` into `-` through a wrapper's $args
+    assert "runs-on: macos-14" not in WORKFLOW.read_text(encoding="utf-8")  # retired by GitHub
 
 
 def test_installer_cleans_up_path_and_old_files():

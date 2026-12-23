@@ -59,7 +59,7 @@ jobs:
   build-macos:
     name: macOS desktop bundle (arm64)
     needs: check
-    runs-on: macos-14
+    runs-on: macos-latest  # arm64; GitHub retired the macos-14 image
     timeout-minutes: 60
     permissions:
       contents: read

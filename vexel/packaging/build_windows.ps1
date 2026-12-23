@@ -14,12 +14,11 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-function Invoke-Checked {
-    # Run an external program; stop the build when it exits with a non-zero code.
-    # A simple function (no param block), so arguments such as --locked pass through untouched.
-    $exe, $rest = $args
-    & $exe @rest
-    if ($LASTEXITCODE -ne 0) { throw "$exe $($rest -join ' ') failed with exit code $LASTEXITCODE" }
+function Assert-Exit([string]$What) {
+    # Call right after an external program: stop the build when it exited with a non-zero code.
+    # (Programs are called directly, never through a wrapper function: PowerShell rewrites
+    # arguments such as --version when they pass through a function's $args.)
+    if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
 
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -31,16 +30,20 @@ $DistApp = "dist\Vexel"
 $Extras = @("--extra", "agent", "--extra", "sem", "--extra", "fluo-formats", "--extra", "cloud")
 
 Write-Host "==> Building Vexel $Version for Windows x64..."
-Invoke-Checked uv lock --check
+uv lock --check
+Assert-Exit "uv lock --check"
 Remove-Item -Recurse -Force build\pyinstaller, $DistApp, $OutDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-Invoke-Checked uv run --locked @Extras --with "pyinstaller>=6.10" pyinstaller packaging\vexel.spec --noconfirm --clean --workpath build\pyinstaller
+uv run --locked @Extras --with "pyinstaller>=6.10" pyinstaller packaging\vexel.spec --noconfirm --clean --workpath build\pyinstaller
+Assert-Exit "pyinstaller"
 
 function Test-Bundle {
     Write-Host "==> Self-check of the bundled app..."
-    Invoke-Checked "$DistApp\vexel-cli.exe" --version
-    Invoke-Checked "$DistApp\vexel-cli.exe" modules | Out-Null
+    & "$DistApp\vexel-cli.exe" --version
+    Assert-Exit "vexel-cli --version"
+    & "$DistApp\vexel-cli.exe" modules | Out-Null
+    Assert-Exit "vexel-cli modules"
     # Vexel.exe is a windowed program: PowerShell does not wait for it and it has no console,
     # so wait for the process and read the results from a log file.
     $log = Join-Path $env:TEMP "vexel-selfcheck-$PID.txt"
@@ -57,7 +60,8 @@ function Sign-Binary([string]$FilePath) {
         if (-not (Test-Path $env:SIGN_CERT_PFX)) { throw "SIGN_CERT_PFX is set but $($env:SIGN_CERT_PFX) does not exist" }
         $ts = if ($env:SIGN_TIMESTAMP_URL) { $env:SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
         Write-Host "==> Signing $FilePath..."
-        Invoke-Checked signtool sign /fd SHA256 /f $env:SIGN_CERT_PFX /p $env:SIGN_CERT_PASSWORD /tr $ts /td SHA256 $FilePath
+        signtool sign /fd SHA256 /f $env:SIGN_CERT_PFX /p $env:SIGN_CERT_PASSWORD /tr $ts /td SHA256 $FilePath
+        Assert-Exit "signtool $FilePath"
     }
 }
 
@@ -84,7 +88,8 @@ if (-not $iscc) {
 }
 if ($iscc) {
     Write-Host "==> Compiling Inno Setup installer..."
-    Invoke-Checked $iscc "/DMyAppVersion=$Version" "packaging\vexel.iss"
+    & $iscc "/DMyAppVersion=$Version" "packaging\vexel.iss"
+    Assert-Exit "Inno Setup"
     $SetupPath = Join-Path $OutDir "Vexel-$Version-windows-x64-setup.exe"
     if (-not (Test-Path $SetupPath)) { throw "Inno Setup finished but $SetupPath is missing" }
     Sign-Binary $SetupPath
