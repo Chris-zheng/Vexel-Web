@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for the Developer ID build (build_macos_dmg.sh, APPLE_SIGN_IDENTITY).
+  allow-unsigned-executable-memory: Python's ctypes/cffi callbacks and some numerical libraries map
+  writable+executable memory, which the hardened runtime otherwise refuses (crash at first use).
+  The build script runs the self-check again after signing, so a missing entitlement fails the build.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

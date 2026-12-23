@@ -1,16 +1,22 @@
 name: Desktop Release Build
 
-# Builds standalone desktop executables for macOS (arm64 .dmg) and Windows (x64 Inno Setup .exe + portable .zip).
-# Trigger manually via workflow_dispatch to test-build artifacts at any time, or push a v* tag to publish a GitHub Release.
+# Builds the standalone desktop apps: macOS (arm64 .dmg) and Windows (x64 Inno Setup .exe + portable .zip).
+#
+# Started by hand only (Actions tab → Desktop Release Build → Run workflow). Pushing a tag does not
+# build or publish anything: releases are tag-only unless the owner decides otherwise.
+# - From a branch: builds and keeps the files as workflow artifacts for 14 days.
+# - From a v* tag with "publish" ticked: also creates a DRAFT GitHub Release with the files; the
+#   owner reviews it and publishes it by hand. Publishing needs the owner's go-ahead each time.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Also create a draft GitHub Release (run from a v* tag only)"
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 defaults:
   run:
@@ -20,10 +26,43 @@ env:
   UV_PYTHON: "3.12"
 
 jobs:
+  check:
+    name: Version and tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: The version in pyproject.toml, vexel.__version__ and the tag agree
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys, tomllib
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          init = re.search(r'__version__\s*=\s*"([^"]+)"', open("src/vexel/__init__.py", encoding="utf-8").read()).group(1)
+          errors = []
+          if init != version:
+              errors.append(f"pyproject.toml says {version}, src/vexel/__init__.py says {init}")
+          tag = os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else None
+          if tag is not None and tag != f"v{version}":
+              errors.append(f"tag {tag} does not match the version {version} (expected v{version})")
+          if os.environ["PUBLISH"] == "true" and tag is None:
+              errors.append("publish is ticked but the workflow was not started from a v* tag")
+          print(f"version {version}, ref {os.environ['REF_TYPE']} {os.environ['REF_NAME']}")
+          if errors:
+              sys.exit("\n".join(errors))
+          EOF
+
   build-macos:
     name: macOS desktop bundle (arm64)
+    needs: check
     runs-on: macos-14
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
@@ -31,18 +70,23 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: vexel/uv.lock
-      - name: Build macOS .app and .dmg
+      - name: Build macOS .app and .dmg (with the self-check)
         run: bash packaging/build_macos_dmg.sh
       - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vexel-macos-arm64
           path: vexel/dist/release/*
+          retention-days: 14
+          if-no-files-found: error
 
   build-windows:
     name: Windows desktop bundle (x64)
+    needs: check
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
@@ -50,23 +94,40 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: vexel/uv.lock
-      - name: Build Windows installer and portable ZIP
+      - name: Make sure Inno Setup is installed
         shell: pwsh
+        run: |
+          $found = (Get-Command iscc -ErrorAction SilentlyContinue) -or (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          if (-not $found) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "could not install Inno Setup" }
+          }
+      - name: Build Windows installer and portable ZIP (with the self-check)
+        shell: pwsh
+        env:
+          VEXEL_REQUIRE_INSTALLER: "1"
         run: ./packaging/build_windows.ps1
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vexel-windows-x64
           path: vexel/dist/release/*
+          retention-days: 14
+          if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Draft GitHub Release
+    if: inputs.publish && github.ref_type == 'tag'
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -76,9 +137,17 @@ jobs:
           cat SHA256SUMS-*.txt > SHA256SUMS.txt
           rm -f SHA256SUMS-*.txt
           cat SHA256SUMS.txt
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
+      - name: Is this a pre-release (a, b or rc in the version)?
+        id: kind
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" =~ [0-9](a|b|rc)[0-9]+$ ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Create the draft release
+        uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
+          draft: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') }}
+          prerelease: ${{ steps.kind.outputs.prerelease }}
+          fail_on_unmatched_files: true

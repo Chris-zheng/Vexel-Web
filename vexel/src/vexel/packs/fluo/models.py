@@ -295,12 +295,44 @@ def _check_runtime_compat(model_id: str, python_exe: str | None) -> tuple[bool, 
             res = (
                 False,
                 f"当前环境的 PyTorch {ver[0]} 不兼容 InstanSeg（需要 torch < 2.12 且含 torch.jit.load）；"
-                "请运行 vexel fluo models --install instanseg 安装独立兼容环境",
+                f"请运行 {install_hint('instanseg')} 安装独立兼容环境",
             )
     except (OSError, subprocess.SubprocessError):
         res = (True, "")
     _PROBE_CACHE[key] = res
     return res
+
+
+def install_hint(model_id: str) -> str:
+    """The command that installs ``model_id`` here: ``vexel fluo models --install …`` from a checkout,
+    the full path of the bundled ``vexel-cli`` in the packaged app (it is not on PATH there)."""
+    from vexel.frozen import cli_command
+
+    return f"{cli_command()} fluo models --install {model_id}"
+
+
+def find_uv() -> str | None:
+    """``uv``: ``VEXEL_UV``, then PATH, then where its installers put it. Apps started from the
+    Finder or the Start menu get a short PATH that often misses ``~/.local/bin``."""
+    import shutil
+
+    env = os.environ.get("VEXEL_UV")
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("uv")
+    if found:
+        return found
+    exe = "uv.exe" if os.name == "nt" else "uv"
+    home = Path.home()
+    places = [home / ".local" / "bin", home / ".cargo" / "bin"]
+    if os.name == "nt":
+        places += [Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs" / "uv"]
+    else:
+        places += [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    for d in places:
+        if (d / exe).is_file():
+            return str(d / exe)
+    return None
 
 
 def install_env(
@@ -312,8 +344,6 @@ def install_env(
 ) -> Path:
     """Create an isolated virtual environment for ``model_id`` with pinned compatible dependencies
     (for ``instanseg``: ``torch>=2.4,<2.12`` + ``instanseg-torch``). Returns the Python executable path."""
-    import shutil
-
     if model_id not in ENV_PACKAGES:
         raise ValueError(f"unknown model {model_id!r}; expected one of {sorted(ENV_PACKAGES)}")
     from vexel.policy import load_policy
@@ -325,7 +355,7 @@ def install_env(
     dest = Path(target_dir) if target_dir else env_dir(model_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
     pkgs = list(ENV_PACKAGES[model_id])
-    uv = shutil.which("uv")
+    uv = find_uv()
     if uv:
         say(f"使用 uv 创建独立环境：{dest}")
         subprocess.run([uv, "venv", "--python", python_version, str(dest)], check=True)
@@ -339,7 +369,10 @@ def install_env(
         say(f"安装 {model_id} 依赖：{', '.join(pkgs)}")
         subprocess.run([str(py), "-m", "pip", "install", *pkgs], check=True)
     else:
-        raise ModelUnavailable("未找到 uv：独立安装包需要 uv 才能自动创建模型环境，请先安装 uv 或用 --set-python 指定已有环境")
+        raise ModelUnavailable(
+            "未找到 uv：安装版需要 uv 才能创建模型环境（https://docs.astral.sh/uv/ ；也可设置 VEXEL_UV 指向 uv），"
+            "或用 --set-python 指定已有的 Python 环境。中国大陆可设置 UV_INDEX_URL 使用 PyPI 镜像"
+        )
     _PROBE_CACHE.clear()
     return py
 
@@ -361,7 +394,7 @@ def available(model_id: str) -> tuple[bool, str]:
     if info.needs_token and not get_token():
         return False, "没有 DeepCell 访问令牌"
     if not installed(model_id):
-        return False, f"未安装（{info.install}）"
+        return False, f"未安装（{install_hint(model_id)}）"
     ok_compat, why_compat = _check_runtime_compat(model_id, model_python(model_id))
     if not ok_compat:
         return False, why_compat

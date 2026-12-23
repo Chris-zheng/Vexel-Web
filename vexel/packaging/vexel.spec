@@ -3,17 +3,24 @@
 
 Build from ``vexel/``:
 
-    uv run --locked --extra agent --extra sem --with pyinstaller \
-        pyinstaller packaging/vexel.spec --noconfirm
+    uv run --locked --extra agent --extra sem --extra fluo-formats --extra cloud \
+        --with "pyinstaller>=6.10" pyinstaller packaging/vexel.spec --noconfirm
+
+(the build scripts ``build_macos_dmg.sh`` / ``build_windows.ps1`` do this and then run the
+self-check ``Vexel -m vexel.ui.selfcheck --smoke`` with the packaged executable).
 
 Uses ``--onedir`` (never ``--onefile``) so startup stays fast (2-4 s) and Windows Defender
 false positives are avoided. Heavy optional deep-learning libraries (torch, tensorflow,
 stardist, instanseg) are intentionally excluded: they run in isolated virtual environments
-under ``$VEXEL_HOME/fluo/envs/<model>`` (``vexel fluo models --install instanseg``).
+under ``$VEXEL_HOME/fluo/envs/<model>`` (``vexel-cli fluo models --install instanseg``).
+Included extras: agent, sem (text recognition), fluo-formats (CZI / ND2 / LIF readers, found
+through their ``bioio.readers`` entry points, hence the metadata copies) and cloud (Modal client
+for online training).
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -28,6 +35,9 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
+# macOS wants CFBundleShortVersionString as up to three integers: 0.8.0b5 -> 0.8.0; the full version
+# stays in CFBundleVersion (shown in brackets in Finder's Get Info).
+SHORT_VERSION = ".".join(re.match(r"(\d+(?:\.\d+){0,2})", VERSION).group(1).split(".")[:3])
 
 # -- bundled data files ---------------------------------------------------------------------------
 datas: list[tuple[str, str]] = [
@@ -41,11 +51,10 @@ for recipes_dir in sorted(PKG.glob("packs/*/recipes")):
     datas.append((str(recipes_dir), rel_dest))
 
 # Package metadata & runtime data needed by importlib.metadata / plugins / OCR
-for dist_name in ("vexel", "imagecodecs", "tifffile", "pydantic", "dask", "zarr", "scikit-image", "rapidocr"):
-    try:
-        datas += copy_metadata(dist_name)
-    except Exception:
-        pass
+METADATA = ("vexel", "imagecodecs", "tifffile", "pydantic", "dask", "zarr", "scikit-image", "rapidocr",
+            "bioio", "bioio-base", "bioio-czi", "bioio-lif", "bioio-nd2", "ome-types", "xsdata", "modal")
+for dist_name in METADATA:
+    datas += copy_metadata(dist_name)  # a missing package is a build error, not a silently broken app
 for data_pkg in ("rapidocr", "onnxruntime"):
     try:
         datas += collect_data_files(data_pkg)
@@ -60,6 +69,20 @@ hiddenimports: list[str] = [
     *collect_submodules("vexel.ops"),
     *collect_submodules("vexel.batch"),
     *collect_submodules("vexel.report"),
+    "vexel.frozen",
+    "vexel.ui.selfcheck",  # run only through `Vexel -m vexel.ui.selfcheck`
+    # CZI / ND2 / LIF readers: loaded by name from their entry points
+    *collect_submodules("bioio"),
+    *collect_submodules("bioio_czi"),
+    *collect_submodules("bioio_lif"),
+    *collect_submodules("bioio_nd2"),
+    # OME metadata of those readers: ome_types registers xsdata plugins through entry points
+    *collect_submodules("ome_types"),
+    *collect_submodules("xsdata"),
+    *collect_submodules("xsdata_pydantic_basemodel"),
+    # Modal client: `Vexel -m modal token new` and remote training
+    *collect_submodules("modal"),
+    *collect_submodules("modal_proto"),
     "imagecodecs._imcd",
     "scipy._lib.array_api_compat.numpy.fft",
 ]
@@ -165,12 +188,14 @@ if IS_MAC:
         coll,
         name="Vexel.app",
         icon=str(PKG / "ui" / "assets" / "vexel.icns"),
+        # Not changed lightly: macOS keys permissions and settings to it. Revisit when the signing
+        # organisation is settled.
         bundle_identifier="ai.vexel.desktop",
-        version=VERSION,
+        version=SHORT_VERSION,
         info_plist={
             "CFBundleDisplayName": "Vexel",
             "CFBundleName": "Vexel",
-            "CFBundleShortVersionString": VERSION,
+            "CFBundleShortVersionString": SHORT_VERSION,
             "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "14.0",

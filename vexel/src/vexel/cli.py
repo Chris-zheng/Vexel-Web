@@ -1634,6 +1634,9 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vexel", description="Vexel: recipe-driven, reproducible scientific image analysis.")
+    from vexel import __version__
+
+    parser.add_argument("--version", action="version", version=f"vexel {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("report", help="(re)write the HTML report of a run")
