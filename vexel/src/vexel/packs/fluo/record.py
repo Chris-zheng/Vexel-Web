@@ -183,13 +183,18 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, flat: st
     if names and len(names) == img.n_channels:
         img.names = list(names)  # renamed in the window: gates and colocalisation use the names
     settings = an.Settings.from_dict(rec["settings"])
+    if flat and not settings.flat_path:  # replaying must run what was recorded, not add a correction
+        raise ValueError(f"{rp.name}: this result was made without a flat-field image; --flat does not apply")
+    uses_psf_file = settings.psf_source == "file" and settings.decon != "none" and bool(settings.psf_path)
+    if psf and not uses_psf_file:
+        raise ValueError(f"{rp.name}: this result did not deconvolve with a PSF file; --psf does not apply")
     aux: dict[str, Path] = {}  # the extra inputs, found before running (a missing one would fail inside the run)
-    if settings.flat_path or flat:
-        aux["flat_field"] = settings_path = _aux_file(rec, rp, "flat_field", settings.flat_path, flat)
-        settings.flat_path = str(settings_path)
-    if settings.psf_source == "file" and (settings.psf_path or psf):
-        aux["psf"] = settings_path = _aux_file(rec, rp, "psf", settings.psf_path, psf)
-        settings.psf_path = str(settings_path)
+    if settings.flat_path:
+        aux["flat_field"] = found = _aux_file(rec, rp, "flat_field", settings.flat_path, flat)
+        settings.flat_path = str(found)
+    if uses_psf_file:
+        aux["psf"] = found = _aux_file(rec, rp, "psf", settings.psf_path, psf)
+        settings.psf_path = str(found)
     runner = an.run_3d if rec.get("dims") == 3 else an.run
     res = runner(img, settings, adapt_to_image=False, run_model=run_model)
     edits = rec.get("edits") or {}
@@ -206,7 +211,7 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, flat: st
     differs = prov.compare_outputs(rec, got)
     for entry_aux in rec["inputs"][1:]:
         name = entry_aux.get("name", "aux")
-        if entry_aux.get("sha256") and (name in aux or entry_aux.get("file")):
+        if entry_aux.get("sha256") and (name in aux or (name not in _AUX and entry_aux.get("file"))):
             ap = aux.get(name) or Path(entry_aux["file"])
             if not ap.is_file() or prov.content_sha256(ap) != entry_aux["sha256"]:
                 differs.append(f"input:{name}")

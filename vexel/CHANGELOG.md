@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.8.0b6 — sixth 0.8 tester build (2026-12-23)
+
+Everything listed under the UI5–UI9 entries below, plus preprocessing and deconvolution.
+
+**For testers**
+- 荧光细胞 ② 预处理 has a new group, 校正与复原:
+  - 平场校正 (choose a flat-field image) and 通道配准 (align the channels to a reference channel). When the flat-field image does not fit a newly opened image, it is switched off and the reason is shown next to it.
+  - 降噪: Gaussian, median or non-local means, before segmentation.
+  - 反卷积: Richardson–Lucy or Wiener, 2D or on the whole z-stack before the projection. The PSF can be:
+    - theoretical, from the objective (NA, immersion, widefield / confocal / two-photon). These are read from OME-TIFF, CZI, ND2 and LIF; values that were not in the file are marked as assumed. Wavelengths come from the metadata, a dye in the channel name (DAPI, Alexa Fluor 568, Cy5, mCherry …) or the laser line;
+    - measured, with 从珠子图生成… (isolated, unsaturated beads averaged; a multi-colour bead image gives one PSF per channel);
+    - a PSF file (its voxel size is read and the PSF resampled to the image's).
+  - Segmentation uses the restored image; intensities are measured on the corrected original unless 测量也用降噪/反卷积后的图像（高级） is ticked. The run's log says which.
+- `vexel fluo rerun` finds a moved flat-field image or PSF file next to the record, or takes its new place with `--flat` / `--psf`.
+- SEM ② 预处理 → 反卷积（去束斑模糊）: method Richardson–Lucy or Wiener (one pass, suited to production recipes), beam blur Gaussian or Lorentzian (long tails). Richardson–Lucy now runs about five times faster (1024² image: 457 → 94 ms) with mirrored edges; records made before keep the old computation and replay with the same numbers.
+- SEM batch: the window's steps before segmentation are now carried into the batch recipe (they were dropped, so batch numbers could differ from the window's). The batch table has a `prep_noise_ratio.max` column: how much the preprocessing amplified pixel noise.
+
+**Development**
+- `vexel.ops.prep` (noise, background, flatfield, psf, decon) is the preprocessing shared by SEM, 荧光 and the recipe operators; 60 golden cases recorded before the move are pixel-identical (`tests/golden/prep_golden_v1.json`). `decon.richardson_lucy` (FFT, 2D/3D, optional TV, edge modes, padding per axis) and `decon.wiener`; `psf.widefield_psf`, `confocal_psf`, `twophoton_psf`, `bead_psf`.
+- `vexel.packs.fluo.restore`: `restore`, `channel_psf`, `fit_psf`, `load_psf(path, channel)`, `save_psf` (one PSF or one per channel), `psf_from_beads(_all)`, `dye_wavelengths`. `analysis.prepared`; `Result.meas_base` (remeasure reuses it). `record.replay(flat=, psf=)`.
+- `vexel.ui.selfcheck --smoke` also runs every denoising, background and deconvolution path once, so a build missing a compiled scikit-image or SciPy module fails at build time.
+- Evaluation and plan: `docs/eval_preprocessing_decon.md`.
+
+### Earlier unreleased changes (UI5–UI9), also in 0.8.0b6
+
 **For testers**
 - 标注与训练 is the same page in all three windows (UI5). ③ 分析 starts with 分析 | 标注与训练; the page has ‹ 返回分析, then ① what is annotated, ② 标注 (the tools as a grid, three a row) and ③ 训练 (one primary button).
   - SEM: the same tools as before, in the shared layout; the sub-page that was 分割 is called 分析.

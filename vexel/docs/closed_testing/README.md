@@ -1,4 +1,4 @@
-# Vexel 0.8.0b5 液滴模块内测说明（给测试者）
+# Vexel 0.8.0b6 液滴模块内测说明（给测试者）
 
 > 这是液滴模块的内测说明。SEM 模块见 [sem/README.md](sem/README.md)，荧光细胞模块（0.8.0b3 起）见 [fluo/README.md](fluo/README.md)；三个模块是同一个安装包。
 
@@ -27,14 +27,14 @@
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `vexel-0.8.0b5-py3-none-any.whl` | Vexel 本身 |
-| `vexel-0.8.0b5-constraints.txt` | 我们测试过的全部依赖的确切版本，安装时用它，保证你装到的和我们测的是同一套 |
+| `vexel-0.8.0b6-py3-none-any.whl` | Vexel 本身 |
+| `vexel-0.8.0b6-constraints.txt` | 我们测试过的全部依赖的确切版本，安装时用它，保证你装到的和我们测的是同一套 |
 | `SHA256SUMS.txt` | 前两个文件的校验值 |
 
 先在这个文件夹里打开终端（Windows 用 PowerShell），核对文件完整（可选，但推荐）：
 
 - macOS / Linux：`shasum -a 256 -c SHA256SUMS.txt`（每行应显示 OK）
-- Windows：`Get-FileHash .\vexel-0.8.0b5-py3-none-any.whl`，与 `SHA256SUMS.txt` 里的值对比
+- Windows：`Get-FileHash .\vexel-0.8.0b6-py3-none-any.whl`，与 `SHA256SUMS.txt` 里的值对比
 
 然后按你所在的网络环境选一种安装方式。两种方式装出来的软件完全相同。
 
@@ -46,7 +46,7 @@
 2. **关闭并重新打开**终端，回到放安装文件的文件夹，安装并启动：
 
 ```bash
-uv tool install ./vexel-0.8.0b5-py3-none-any.whl -c ./vexel-0.8.0b5-constraints.txt
+uv tool install ./vexel-0.8.0b6-py3-none-any.whl -c ./vexel-0.8.0b6-constraints.txt
 vexel gui
 ```
 
@@ -69,7 +69,7 @@ echo 'export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple' >> ~/.zs
 （Linux 或使用 bash 时把 `~/.zshrc` 换成 `~/.bashrc`。）**关闭并重新打开**终端，回到放安装文件的文件夹：
 
 ```bash
-uv tool install ./vexel-0.8.0b5-py3-none-any.whl -c ./vexel-0.8.0b5-constraints.txt
+uv tool install ./vexel-0.8.0b6-py3-none-any.whl -c ./vexel-0.8.0b6-constraints.txt
 vexel gui
 ```
 
@@ -87,7 +87,7 @@ vexel gui
 3. 回到放安装文件的文件夹：
 
 ```powershell
-uv tool install .\vexel-0.8.0b5-py3-none-any.whl -c .\vexel-0.8.0b5-constraints.txt
+uv tool install .\vexel-0.8.0b6-py3-none-any.whl -c .\vexel-0.8.0b6-constraints.txt
 uv tool update-shell
 vexel gui
 ```

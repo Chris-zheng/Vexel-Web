@@ -563,3 +563,48 @@ def test_two_photon_psf() -> None:
     assert read_optics(img)["modality"] == "multiphoton"
     k, where = rs.channel_psf(img, 0, an.Settings(), 3, (30, 64, 64))
     assert "multiphoton" in where and "laser 976 nm" in where  # GFP's 488 nm one-photon peak, doubled
+
+
+def test_psf_resampling_is_separable_and_stops_at_the_stack() -> None:
+    """Enlarging a PSF onto finer voxels: one axis at a time (memory of the PSF's size, not of a
+    dense grid of sample points) and no larger than the stack needs."""
+    rng = np.random.default_rng(0)
+    k = rng.random((65, 129, 129))
+    k /= k.sum()
+    t = time.perf_counter()
+    full, _ = rs.fit_psf(k, 0.1, 0.2, 0.05, 0.1)
+    capped, _ = rs.fit_psf(k, 0.1, 0.2, 0.05, 0.1, max_half=(31, 255, 255))
+    assert time.perf_counter() - t < 2.0  # was 2.6 s and 4.5 GB for the full one
+    assert full.shape == (129, 257, 257) and capped.shape == (63, 257, 257)
+    inner = full[33:-33] / full[33:-33].sum()
+    assert np.allclose(capped, inner, rtol=1e-9, atol=1e-15)  # the same values, just fewer planes
+    # one axis at a time equals interpolating the whole grid (away from the PSF's outer edge)
+    from scipy import ndimage as ndi
+
+    small = P.widefield_psf(1.2, 520, 0.05, 0.1, n=1.333, shape=(21, 21, 21))
+    out, _ = rs.fit_psf(small, 0.05, 0.1, 0.1, 0.2)
+    zz = 10 + np.arange(-5, 6) * 2.0
+    sub = (np.arange(5) + 0.5) / 5 - 0.5
+    yy = (10 + (np.arange(-5, 6)[:, None] + sub[None, :]) * 2.0).ravel()
+    grid = np.meshgrid(zz, yy, yy, indexing="ij")
+    dense = ndi.map_coordinates(small, grid, order=1).reshape(11, 11, 5, 11, 5).mean(axis=(2, 4))
+    inner = (slice(1, -1),) * 3  # the outer voxels differ: beyond the PSF's edge it now fades to 0
+    a, b = out[inner] / out[inner].sum(), dense[inner] / dense[inner].sum()
+    assert np.allclose(a, b, rtol=1e-6, atol=1e-12)
+
+
+def test_replay_refuses_inputs_the_record_did_not_use(tmp_path) -> None:
+    from vexel.packs.fluo import io as fio
+    from vexel.packs.fluo import record
+
+    img, s = _stack_image()
+    img_path = fio.write_ome_tiff(tmp_path / "img.ome.tif", img.analysed_as("max"))
+    res = an.run(fio.read(img_path), s, adapt_to_image=False)
+    rec_path = record.save(res, tmp_path / "x.cells.csv", image_path=img_path, workflow="cells")
+    flat = tmp_path / "flat.tif"
+    tifffile.imwrite(flat, np.ones(res.image.shape, np.float32))
+    with pytest.raises(ValueError, match="--flat does not apply"):
+        record.replay(rec_path, flat=flat)
+    with pytest.raises(ValueError, match="--psf does not apply"):
+        record.replay(rec_path, psf=flat)
+    assert record.replay(rec_path).reproduced

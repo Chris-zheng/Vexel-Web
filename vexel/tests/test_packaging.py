@@ -96,3 +96,16 @@ def test_installer_cleans_up_path_and_old_files():
     assert "RemoveFromPath" in iss and "usPostUninstall" in iss
     assert "Session Manager\\Environment" in iss  # the system PATH for an all-users install
     assert "Root: HKA" not in iss
+
+
+def test_selfcheck_runs_every_restoration_path():
+    """The packaged self-check runs denoising, background and deconvolution once (they import
+    compiled scikit-image / SciPy modules only when used): it must pass from source too."""
+    import sys
+
+    from vexel.ui.selfcheck import restoration_check
+
+    restoration_check()
+    for mod in ("skimage.restoration._nl_means_denoising", "skimage.restoration._denoise_cy",
+                "skimage.restoration._rolling_ball_cy", "scipy.special"):  # fmt: skip
+        assert mod in sys.modules, mod

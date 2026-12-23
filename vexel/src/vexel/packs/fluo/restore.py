@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -201,12 +201,28 @@ def psf_calibration(path: str | Path) -> tuple[float | None, float | None]:
         return None, None
 
 
-def fit_psf(psf: np.ndarray, psf_pixel: float | None, psf_z: float | None, pixel: float | None,
-            z_step: float | None) -> tuple[np.ndarray, str]:  # fmt: skip
-    """``psf`` resampled from its voxel size to the image's (linear interpolation, odd sizes,
-    sum 1) when both are known and differ by more than 5 %; with a line saying what was done."""
-    from scipy import ndimage as ndi
+def _resample_matrix(n: int, f: float, r: int, m: int) -> np.ndarray:
+    """Weights ``(2r + 1, n)`` taking ``n`` samples (centre ``n // 2``) to ``2r + 1`` samples ``1/f``
+    as far apart around the same centre, each the mean of ``m`` linear-interpolation points
+    spread over its width (0 outside the input)."""
+    sub = (np.arange(m) + 0.5) / m - 0.5
+    pos = n // 2 + (np.arange(-r, r + 1)[:, None] + sub[None, :]) / f  # (out, m)
+    lo = np.floor(pos).astype(int)
+    frac = pos - lo
+    w = np.zeros((2 * r + 1, n))
+    rows = np.repeat(np.arange(2 * r + 1), m)
+    for idx, wt in ((lo, 1 - frac), (lo + 1, frac)):
+        ok = (idx >= 0) & (idx < n)
+        np.add.at(w, (rows[ok.ravel()], idx.ravel()[ok.ravel()]), wt.ravel()[ok.ravel()] / m)
+    return w
 
+
+def fit_psf(psf: np.ndarray, psf_pixel: float | None, psf_z: float | None, pixel: float | None,
+            z_step: float | None, *, max_half: Sequence[int] | None = None) -> tuple[np.ndarray, str]:  # fmt: skip
+    """``psf`` resampled from its voxel size to the image's (linear interpolation, odd sizes,
+    sum 1) when both are known and differ by more than 5 %; with a line saying what was done.
+    ``max_half``: the largest half-size per axis worth making (the stack's), so a PSF enlarged
+    onto finer voxels is not computed beyond it."""
     if not psf_pixel or not pixel:
         return psf, "voxel size not recorded: taken as the image's"
     factors = [psf_pixel / pixel] * 2
@@ -219,25 +235,20 @@ def fit_psf(psf: np.ndarray, psf_pixel: float | None, psf_z: float | None, pixel
             note = "; z step not known: planes taken as the image's"
     if all(abs(f - 1) <= 0.05 for f in factors):
         return psf, "voxel size matches the image" + note
-    a = np.asarray(psf, np.float64)
-    # sampled around the PSF's centre (index n // 2), which stays the centre voxel; each camera
-    # pixel averages the PSF over its area (sub-samples across y and x), planes are point samples
-    axes = []
-    for ax, (n, f) in enumerate(zip(a.shape, factors)):
+    # around the PSF's centre (index n // 2), which stays the centre voxel; each camera pixel
+    # averages the PSF over its area (sub-samples across y and x), planes are point samples.
+    # One axis at a time: the weights are separable, so memory stays at the PSF's own size.
+    out = np.asarray(psf, np.float64)
+    for ax, (n, f) in enumerate(zip(psf.shape, factors)):
         r = int((n // 2) * f)
-        m = 1 if ax < a.ndim - 2 else 2 * int(math.ceil(1 / f)) + 1
-        sub = (np.arange(m) + 0.5) / m - 0.5
-        axes.append((n // 2 + (np.arange(-r, r + 1)[:, None] + sub[None, :]) / f).ravel())
-        if r < 1 and ax >= a.ndim - 2:
+        if max_half is not None:
+            r = min(r, int(max_half[ax]))
+        if r < 1 and ax >= psf.ndim - 2:
             raise ValueError("PSF 文件的体素比图像大太多，重采样后没有信号")
-    grid = np.meshgrid(*axes, indexing="ij")
-    out = ndi.map_coordinates(a, grid, order=1, mode="constant", cval=0.0)
-    shape = []
-    for ax, (n, f) in enumerate(zip(a.shape, factors)):
-        r = int((n // 2) * f)
-        shape += [2 * r + 1, 1 if ax < a.ndim - 2 else 2 * int(math.ceil(1 / f)) + 1]
-    out = np.maximum(out.reshape(shape).mean(axis=tuple(range(1, 2 * a.ndim, 2))), 0)
-    if out.sum() <= 0 or min(out.shape) < 1:
+        m = 1 if ax < psf.ndim - 2 else 2 * int(math.ceil(1 / f)) + 1
+        out = np.moveaxis(np.tensordot(_resample_matrix(n, f, r, m), out, axes=(1, ax)), 0, ax)
+    out = np.maximum(out, 0)
+    if out.sum() <= 0:
         raise ValueError("PSF 文件的体素比图像大太多，重采样后没有信号")
     z_text = f", z {psf_z:g} → {z_step:g} µm" if psf.ndim == 3 and psf_z and z_step else ""
     return out / out.sum(), f"resampled from {psf_pixel:g} to {pixel:g} µm pixels{z_text}{note}"
@@ -311,8 +322,9 @@ def channel_psf(img: FluoImage, channel: int, s: Any, ndim: int, shape: tuple[in
             k = k / k.sum()
         elif k.ndim == 2 and ndim == 3:
             raise ValueError("PSF 文件是二维的，z-stack 需要三维 PSF")
-        k, fitted = fit_psf(k, *psf_calibration(s.psf_path), img.pixel_size, img.z_step if ndim == 3 else None)
         limit = [n if n % 2 else n - 1 for n in shape]  # at most the stack's size
+        k, fitted = fit_psf(k, *psf_calibration(s.psf_path), img.pixel_size, img.z_step if ndim == 3 else None,
+                            max_half=[v // 2 for v in limit])  # fmt: skip
         cut = [max(0, (m - lim) // 2) for m, lim in zip(k.shape, limit)]
         k = k[tuple(slice(c, m - c) for c, m in zip(cut, k.shape))]
         which = f" channel {channel + 1}" if n_psf > 1 else ""
