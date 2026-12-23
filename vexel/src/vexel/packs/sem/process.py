@@ -36,6 +36,10 @@ from typing import Any, Callable
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from vexel.ops.prep import background as _bg
+from vexel.ops.prep import noise as _noise
+from vexel.ops.prep import psf as _psf
+
 # -- the chain ---------------------------------------------------------------------------------
 
 
@@ -82,6 +86,8 @@ class Param:
     step: float = 1.0
     help: str = ""
     head: str = ""  # kind "model": the output the model must have ("particles"); "" (the default) = no model
+    hidden: bool = False  # not shown in forms or reports (e.g. an implementation version)
+    new: Any = None  # written into newly made steps; a recorded step without the setting keeps ``default``
 
     def model_choices(self) -> list[tuple[str, str]]:
         """Kind "model": no model first, then the imported models with the right output."""
@@ -105,6 +111,11 @@ class Op:
 
     def defaults(self) -> dict[str, Any]:
         return {p.name: p.default for p in self.params}
+
+    def fresh(self) -> dict[str, Any]:
+        """Settings a newly made step records (``Param.new``): e.g. the current implementation,
+        while steps recorded without it keep the old one."""
+        return {p.name: p.new for p in self.params if p.new is not None}
 
     def resolve(self, params: dict[str, Any]) -> dict[str, Any]:
         out = self.defaults()
@@ -135,45 +146,11 @@ class Op:
 # -- helpers -------------------------------------------------------------------------------------
 
 
-def _range(a: np.ndarray) -> tuple[float, float]:
-    step = int(np.ceil(a.size / 4_000_000)) if a.ndim == 2 else 1  # large images: every step-th row (same range)
-    lo, hi = np.percentile(a[::step] if step > 1 else a, (0.5, 99.5))
-    return float(lo), float(max(hi, lo + 1e-12))
-
-
-def _reduce(a: np.ndarray, f: int) -> np.ndarray:
-    """Block mean by ``f`` (edges padded by reflection)."""
-    if f <= 1:
-        return a
-    r, c = a.shape
-    pr, pc = (-r) % f, (-c) % f
-    p = np.pad(a, ((0, pr), (0, pc)), mode="reflect") if pr or pc else a
-    return p.reshape(p.shape[0] // f, f, p.shape[1] // f, f).mean(axis=(1, 3))
-
-
-def _expand(small: np.ndarray, shape: tuple[int, int], f: int) -> np.ndarray:
-    """Back to full size: block centres interpolated linearly (inverse of ``_reduce``)."""
-    from scipy import ndimage as ndi
-
-    if f <= 1:
-        return small
-    rows = (np.arange(shape[0]) + 0.5) / f - 0.5
-    cols = (np.arange(shape[1]) + 0.5) / f - 0.5
-    rr, cc = np.meshgrid(rows, cols, indexing="ij")
-    return ndi.map_coordinates(small, [rr, cc], order=1, mode="nearest")
-
-
-def _blur_large(a: np.ndarray, sigma: float, weights: np.ndarray | None = None) -> np.ndarray:
-    """Gaussian blur with a large sigma, fast (on a reduced copy) and, with ``weights``,
-    normalised so that weight-0 pixels (saturated) do not pull the result."""
-    from scipy import ndimage as ndi
-
-    f = max(1, int(sigma // 6))
-    w = np.ones_like(a) if weights is None else weights.astype(np.float64)
-    num = ndi.gaussian_filter(_reduce(a * w, f), sigma / f, mode="reflect")
-    den = ndi.gaussian_filter(_reduce(w, f), sigma / f, mode="reflect")
-    small = num / np.maximum(den, 1e-9)
-    return _expand(small, a.shape, f)
+# shared implementations (``vexel.ops.prep``), under the names the SEM code has always used
+_range = _noise.robust_range
+_reduce = _bg.reduce_blocks
+_expand = _bg.expand_blocks
+_blur_large = _bg.blur_large
 
 
 # -- corrections ---------------------------------------------------------------------------------
@@ -238,35 +215,8 @@ def destripe(a: np.ndarray, *, direction: str = "horizontal", width: float = 3.0
     return out.T if t else out
 
 
-def _poly_background(a: np.ndarray, order: int, weights: np.ndarray | None) -> np.ndarray:
-    f = max(1, int(math.ceil(max(a.shape) / 160)))
-    s = _reduce(a, f)
-    w = np.ones_like(s, dtype=bool) if weights is None else _reduce(weights.astype(float), f) > 0.99
-    yy, xx = np.mgrid[: s.shape[0], : s.shape[1]]
-    yn, xn = yy / max(s.shape[0] - 1, 1) * 2 - 1, xx / max(s.shape[1] - 1, 1) * 2 - 1
-    terms = [(i, j) for i in range(order + 1) for j in range(order + 1 - i)]
-    A = np.stack([xn.ravel() ** i * yn.ravel() ** j for i, j in terms], 1)
-    keep = w.ravel().copy()
-    for _ in range(3):  # refit without outliers (particles, defects): the background is the bulk
-        coef, *_ = np.linalg.lstsq(A[keep], s.ravel()[keep], rcond=None)
-        res = s.ravel() - A @ coef
-        sd = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
-        keep = w.ravel() & (np.abs(res) <= 2.5 * max(sd, 1e-12))
-    rows = np.linspace(-1, 1, a.shape[0])[:, None]
-    cols = np.linspace(-1, 1, a.shape[1])[None, :]
-    return sum(cf * cols**i * rows**j for cf, (i, j) in zip(coef, terms))
-
-
-def _rolling_ball(a: np.ndarray, radius: float) -> np.ndarray:
-    from skimage.restoration import rolling_ball
-
-    f = max(1, int(radius // 12))
-    s = _reduce(a, f)
-    rad = radius / f
-    lo, hi = _range(s)
-    scale = rad / (hi - lo)  # grey levels in units of the ball's radius: the ball rolls under the features
-    bg = rolling_ball((s - lo) * scale, radius=rad) / scale + lo
-    return _expand(bg, a.shape, f)
+_poly_background = _bg.polynomial_surface
+_rolling_ball = _bg.rolling_ball_scaled
 
 
 def background(a: np.ndarray, *, method: str = "polynomial", size: float = 0.0, order: int = 2, mode: str = "subtract",
@@ -354,37 +304,18 @@ def shift_rows(a: np.ndarray, shifts: np.ndarray, order: int = 3) -> np.ndarray:
 
 def noise_sigma(a: np.ndarray) -> float:
     """Standard deviation of the pixel noise (wavelet-free MAD estimate on pixel differences)."""
-    d = np.diff(np.asarray(a, np.float64), axis=1)
-    return float(1.4826 * np.median(np.abs(d - np.median(d))) / math.sqrt(2))
+    return _noise.noise_sigma(np.asarray(a, np.float64), axis=1)
 
 
 def denoise(a: np.ndarray, *, method: str = "nlm", strength: float = 1.0, mask: np.ndarray | None = None) -> np.ndarray:
-    """Reduce pixel noise.
+    """Reduce pixel noise (``vexel.ops.prep.noise.denoise``).
 
     - ``nlm`` (non-local means): averages similar patches; keeps edges best. Filtering
       strength ``strength`` × the estimated noise level.
     - ``median``: a (2·strength+1)-pixel median; removes isolated spikes.
     - ``bilateral``: smooths within similar grey levels.
     - ``gaussian``: a blur of ``strength`` pixels; also blurs edges (widths grow)."""
-    from scipy import ndimage as ndi
-
-    if method == "median":
-        return ndi.median_filter(a, size=2 * max(1, int(round(strength))) + 1, mode="reflect")
-    if method == "gaussian":
-        return ndi.gaussian_filter(a, strength, mode="reflect")
-    lo, hi = _range(a)
-    span = hi - lo
-    x = (a - lo) / span
-    sigma = max(noise_sigma(x), 1e-6)
-    if method == "bilateral":
-        from skimage.restoration import denoise_bilateral
-
-        y = denoise_bilateral(x, sigma_color=2.5 * sigma * strength, sigma_spatial=1.0 + strength, win_size=5, mode="reflect")
-    else:
-        from skimage.restoration import denoise_nl_means
-
-        y = denoise_nl_means(x, h=0.8 * sigma * strength, sigma=sigma, patch_size=5, patch_distance=6, fast_mode=True)
-    return y * span + lo
+    return _noise.denoise(a, method=method, strength=strength)
 
 
 def local_contrast(a: np.ndarray, *, window: float = 24.0, clip: float = 2.5, blend: float = 0.9, mask: np.ndarray | None = None) -> np.ndarray:
@@ -564,37 +495,23 @@ def multiscale_fusion(
     return out
 
 
-def psf_sigma(a: np.ndarray, mask: np.ndarray | None = None) -> float:
-    """The beam's blur (Gaussian PSF sigma, px) estimated from the image's sharpest edges: a step
-    of height H blurred by a Gaussian of sigma s has a steepest slope of H / (s * sqrt(2 pi)).
-    The median over the strongest edges, 0.5-4 px."""
-    from scipy import ndimage as ndi
-
-    g = np.asarray(a, np.float32)
-    g = ndi.gaussian_filter(g, 0.5)
-    gy, gx = np.gradient(g)
-    grad = np.hypot(gx, gy)
-    step = ndi.maximum_filter(g, 17) - ndi.minimum_filter(g, 17)  # the whole step for blurs up to ~3.5 px
-    ok = grad > 0
-    if mask is not None:
-        ok &= ~mask
-    if ok.sum() < 50:
-        return 1.0
-    thr = np.percentile(grad[ok], 99.5)
-    sel = ok & (grad >= thr)
-    est = step[sel] / (grad[sel] * math.sqrt(2 * math.pi))
-    m = float(np.median(est))
-    return float(np.clip(math.sqrt(max(m * m - 0.25, 0.0)), 0.5, 4.0))  # less the pre-smoothing's own 0.5 px
+psf_sigma = _psf.edge_sigma  # the beam's Gaussian blur from the sharpest edges (shared implementation)
 
 
-def deconvolve(a: np.ndarray, *, sigma: float = 0.0, iterations: int = 15, damping: float = 0.5, mask: np.ndarray | None = None) -> np.ndarray:
+def deconvolve(a: np.ndarray, *, sigma: float = 0.0, iterations: int = 15, damping: float = 0.5, impl: int = 1,
+               mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """Richardson-Lucy deconvolution with a Gaussian beam profile: undoes part of the blur of a
     finite electron-beam spot, so touching objects separate and edges sharpen before segmenting.
     ``sigma`` 0 estimates the blur from the image's sharpest edges (``psf_sigma``). Noise is
     amplified with every iteration: ``damping`` pre-smooths by that many noise-scale pixels and
-    blends the result back toward the input where the change is within the noise."""
+    blends the result back toward the input where the change is within the noise.
+
+    ``impl`` is the implementation a step was made with, kept so a record is rebuilt exactly:
+    1 (records made before 2026-12-23, and any step without the setting): scikit-image's
+    Richardson-Lucy, zero outside the image; 2 (steps made since): the FFT Richardson-Lucy in
+    ``vexel.ops.prep.decon`` with mirrored edges, several times faster. The two agree away from
+    the borders; within a few PSF widths of them 2 has no bright rim."""
     from scipy import ndimage as ndi
-    from skimage.restoration import richardson_lucy
 
     arr = np.asarray(a, np.float32)
     s = float(sigma) if sigma > 0 else psf_sigma(arr, mask)
@@ -603,11 +520,18 @@ def deconvolve(a: np.ndarray, *, sigma: float = 0.0, iterations: int = 15, dampi
     x = np.clip((arr - lo) / span, 0, 1) * 0.98 + 0.01  # strictly positive for the multiplicative update
     if damping > 0:
         x = ndi.gaussian_filter(x, 0.6 * damping)
-    r = int(math.ceil(3 * s))
-    yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
-    psf = np.exp(-(xx**2 + yy**2) / (2 * s * s))
-    psf /= psf.sum()
-    out = richardson_lucy(x.astype(np.float64), psf, num_iter=int(iterations), clip=False).astype(np.float32)
+    if int(impl) >= 2:
+        from vexel.ops.prep.decon import richardson_lucy as rl_fft
+
+        out = rl_fft(x, _psf.gaussian_psf(s), int(iterations), edges="reflect", init=0.5, dtype=np.float32)
+    else:
+        from skimage.restoration import richardson_lucy
+
+        r = int(math.ceil(3 * s))
+        yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
+        psf = np.exp(-(xx**2 + yy**2) / (2 * s * s))
+        psf /= psf.sum()
+        out = richardson_lucy(x.astype(np.float64), psf, num_iter=int(iterations), clip=False).astype(np.float32)
     if damping > 0:  # within the noise: keep the input (no ringing on flat areas)
         d = np.diff(arr, axis=1)
         noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2) / span
@@ -694,6 +618,8 @@ OPS: dict[str, Op] = {
             Param("sigma", "束斑模糊 σ（像素）", "float", 0.0, lo=0, hi=10, step=0.1, help="电子束斑造成的高斯模糊宽度；0：按图中最锐利的边缘自动估计"),
             Param("iterations", "迭代次数", "int", 15, lo=1, hi=100, help="越多越锐，也越放大噪声"),
             Param("damping", "噪声抑制", "float", 0.5, lo=0, hi=2, step=0.1, help="先轻度平滑并把噪声范围内的变化退回原图，防止振铃和噪点放大；0：不抑制"),
+            Param("impl", "实现版本", "int", 1, lo=1, hi=2, hidden=True, new=2,
+                  help="1：scikit-image（2026-12-23 以前的记录）；2：FFT、边缘镜像（新建的步骤）"),
         ], help="Richardson–Lucy 反卷积：按高斯束斑去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；用于分割前，改变灰度值",
            caution="会放大噪声；噪声大的图先去噪"),
         Op("contrast", "对比度", "display", contrast, [
@@ -715,6 +641,7 @@ def step(op: str, **params: Any) -> Step:
     """A validated step (unknown operations and settings are refused)."""
     if op not in OPS:
         raise ValueError(f"unknown processing step {op!r}; one of {', '.join(OPS)}")
+    params = {**OPS[op].fresh(), **params}  # a new step records the current implementation
     OPS[op].resolve(params)
     return Step(op=op, params=params)
 
@@ -729,7 +656,7 @@ def parse_step(text: str) -> Step:
             raise ValueError(f"expected key=value, got {part!r}")
         params[key.strip()] = value.strip()
     s = step(op.strip(), **params)
-    s.params = {k: v for k, v in OPS[s.op].resolve(params).items() if k in params}  # typed values
+    s.params = {k: v for k, v in OPS[s.op].resolve(s.params).items() if k in s.params}  # typed values
     return s
 
 
@@ -923,6 +850,8 @@ def describe(proc: Processing) -> list[str]:
         vals = op.resolve(s.params)
         parts = []
         for p in op.params:
+            if p.hidden:
+                continue
             v = vals[p.name]
             if p.kind == "choice":
                 v = dict(p.choices).get(v, v)

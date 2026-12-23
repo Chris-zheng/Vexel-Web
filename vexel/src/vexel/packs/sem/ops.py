@@ -10,6 +10,7 @@ same, so a recipe run here and the same measurement in the window give the same 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Literal
 
 import numpy as np
@@ -43,6 +44,8 @@ def _params_model(name: str, params: list[Any], extra: dict[str, Any] | None = N
     """A frozen pydantic model from the window's ``Param`` definitions."""
     fields: dict[str, Any] = {}
     for p in params:
+        if getattr(p, "new", None) is not None:  # a recipe run is a new step: the current implementation
+            p = replace(p, default=p.new)
         if p.kind == "choice":
             fields[p.name] = (Literal[tuple(c[0] for c in p.choices)], Field(p.default, description=p.help or p.label))  # type: ignore[misc]
         elif p.kind == "model":  # "" = no model; else <id>@<version> of an imported model (recorded in provenance)

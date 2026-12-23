@@ -7,9 +7,9 @@ from typing import Literal
 import dask.array as da
 import numpy as np
 from pydantic import Field
-from scipy import ndimage as ndi
-from skimage import morphology
 
+from vexel.ops.prep.background import tophat_subtract
+from vexel.ops.prep.noise import denoise
 from vexel.ops.registry import Context, Kind, OpResult, Params, Scope, register_op
 
 
@@ -63,7 +63,7 @@ class GaussianParams(Params):
 )
 def gaussian(params: GaussianParams, ctx: Context, *, image: np.ndarray) -> OpResult:
     """Gaussian smoothing."""
-    return OpResult({"image": ndi.gaussian_filter(image.astype(np.float32), params.sigma)})
+    return OpResult({"image": denoise(image.astype(np.float32), method="gaussian", strength=params.sigma)})
 
 
 class MedianParams(Params):
@@ -79,7 +79,7 @@ class MedianParams(Params):
 )
 def median(params: MedianParams, ctx: Context, *, image: np.ndarray) -> OpResult:
     """Edge-preserving median denoising."""
-    return OpResult({"image": ndi.median_filter(image, size=2 * params.radius + 1)})
+    return OpResult({"image": denoise(image, method="median", strength=params.radius)})
 
 
 class BackgroundCorrectionParams(Params):
@@ -97,11 +97,4 @@ class BackgroundCorrectionParams(Params):
 )
 def background_correction(params: BackgroundCorrectionParams, ctx: Context, *, image: np.ndarray) -> OpResult:
     """Per-frame background correction (white/black top-hat or large-scale Gaussian subtraction)."""
-    img = image.astype(np.float32)
-    if params.method == "tophat":
-        footprint = morphology.disk(int(round(params.radius)))
-        out = morphology.white_tophat(img, footprint) if params.polarity == "bright" else morphology.black_tophat(img, footprint)
-    else:
-        bg = ndi.gaussian_filter(img, params.radius)
-        out = img - bg if params.polarity == "bright" else bg - img
-    return OpResult({"image": out.astype(np.float32)})
+    return OpResult({"image": tophat_subtract(image, params.radius, method=params.method, polarity=params.polarity)})

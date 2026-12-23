@@ -779,6 +779,7 @@ class SemAutoMeasureMixin:
                 w.setParent(None)
                 w.deleteLater()
         self._prep_rows = []
+        self._prep_hidden: list[dict[str, Any]] = []  # per row: settings without a widget (implementation version)
         for i, st in enumerate(steps):
             op = OPS.get(st.op)
             if op is None:
@@ -812,6 +813,8 @@ class SemAutoMeasureMixin:
             widgets: dict[str, Any] = {}
             vals = op.resolve(st.params)
             for prm in op.params:
+                if prm.hidden:
+                    continue
                 w = _param_widget(prm, vals[prm.name])
                 lab = QLabel(param_label(prm)[0])
                 lab.setWordWrap(True)
@@ -827,6 +830,7 @@ class SemAutoMeasureMixin:
                 w.setEnabled(st.enabled)
             self.prep_list.addWidget(box)
             self._prep_rows.append((st.op, cb, widgets))
+            self._prep_hidden.append({p.name: st.params[p.name] for p in op.params if p.hidden and p.name in st.params})
         self.prep_empty.setVisible(not self._prep_rows)
         self.prep_add.blockSignals(True)
         self.prep_add.clear()
@@ -842,9 +846,11 @@ class SemAutoMeasureMixin:
         from vexel.packs.sem.process import OPS, Step
 
         out = []
-        for name, cb, widgets in getattr(self, "_prep_rows", []):
+        hidden = getattr(self, "_prep_hidden", [])
+        for i, (name, cb, widgets) in enumerate(getattr(self, "_prep_rows", [])):
             d = OPS[name].defaults()
             vals = {k: _param_value(prm, w) for k, (prm, w) in widgets.items()}
+            vals.update(hidden[i] if i < len(hidden) else {})
             out.append(Step(op=name, params={k: v for k, v in vals.items() if v != d[k]}, enabled=cb.isChecked()))
         return out
 
@@ -855,12 +861,12 @@ class SemAutoMeasureMixin:
         return [(s.op, s.enabled, OPS[s.op].resolve(s.params) if s.op in OPS else s.params) for s in steps]
 
     def _prep_add_chosen(self, index: int) -> None:
-        from vexel.packs.sem.process import Step
+        from vexel.packs.sem.process import step
 
         name = self.prep_add.itemData(index)
         if not name:
             return
-        self._build_prep(self._prep_steps() + [Step(op=name)])
+        self._build_prep(self._prep_steps() + [step(name)])  # a new step: records the current implementation
         self._param_edited()
 
     def _remove_prep(self, index: int) -> None:

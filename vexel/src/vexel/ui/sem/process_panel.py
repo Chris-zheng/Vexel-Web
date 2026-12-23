@@ -658,6 +658,8 @@ class SemProcessMixin:
             return
         vals = op.resolve(st.params)
         for prm in op.params:
+            if prm.hidden:
+                continue  # kept in the step's settings (set_step_params merges), not edited here
             if prm.kind == "choice":
                 w: Any = QComboBox()
                 for value, label in prm.choices:

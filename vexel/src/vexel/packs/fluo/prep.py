@@ -28,72 +28,12 @@ from typing import Any
 import numpy as np
 from scipy import ndimage as ndi
 
-# -- 1. camera offset --------------------------------------------------------------------------
+from vexel.ops.prep.background import background_surface, background_under
+from vexel.ops.prep.flatfield import apply_flatfield, estimate_flatfield, estimate_offset, subtract_offset
+from vexel.ops.prep.noise import noise_sigma
 
-
-def subtract_offset(channels: np.ndarray, offset: float | np.ndarray = 0.0, *, clip: bool = True) -> np.ndarray:
-    """Subtract the camera offset (a number per image or per channel) or a dark image ``(Y, X)``
-    / ``(C, Y, X)``; with ``clip`` negative values become 0."""
-    c = np.asarray(channels, np.float32)
-    off = np.asarray(offset, np.float32)
-    if off.ndim == 1:
-        off = off[:, None, None]
-    return np.maximum(c - off, 0.0) if clip else c - off
-
-
-def estimate_offset(channel: np.ndarray) -> float:
-    """The camera offset when no dark image exists: the 0.1st percentile (the darkest pixels are
-    offset plus read noise)."""
-    return float(np.percentile(channel, 0.1))
-
-
-# -- 2. flat field -------------------------------------------------------------------------------
-
-
-def estimate_flatfield(images: list[np.ndarray], *, smooth: float = 0.05) -> np.ndarray:
-    """A flat field (mean 1) from several images of one channel taken with the same optics.
-
-    In each image the cells are removed first (pixels more than 4 noise levels above the
-    image's background, grown by 3 pixels), the rest is divided by its median; the per-pixel
-    median of what remains over the images, filled in where every image had a cell and smoothed
-    with a Gaussian of ``smooth`` times the image size, is the flat. Needs at least 3 images;
-    10 or more is better (cells must sit at different places in different images)."""
-    if len(images) < 3:
-        raise ValueError("a flat field needs at least 3 images of the same channel")
-    layers = []
-    for im in images:
-        a = np.asarray(im, np.float32)
-        d = np.diff(a, axis=1)
-        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / np.sqrt(2)
-        lo = float(np.percentile(a, 30))
-        fg = ndi.binary_dilation(a > lo + 4 * max(noise, 1e-6) + 0.5 * lo, iterations=3)
-        bg = a[~fg]
-        if bg.size < 0.05 * a.size:
-            continue  # almost all foreground: no background to learn from
-        layers.append(np.where(fg, np.nan, a / max(float(np.median(bg)), 1e-6)))
-    if len(layers) < 3:
-        raise ValueError("too few images with enough background for a flat field")
-    with np.errstate(all="ignore"):
-        import warnings
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            med = np.nanmedian(np.stack(layers), axis=0)
-    have = np.isfinite(med)
-    sigma = max(2.0, smooth * max(med.shape))
-    num = ndi.gaussian_filter(np.where(have, med, 0.0), sigma)
-    den = ndi.gaussian_filter(have.astype(np.float32), sigma)
-    flat = num / np.maximum(den, 1e-3)
-    return (flat / max(float(flat.mean()), 1e-6)).astype(np.float32)
-
-
-def apply_flatfield(channel: np.ndarray, flat: np.ndarray, dark: np.ndarray | float = 0.0, *, clip: bool = True) -> np.ndarray:
-    """``(channel - dark) / flat`` with the flat normalised to mean 1 (so intensities keep their scale)."""
-    f = np.asarray(flat, np.float32)
-    f = f / max(float(f.mean()), 1e-6)
-    d = np.asarray(channel, np.float32) - np.asarray(dark, np.float32)
-    return (np.maximum(d, 0.0) if clip else d) / np.maximum(f, 0.05)
-
+# 1. camera offset and 2. flat field: ``subtract_offset``, ``estimate_offset``, ``estimate_flatfield``
+# and ``apply_flatfield`` are the shared ones (``vexel.ops.prep.flatfield``), imported above.
 
 # -- 3. bleed-through and unmixing ---------------------------------------------------------------
 
@@ -254,54 +194,8 @@ def apply_shifts(channels: np.ndarray, shifts: dict[int, tuple[float, float]]) -
 # -- 5. background -------------------------------------------------------------------------------
 
 
-def background(channel: np.ndarray, radius: float = 50.0, method: str = "rolling_ball") -> np.ndarray:
-    """The background under the cells, ``radius`` in pixels (larger than the largest cell):
-
-    - ``rolling_ball``: the surface a ball of that radius rolled under the image touches;
-    - ``tophat``: grey opening with a disk (removes everything smaller than the disk);
-    - ``gaussian``: a heavily smoothed image of the darker pixels (smooth gradients only).
-
-    Large radii are computed on a reduced image and enlarged again (speed)."""
-    from skimage.transform import resize
-
-    a = np.asarray(channel, np.float32)
-    f = max(1, int(radius // 12))
-    small = a[::f, ::f] if f > 1 else a
-    r = max(1.0, radius / f)
-    if method == "rolling_ball":
-        from skimage.restoration import rolling_ball
-
-        bg = rolling_ball(ndi.uniform_filter(small, 3), radius=r)
-    elif method == "tophat":
-        from skimage.morphology import disk
-
-        bg = ndi.grey_opening(ndi.uniform_filter(small, 3), footprint=disk(int(round(r))))
-    elif method == "gaussian":
-        lo = np.percentile(small, 30)
-        masked = np.where(small <= np.percentile(small, 60), small, lo)
-        bg = ndi.gaussian_filter(masked, sigma=r)
-    else:
-        raise ValueError(f"background method must be rolling_ball, tophat or gaussian, not {method!r}")
-    if f > 1:
-        bg = resize(bg, a.shape, order=1, preserve_range=True, anti_aliasing=False).astype(np.float32)
-    return np.minimum(bg.astype(np.float32), a)
-
-
-def background_surface(channel: np.ndarray, outside: np.ndarray, sigma: float) -> np.ndarray:
-    """The background level under every pixel, interpolated smoothly from the pixels outside the
-    cells (``outside``): a normalised Gaussian average of width ``sigma``. Unlike the rolling ball
-    it follows the middle of the background noise, not its lower edge, so the background left
-    after subtracting it averages 0 with symmetric noise (what intensity and colocalisation
-    measurements need)."""
-    a = np.asarray(channel, np.float32)
-    m = np.asarray(outside, np.float32)
-    if m.sum() < 50:
-        return np.full(a.shape, float(np.percentile(a, 5)), np.float32)
-    num = ndi.gaussian_filter(a * m, sigma)
-    den = ndi.gaussian_filter(m, sigma)
-    far = den < 1e-3  # far from any background pixel: the overall background level
-    out = np.where(far, float(np.median(a[m > 0])), num / np.maximum(den, 1e-3))
-    return out.astype(np.float32)
+background = background_under  # rolling ball / top-hat / Gaussian, shared (``vexel.ops.prep.background``)
+# ``background_surface`` (the level interpolated through the pixels between cells) is shared too.
 
 
 def subtract_background(channels: np.ndarray, radius: float = 50.0, method: str = "rolling_ball",
@@ -334,10 +228,7 @@ def channel_qc(channels: np.ndarray, saturation: float | None) -> list[ChannelQC
     out = []
     for i, ch in enumerate(np.asarray(channels, np.float32)):
         sat = float(np.mean(ch >= saturation)) if saturation else 0.0
-        d = np.diff(ch, axis=-1).ravel()
-        if d.size > 4_000_000:
-            d = d[:: d.size // 4_000_000 + 1]
-        noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / np.sqrt(2) if d.size else 0.0
+        noise = noise_sigma(ch, axis=-1, max_samples=4_000_000)
         flat = ch.ravel()
         if flat.size > 4_000_000:
             flat = flat[:: flat.size // 4_000_000 + 1]
