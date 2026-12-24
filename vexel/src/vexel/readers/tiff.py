@@ -141,7 +141,7 @@ class TiffReader(Reader):
             data = da.from_zarr(opened[key])
         else:
             data = da.from_zarr(opened)
-        return SpatialVolume.from_array(
+        vol = SpatialVolume.from_array(
             data,
             axes,
             spacing={k: calib[k] for k in "tzyx" if k in calib},
@@ -158,6 +158,8 @@ class TiffReader(Reader):
                 "pyramid_levels": n_levels,
             },
         )
+        vol._closers.append(store.close)  # the zarr store keeps the TIFF open
+        return vol
 
 
 register_reader(TiffReader())

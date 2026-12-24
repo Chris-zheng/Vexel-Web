@@ -29,6 +29,17 @@ class SpatialVolume:
     source: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     _explicit_axes: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
+    _closers: list[Any] = field(default_factory=list, repr=False, compare=False)  # what close() releases
+
+    def close(self) -> None:
+        """Release the file the lazy data reads from (a reader registers it); ``data`` must not be
+        computed afterwards. Without this the file stays open until garbage collection, which on
+        Windows keeps it locked (it cannot be moved, renamed or deleted)."""
+        while self._closers:
+            try:
+                self._closers.pop()()
+            except Exception:  # noqa: BLE001 - closing is best effort
+                pass
 
     def __post_init__(self) -> None:
         if self.data.ndim != 5:

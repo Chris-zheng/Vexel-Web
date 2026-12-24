@@ -608,3 +608,20 @@ def test_replay_refuses_inputs_the_record_did_not_use(tmp_path) -> None:
     with pytest.raises(ValueError, match="--psf does not apply"):
         record.replay(rec_path, psf=flat)
     assert record.replay(rec_path).reproduced
+
+
+def test_reading_a_tiff_does_not_keep_it_open(tmp_path) -> None:
+    """fluo.read loads the pixels and closes the file (an open file is locked on Windows: a
+    flat-field image or PSF could not be moved while Vexel runs)."""
+    from vexel.packs.fluo import io as fio
+    from vexel.readers import open_volume
+
+    path = tmp_path / "flat.tif"
+    tifffile.imwrite(path, np.ones((32, 32), np.float32))
+    vol = open_volume(path)
+    assert vol._closers  # the TIFF reader registers its store
+    vol.close()
+    assert not vol._closers
+    img = fio.read(path)
+    assert img.channels.shape == (1, 32, 32)
+    path.rename(tmp_path / "moved.tif")  # fails on Windows while the file is still open

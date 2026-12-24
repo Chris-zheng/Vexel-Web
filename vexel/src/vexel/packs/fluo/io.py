@@ -550,7 +550,10 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
             vol = open_volume(path)
         n_t = int(vol.sizes.get("T", 1))
         t_idx = min(max(0, int(timepoint)), max(0, n_t - 1))
-        czyx = np.asarray(vol.data[t_idx])  # CZYX at requested timepoint (lazy slice!)
+        try:
+            czyx = np.asarray(vol.data[t_idx])  # CZYX at requested timepoint (lazy slice!)
+        finally:
+            vol.close()  # everything needed is read: do not keep the file open (locked on Windows)
         unit = (vol.space_unit or "px").lower()
         pixel = vol.spacing.get("x")
         to_um = {"um": 1.0, "µm": 1.0, "micron": 1.0, "nm": 1e-3, "mm": 1e3}.get(unit)
