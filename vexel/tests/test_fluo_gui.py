@@ -690,3 +690,89 @@ def test_flat_field_that_does_not_fit_a_new_image_is_switched_off(window, tmp_pa
     w.set_image(from_array(small, NAMES, pixel_size=0.325))
     assert not w.flat_box.isChecked() and w._flat_path is None
     assert "不符" in w.flat_label.text() and "平场图大小" in w.flat_label.toolTip()
+
+
+def test_suggestions_without_a_sentence_click_to_fill_and_log(window, monkeypatch):
+    """用文字描述 with no sentence: facts from the metadata, at most three clickable suggestions with
+    reasons, workflows the channels cannot run listed with what is missing; a click fills in the
+    settings without running; each suggestion and the final choice go to the local JSONL log
+    (no pixels, no paths), and a later change of workflow is logged as such."""
+    from vexel.core import suggestion_log
+    from vexel.packs.fluo.io import from_array
+    from vexel.synthetic.fluo import VIABILITY_NAMES, viability_image
+
+    w = window
+    w.workflow_tiles.describe.click()  # opening the box suggests at once
+    card = w.suggest_card
+    assert not card.isHidden() and 1 <= len(card.buttons) <= 3
+    assert "DAPI：核" in card.facts.text() and "0.325 µm/px" in card.facts.text()
+    assert "活/死染色" in card.excluded.text() and "viability" not in card.buttons
+    first = next(iter(card.buttons))
+    assert "DAPI 是核染色" in card.buttons[first].text()
+    card.buttons[first].click()
+    assert w.workflow == first and w.result is None and card.buttons[first].isChecked()
+    assert "还没有运行" in w.describe_box.status.text()
+    lines = suggestion_log.read("fluo")
+    assert len(lines) == 1 and lines[0]["chosen"] == first and lines[0]["via"] == "suggestion" and lines[0]["rank"] == 1
+    assert lines[0]["names"] == NAMES and "path" not in json.dumps(lines[0]) and str(w.path) not in json.dumps(lines[0])
+    other = next(k for k in ("coloc", "spots", "nuclei") if k != first)
+    w.choose_workflow(other)
+    assert suggestion_log.read("fluo")[-1] == {**suggestion_log.read("fluo")[-1], "event": "changed", "from": first, "to": other}
+
+    img, _ = viability_image(128, 8, seed=1)
+    w.set_image(from_array(img, VIABILITY_NAMES, pixel_size=0.5))  # the box is open: new suggestions
+    assert next(iter(w.suggest_card.buttons)) == "viability"
+    assert "Calcein" in w.suggest_card.buttons["viability"].text() and "PI" in w.suggest_card.buttons["viability"].text()
+
+    from vexel.core.config import set_config
+
+    set_config(suggestion_log.CONFIG_KEY, False)  # 偏好设置 → 工作流 → 建议记录 off
+    n = len(suggestion_log.read())
+    w.suggest_card.buttons["viability"].click()
+    assert w.workflow == "viability" and len(suggestion_log.read()) == n
+
+
+def test_suggestion_question_for_generic_channel_names(window):
+    """C1/C2: the roles are guesses (said so), and one multiple-choice question is asked."""
+    from vexel.packs.fluo.io import from_array
+
+    img, _ = cells_image(128, 4, seed=3)
+    w = window
+    w.set_image(from_array(img[:2], ["C1", "C2"], pixel_size=0.325))
+    w.describe_workflow("")
+    card = w.suggest_card
+    assert "C1/C2" in card.facts.text() and not card.question.isHidden() and not card.other_btn.isHidden()
+    assert w.describe_box.status.text() == card.question.text()
+    card.other_btn.click()  # 其他（写一句）: back to the sentence
+    assert w.describe_workflow("共定位") is None and "但这张图" in w.describe_box.status.text()  # one marker only
+    assert w.describe_workflow("每个细胞的强度") == "cells"
+
+
+def test_preferences_switch_turns_the_suggestion_log_off(app, monkeypatch):
+    from vexel.core import suggestion_log
+    from vexel.ui.preferences import PreferencesDialog, load_prefs
+
+    d = PreferencesDialog(load_prefs())
+    assert d.log_suggestions.isChecked() and suggestion_log.enabled()
+    d.log_suggestions.setChecked(False)
+    d._accept()
+    assert not suggestion_log.enabled() and suggestion_log.append("fluo", {"x": 1}) is None
+    assert not PreferencesDialog(load_prefs()).log_suggestions.isChecked()
+
+
+def test_suggestions_follow_the_3d_choice(window):
+    """A z-stack is analysed as its maximum projection by default, where every workflow can run;
+    分析用 → 三维 suggests again without spots, colocalisation and live/dead (run_3d refuses them)."""
+    from vexel.packs.fluo.io import from_array
+
+    w = window
+    img, _ = cells_image(96, 3, seed=5)
+    stack = np.stack([img * (0.5 + 0.1 * z) for z in range(5)], axis=1)  # (C, Z, Y, X)
+    w.set_image(from_array(stack, NAMES, pixel_size=0.325, axes="CZYX"))
+    assert w.analyse_combo.currentData() == "max"
+    w.workflow_tiles.describe.click()
+    assert "z-stack 5 层" in w.suggest_card.facts.text() and "斑点计数" not in w.suggest_card.excluded.text()
+    w.analyse_combo.setCurrentIndex(w.analyse_combo.findData("3d"))
+    text = w.suggest_card.excluded.text()
+    assert all(n in text for n in ("斑点计数", "共定位", "活/死染色")) and "三维分析暂不支持" in text
+    assert not {"spots", "coloc", "viability"} & set(w.suggest_card.buttons)

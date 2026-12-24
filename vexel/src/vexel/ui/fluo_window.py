@@ -47,6 +47,7 @@ from vexel.ui.fluo.charts import FluoChartsMixin
 from vexel.ui.fluo.prep_panel import FluoPrepMixin
 from vexel.ui.fluo.tools import FluoRegionMixin, FluoToolsMixin
 from vexel.ui.fluo.steps import FluoStepsMixin
+from vexel.ui.fluo.suggest_panel import FluoSuggestMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
 from vexel.ui.fluo import (
     MAX_TABLE_ROWS,
@@ -79,6 +80,7 @@ class FluoWindow(
     FluoEditMixin,
     FluoRegionMixin,
     FluoWorkflowMixin,
+    FluoSuggestMixin,
     FluoChartsMixin,
     FluoStepsMixin,
     ShellMixin,
@@ -388,12 +390,13 @@ class FluoWindow(
             self.workflow_tiles.add(key, tr(w.name), recipe_icon(f"fluo_{key}"), f"<b>{tr(w.name)}</b><br>{tr(w.description)}")
         self.workflow_buttons = self.workflow_tiles.tiles
         self.workflow_tiles.chosen.connect(lambda key: self.choose_workflow(key))
-        self.workflow_tiles.add_describe(tr("用一句话描述要测什么，选出对应的工作流程和通道（离线按关键词）"))
+        self.workflow_tiles.add_describe(tr("按通道给出最多 3 个建议，或用一句话描述要测什么（离线规则，不运行）"))
         pl.addWidget(self.workflow_tiles)
         self.describe_box = DescribeBox(tr("例如：数每个细胞核里的 FISH 斑点"), tr("按描述选出工作流程和通道，填到下面，还没有运行"))
-        self.workflow_tiles.describe_toggled.connect(lambda on: (self.describe_box.setVisible(on), on and self.describe_box.goal.setFocus()))
+        self.workflow_tiles.describe_toggled.connect(self._describe_toggled)
         self.describe_box.generate.connect(lambda text: self.describe_workflow(text))
         pl.addWidget(self.describe_box)
+        self._add_suggest_card(pl)  # suggestions from the channels (suggest_panel)
         row = QHBoxLayout()
         self.workflow_label = QLabel(tr("先选择一个工作流程"))
         self.workflow_label.setWordWrap(True)
@@ -582,6 +585,7 @@ class FluoWindow(
         self.ranges = [auto_range(ch) for ch in img.channels]
         self._build_channel_rows()
         self._fill_channel_combos()
+        self._suggest_new_image()
         px = f"{img.pixel_size:.4g} µm" if img.pixel_size else tr("未标定")
         self.view.set_pixel_size(img.pixel_size)
         if img.stack is not None:

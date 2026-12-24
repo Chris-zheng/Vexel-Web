@@ -231,6 +231,8 @@ class PreferencesDialog(QDialog):
             wdg.setParent(t_disp)
             wdg.hide()
         f2.addRow(tr("导入图片后默认步骤"), self.open_step)
+        self.log_suggestions = QCheckBox(tr("在本机记录工作流建议和最终的选择（不含图像和文件路径），用于统计建议准不准"))
+        f2.addRow(tr("建议记录"), self.log_suggestions)
         tabs.addTab(t_disp, tr("工作流"))
 
         # Tab 3: Shortcuts
@@ -295,6 +297,9 @@ class PreferencesDialog(QDialog):
         self.overlay_opacity.setValue(float(prefs.get("overlay_opacity", DEFAULT_OVERLAY_OPACITY)))
         self.mask_fill_opacity.setValue(float(prefs.get("mask_fill_opacity", DEFAULT_MASK_FILL_OPACITY)))
         self.open_step.setCurrentIndex(max(0, self.open_step.findData({"measure": "segment"}.get(prefs.get("open_default_step", "preprocess"), prefs.get("open_default_step", "preprocess")))))
+        from vexel.core import suggestion_log
+
+        self.log_suggestions.setChecked(bool(prefs.get("suggestion_log", suggestion_log.enabled())))
         self.preset_box.blockSignals(True)
         self.preset_box.setCurrentIndex(max(0, self.preset_box.findData(prefs.get("shortcut_preset", "vexel"))))
         self.preset_box.blockSignals(False)
@@ -360,6 +365,10 @@ class PreferencesDialog(QDialog):
     def _accept(self) -> None:
         if self._check_conflicts():
             return
+        from vexel.core import suggestion_log
+        from vexel.core.config import set_config
+
+        set_config(suggestion_log.CONFIG_KEY, self.log_suggestions.isChecked())  # a top-level key: shared code reads it
         saved = save_prefs(self.result_prefs())
         self.applied.emit(saved)
         self.accept()

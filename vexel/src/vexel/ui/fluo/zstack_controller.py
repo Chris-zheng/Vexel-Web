@@ -189,6 +189,7 @@ class FluoZStackMixin:
             self.statusBar().showMessage(tr("分析用的图换了，原来的结果已移除；重新运行"))
         if self.analyse_combo.currentData() == "plane" and self.z_mode.currentData() not in ("plane", "ortho"):
             self.z_mode.setCurrentIndex(self.z_mode.findData("plane"))  # show the plane that will be measured
+        self._suggest_analysis_changed()  # suggest_panel: 3D cannot run every workflow
     def _hover(self, y: int, x: int) -> None:
         if self.img is None:
             return

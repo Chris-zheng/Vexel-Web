@@ -36,6 +36,11 @@ def main(folder: str) -> int:
     w.open_path(path)
     seen += texts(w) + [w.statusBar().currentMessage()] + [w.page_bar.buttons["charts"].toolTip()]
     w._ask = lambda title, text: seen.extend([title, text]) or True  # type: ignore[method-assign]
+    w.workflow_tiles.describe.click()  # suggestions from the channels, before any sentence
+    seen += texts(w) + [w.describe_box.status.text()] + [b.toolTip() for b in w.suggest_card.buttons.values()]
+    next(iter(w.suggest_card.buttons.values())).click()
+    seen += texts(w) + [w.describe_box.status.text()]
+    w.workflow_tiles.describe.click()
     for key in ("nuclei", "cells", "positivity", "translocation", "spots", "coloc"):
         w.choose_workflow(key)
         w.random_spin.setValue(0)
@@ -55,6 +60,15 @@ def main(folder: str) -> int:
         seen += [w.edit_hint.text(), w.edit_status.text()]
     w.page_switch.buttons["analyze"].click()
     seen += texts(w)
+    from vexel.packs.fluo.io import from_array
+    from vexel.ui.preferences import PreferencesDialog, load_prefs
+
+    w.set_image(from_array(img[:2], ["C1", "C2"], pixel_size=0.325))  # generic names: one question
+    w.workflow_tiles.describe.click()
+    seen += texts(w) + [w.describe_box.status.text()]
+    w.describe_workflow("共定位")  # the sentence asks for what the channels cannot do
+    seen += texts(w) + [w.describe_box.status.text()]
+    seen += texts(PreferencesDialog(load_prefs()))
     d = CellSamDialog(w)
     seen += texts(d) + [d.windowTitle()]
     bad = sorted({t for t in seen if t and CJK.search(t) and t != "中文"})  # 帮助 → 中文: the language's own name

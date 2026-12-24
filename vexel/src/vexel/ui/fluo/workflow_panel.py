@@ -97,7 +97,9 @@ class FluoWorkflowMixin:
             return False
         if key == self.workflow:
             self.workflow_buttons[key].setChecked(True)
+            self._suggestion_followed(key)
             return True
+        had_result = self.result is not None
         if self.result is not None and self.workflow is not None:
             old, new = tr(an.WORKFLOWS[self.workflow].name), tr(an.WORKFLOWS[key].name)
             if not self._ask(tr("切换工作流程"), tr(f"切换到“{new}”会移除“{old}”的结果。继续吗？")):
@@ -119,6 +121,7 @@ class FluoWorkflowMixin:
                        else tr("活/死染色需要细胞核以外的活细胞染料和死细胞染料两个通道") if "live/dead" in msg else msg)  # fmt: skip
             self._unchoose_workflow()
             return False
+        self._suggestion_followed(key, had_result)  # the suggestion log (suggest_panel)
         return True
     def _refresh_workflow(self) -> None:
         if self.workflow is None or self.img is None:
@@ -692,14 +695,17 @@ class FluoWorkflowMixin:
         return out
 
     def describe_workflow(self, text: str) -> str | None:
-        """用文字描述: the sentence to a workflow (offline keyword rules), chosen and filled in, not run."""
+        """用文字描述: suggestions from the channels (``suggest_panel``), and with a sentence the
+        workflow it asks for (offline keyword rules), chosen and filled in, not run."""
         from vexel.packs.fluo.goal import workflow_from_words
 
         box = self.describe_box
-        if not text:
-            box.say(tr("先用一句话描述要测什么"))
-            return None
         if self.img is None:
+            box.say(tr("先打开一张图"))
+            return None
+        s = self.suggest_workflows(text)
+        if not text:
+            box.say(tr(s.question.text) if s and s.question else tr("按通道给出的建议：点一个填入设置（不运行），或写一句话"))
             return None
         names = list(self.img.names)
         c = workflow_from_words(text, names)
@@ -707,9 +713,12 @@ class FluoWorkflowMixin:
         if c.workflow is None:
             box.say(tr("没能从描述选出工作流程：换一种说法，或直接点一个图标"), why)
             return None
+        if s is not None and s.conflict:
+            box.say(tr(s.conflict), why)
+            return None
         if c.channel and c.workflow == "spots":
             self.spot_choice = c.channel
-        if not self.choose_workflow(c.workflow):
+        if not self._choose_via(c.workflow, "words"):  # suggest_panel: logged as chosen from the sentence
             box.say(tr("选不了这个工作流程：见状态栏"), why)
             return None
         box.say(tr(f"已选择：{tr(an.WORKFLOWS[c.workflow].name)}（离线规则）"), why)
