@@ -113,6 +113,7 @@ class SemCalibrationMixin:
         self.processor, self.result, self._result_key = None, None, None
         self.analyses, self._auto_key, self._pending_region = [], None, None
         self._unchoose_method()
+        self._suggest_new_image()
         self.tilt_result, self._tilt_key, self._box_first = None, None, None
         self._cmd_stack.clear()
         self.view.set_image(img)
@@ -341,17 +342,18 @@ class SemCalibrationMixin:
         from vexel.packs.sem.analysis import PRESETS
 
         self.recommended = None
-        why = ""
+        why: list[str] = []
         if plan is not None:
             fp = getattr(plan, "fingerprint", None)
             sure = fp is not None and fp.kind != "unknown" and fp.confidence >= 0.7  # (no trial run here: its status says nothing)
             if plan.preset in PRESETS:  # the particles' appearance chose the workflow
                 self.recommended = plan.preset
-                why = plan.reasons[-1]
+                why = plan.reasons[-1:]
             elif plan.recipe in PRESETS and sure:
                 self.recommended = plan.recipe
-                why = "；".join(plan.reasons[:2])
-        self.recipe_tiles.set_recommended(self.recommended, tr(why))
+                why = plan.reasons[:2]
+        self.recipe_tiles.set_recommended(self.recommended, tr("；").join(tr(r) for r in why))  # each reason translated on its own
+        self._recognised(plan)  # the suggestions under 用文字描述 use the same recognition (sem/suggest_panel)
         # only tagged: nothing is selected or previewed until the person picks a method
         return self.recommended
 

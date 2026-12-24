@@ -114,14 +114,13 @@ class SemAutoMeasureMixin:
         self._show_recipe()
 
     def _add_ai_tile(self) -> None:
-        """The last tile: describe the measurement in words, AI generates the workflow."""
-        self.ai_tile = self.recipe_tiles.add_describe(tr("用一句话描述要测什么，由 AI 生成工作流（方法、设置、预处理和区域）"))
+        """The last tile: up to three suggestions from the image, or describe the measurement in
+        words and AI generates the workflow."""
+        self.ai_tile = self.recipe_tiles.add_describe(tr("按这张图给出最多 3 个建议，或用一句话描述要测什么，由 AI 生成工作流（方法、设置、预处理和区域）"))
         self.recipe_tiles.describe_toggled.connect(lambda on: self._ai_tile_toggled(on))
 
     def _ai_tile_toggled(self, on: bool) -> None:
-        self.ai_box.setVisible(on)
-        if on:
-            self.goal.setFocus()
+        self._describe_toggled(on)  # the box and the suggestions (sem/suggest_panel)
 
     def set_seg_mode(self, mode: str) -> None:
         """Kept for scripts: the segmentation page is now always the methods side ("ai" is ignored)."""
@@ -348,11 +347,15 @@ class SemAutoMeasureMixin:
         text = (self.goal.text() if goal is None else goal).strip()
         if goal is not None:
             self.goal.setText(goal)
-        if not text:
-            self.ai_status.setText(tr("先用一句话描述要测什么"))
-            self.ai_status_row.show()
-            return None
         if self.ms is None:
+            return None
+        s = self.suggest_workflows(text)  # the card follows the sentence too (sem/suggest_panel)
+        if not text:
+            if s is not None:
+                self._say_suggested(s)
+            else:
+                self.ai_status.setText(tr("先用一句话描述要测什么"))
+                self.ai_status_row.show()
             return None
         self._ai_generate = True
         self.ai_status.setText(tr("正在生成工作流…"))
@@ -371,6 +374,7 @@ class SemAutoMeasureMixin:
         who = tr("离线规则") if plan.planner == "rules" else (plan.model or plan.planner)
         self._decide_plan("adjust")
         self._picked = True
+        self._suggestion_followed(self.recipe.currentData(), via="words")  # the suggestion log (sem/suggest_panel)
         self.ai_status.setText(tr(f"已生成：{tr(RECIPES[plan.recipe].label)}（{who}）"))
         self.ai_info.set_text("\n".join(tr(r) for r in plan.reasons))
         return plan
@@ -661,6 +665,7 @@ class SemAutoMeasureMixin:
         from vexel.packs.sem.analysis import PRESETS
 
         old = self.recipe.currentData() if self._method_chosen else None
+        had_results = bool(old is not None and old != key and self._results_of(old))
         if old is not None and old != key:
             done = self._results_of(old)
             preview = bool(self._preview_shapes or self.live_result is not None)
@@ -689,6 +694,7 @@ class SemAutoMeasureMixin:
             self.recipe.setCurrentIndex(i)
         if hasattr(self, "nav_bar"):
             self._update_nav()  # 下一步 now runs this method
+        self._suggestion_followed(key, had_results)  # the suggestion log (sem/suggest_panel)
         return True
 
     def _cur_recipe(self) -> str:

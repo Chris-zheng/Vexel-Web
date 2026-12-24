@@ -13,14 +13,13 @@ Pure Python (no Qt); text is Chinese, the window translates.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import dataclass, field
 
+from vexel.core.suggestions import MAX_SUGGESTIONS, Excluded, Question, Suggestion, Suggestions
 from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo.goal import workflow_from_words
 from vexel.packs.fluo.io import _GENERIC, FluoImage
 
-MAX_SUGGESTIONS = 3
 CLOSE = 0.12  # top two scores closer than this (without a sentence): ask one question
 
 # prior from how often each workflow is the right one with only the channels to go on (an estimate;
@@ -51,47 +50,6 @@ class Roles:
     dead: int | None = None
     named: bool = True  # False: generic names (C1/C2), roles are guesses from colour or order
     notes: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Suggestion:
-    workflow: str
-    name: str
-    score: float
-    reasons: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Excluded:
-    workflow: str
-    name: str
-    missing: str  # what the image lacks, in words
-
-
-@dataclass
-class Question:
-    text: str
-    options: list[tuple[str, str]]  # (workflow, option text); the window adds "其他（写一句）"
-
-
-@dataclass
-class Suggestions:
-    facts: list[str]
-    items: list[Suggestion]
-    excluded: list[Excluded]
-    question: Question | None = None
-    words: str = ""  # the sentence used ("" for none)
-    words_workflow: str | None = None  # the workflow the sentence asks for, when understood
-    conflict: str = ""  # the sentence asks for a workflow this image cannot run
-
-    def to_log(self) -> dict[str, Any]:
-        """What the suggestion log keeps (no pixels, no paths)."""
-        return {
-            "suggested": [asdict(s) for s in self.items],
-            "excluded": [e.workflow for e in self.excluded],
-            "asked": self.question is not None,
-            "words_workflow": self.words_workflow,
-        }
 
 
 def _named(name: str) -> bool:

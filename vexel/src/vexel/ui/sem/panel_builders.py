@@ -833,6 +833,7 @@ class SemPanelBuildersMixin:
         self.goal, self.plan_btn = self.ai_box.goal, self.ai_box.plan_btn
         self.ai_status, self.ai_status_row, self.ai_info = self.ai_box.status, self.ai_box.status_row, self.ai_box.info
         v.addWidget(self.ai_box)
+        self._add_suggest_card(v)  # up to three suggestions from the recognition (sem/suggest_panel)
         self.workflow_label = muted("")
         self.workflow_label.setWordWrap(True)
         wf_row = QHBoxLayout()

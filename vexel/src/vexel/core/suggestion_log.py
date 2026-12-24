@@ -73,4 +73,40 @@ def read(module: str | None = None) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["CONFIG_KEY", "append", "enabled", "log_path", "read"]
+class Tracker:
+    """One window's suggestions and what followed them, for one module.
+
+    ``offered`` keeps the record of a suggestion just shown (it is not written yet); the first
+    workflow chosen afterwards on the same data writes it, with ``chosen``, ``via`` and the rank
+    the choice had among the suggestions. A later switch on the same data is logged as a
+    ``changed`` event (``after_run``: the old workflow had results: a correction after the fact).
+    ``data`` is anything that tells the open data apart (the window passes ``id`` of its image)."""
+
+    def __init__(self, module: str) -> None:
+        self.module = module
+        self.pending: dict[str, Any] | None = None
+        self.last: dict[str, Any] | None = None
+
+    def offered(self, data: Any, record: dict[str, Any]) -> None:
+        self.pending = {"data": data, "record": dict(record)}
+
+    def reset(self) -> None:
+        """New data: what was suggested before no longer applies."""
+        self.pending = self.last = None
+
+    def chosen(self, data: Any, key: str, via: str = "tile", after_run: bool = False) -> Path | None:
+        pending = self.pending
+        if pending is not None and pending["data"] == data:
+            rec = dict(pending["record"])
+            suggested = [d["workflow"] for d in rec.get("suggested", [])]
+            rec.update(chosen=key, via=via, rank=(suggested.index(key) + 1) if key in suggested else None)
+            self.pending = None
+            self.last = {"data": data, "chosen": key}
+            return append(self.module, rec)
+        if self.last is not None and self.last["data"] == data and self.last["chosen"] != key:
+            old, self.last["chosen"] = self.last["chosen"], key
+            return append(self.module, {"event": "changed", "from": old, "to": key, "after_run": after_run})
+        return None
+
+
+__all__ = ["CONFIG_KEY", "Tracker", "append", "enabled", "log_path", "read"]

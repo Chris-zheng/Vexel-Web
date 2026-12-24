@@ -82,6 +82,22 @@ def main(folder: str) -> int:
     w2.tilt_table.cellWidget(1, 1).setValue(6.0)
     app.processEvents()
     seen += texts(w2) + [w2.statusBar().currentMessage(), w.statusBar().currentMessage()]
+    # ✦ 用文字描述: the suggestions (a sure image, then one the probe cannot place: its question)
+    for img in (S.hole_array(seed=1)[0], S.line_space(seed=1)):
+        q = d / "suggest.tif"
+        tifffile.imwrite(q, (np.clip(img, 0, 1) * 65535).astype(np.uint16))
+        C.save(C.manual(q, pixel_size=2e-9).confirm())
+        w3 = SemWindow()
+        w3.show()
+        w3.open_path(q, wait=True)
+        w3.ai_tile.click()
+        app.processEvents()
+        seen += texts(w3) + [b.toolTip() for b in w3.suggest_card.buttons.values()] + [w3.ai_tile.toolTip()]
+        next(iter(w3.suggest_card.buttons.values())).click()
+        seen += texts(w3)
+        w3.generate_workflow("measure the line width" if "holes" in w3.suggest_card.buttons else "film thickness", wait=True)
+        seen += texts(w3)
+        w3.close()
     switch = {w.lang_act.text(), w.lang_act.toolTip()}  # the way back to Chinese is meant to read in Chinese
     bad = sorted({t for t in seen if t and CJK.search(t) and t not in switch})
     for t in bad:

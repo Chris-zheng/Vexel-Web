@@ -187,10 +187,12 @@ class RunMixin:
         self._release_plan()
         self.last_plan = plan
         self.status.setText("")
+        self._planned(plan)  # the suggestions for this sentence, from the planner's look at the data (droplet/suggest)
         dialog = PlanDialog(plan, self)
         self.plan_dialog = dialog
         if self.confirm_plan(dialog):
             self.apply_plan(plan)
+            self._suggestion_followed(self.workflow(), via="words")
         else:
             self.describe_box.say(tr("没有采用规划"))
 
@@ -203,8 +205,9 @@ class RunMixin:
         self.describe_box.say(tr("规划未完成。"), tr(message))
         self.warn(tr("规划未完成"), tr(message))
 
-    def apply_plan(self, plan: Any) -> None:
-        """Put a plan's choices into the window's settings."""
+    def apply_plan(self, plan: Any, text: str | None = None) -> None:
+        """Put a plan's choices into the window's settings (``text``: what to say instead of
+        "已采用自动规划")."""
         self.cells_check.setChecked("encapsulation" in plan.base)
         self.fluo_check.setChecked("fluorescence" in plan.base)
         self._workflow_chosen = True
@@ -227,7 +230,7 @@ class RunMixin:
                 spin.setValue(float(o.pop(key)) * scale)
         self.plan_extra = o
         self._sync_tiles()
-        text = tr(f"已采用自动规划（{plan.base}）。可以直接“运行”，或先预览。")
+        text = text or tr(f"已采用自动规划（{plan.base}）。可以直接“运行”，或先预览。")
         self.status.setText(text)
         self.describe_box.say(text, "\n".join(tr(r) for r in getattr(plan, "reasons", []) or []))
 

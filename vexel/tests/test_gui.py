@@ -2908,3 +2908,92 @@ def test_sem_and_fluo_open_shared_batch_window_and_brush_undo_hardening(app, tmp
         assert fw.batch_window.recipe.steps[0].op == "fluo.analyze_3d"
         _dispose(fw.batch_window)
     _dispose(fw)
+
+
+def test_droplet_suggestions_fill_in_a_recipe_and_are_logged(window, cells_dataset, monkeypatch, tmp_path):
+    """✦ 用文字描述 without a sentence: the probe's suggestions (at most 3, reasons, no fluorescence
+    without a fluorescence channel); a click fills in the recipe without running; the log keeps the
+    suggestion and the choice, then a later switch; the 建议记录 switch turns it off."""
+    from vexel.core import suggestion_log
+    from vexel.core.config import set_config
+    from vexel.packs.droplet.suggest import WORKFLOWS
+    from vexel.ui.droplet.common import RECIPE, RECIPE_CELLS, RECIPE_FLUO, RECIPE_FLUO_CELLS
+    from vexel.ui.droplet.common import WORKFLOWS as TILES
+
+    assert [(k, n, f) for k, n, f, _t in TILES] == [(k, v[0], v[2]) for k, v in WORKFLOWS.items()]  # the rule layer's names are the tiles'
+    assert [v[1] for v in WORKFLOWS.values()] == [RECIPE, RECIPE_CELLS, RECIPE_FLUO, RECIPE_FLUO_CELLS]
+    monkeypatch.setenv("VEXEL_OFFLINE", "1")
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    window._ask_load_earlier = lambda text: False
+    window.open_path(cells_dataset / "droplets.ome.tif")
+    window.cells_check.setChecked(False)
+    window.workflow_tiles.describe.click()
+    card = window.suggest_card
+    assert window.probing() and "正在看一遍数据" in card.facts.text()
+    loop = QEventLoop()
+    poll = QTimer()
+    poll.timeout.connect(lambda: None if window.probing() else loop.quit())
+    poll.start(20)
+    loop.exec()
+    poll.stop()
+    _flush_deletes()
+    assert list(card.buttons) == ["cells", "size"] and "200 帧" in card.facts.text()
+    assert "斑点" in card.buttons["cells"].text() and "阴阳性判读" in card.excluded.text()
+    assert not window.is_running()
+    card.buttons["cells"].click()
+    assert window.recipe_name() == "droplet_encapsulation" and "还没有运行" in window.status.text() and not window.is_running()
+    assert card.buttons["cells"].isChecked()
+    (line,) = suggestion_log.read("droplet")
+    assert (line["chosen"], line["via"], line["rank"]) == ("cells", "suggestion", 1) and line["probe"]["spots_per_object"] > 0.15
+    assert str(cells_dataset) not in json.dumps(line)
+    window.choose_workflow("size")
+    assert suggestion_log.read("droplet")[-1]["event"] == "changed"
+    set_config(suggestion_log.CONFIG_KEY, False)  # 偏好设置 → 工作流 → 建议记录 off
+    window.suggest_workflows()
+    card.buttons["cells"].click()
+    assert len(suggestion_log.read()) == 2
+    set_config(suggestion_log.CONFIG_KEY, True)
+    window.cells_check.setChecked(False)
+
+
+def test_sem_suggestions_fill_in_a_workflow_and_are_logged(app, tmp_path, monkeypatch):
+    """✦ 用文字描述 without a sentence: suggestions from the 推荐 tag's recognition with its evidence
+    and the metadata; a click picks the workflow as its tile would (nothing measured); the log keeps
+    the suggestion and the choice; a sentence through the planner logs the choice as from words."""
+    import tifffile
+
+    from vexel.core import suggestion_log
+    from vexel.packs.sem import calibrate as C
+    from vexel.synthetic.sem import hole_array
+    from vexel.ui.sem_window import SemWindow
+
+    monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("VEXEL_OFFLINE", "1")
+    img, _ = hole_array(seed=1)
+    path = tmp_path / "holes.tif"
+    tifffile.imwrite(path, (np.clip(img, 0, 1) * 65535).astype(np.uint16))
+    C.save(C.manual(path, pixel_size=2e-9).confirm())
+    w = SemWindow()
+    w.open_path(path, wait=True)
+    w.ai_tile.click()
+    card = w.suggest_card
+    assert not w.ai_box.isHidden() and not card.isHidden()
+    assert list(card.buttons) == ["holes", "particles"] and card.question.isHidden()
+    assert "2 nm/像素" in card.facts.text() and "接触孔阵列" in card.facts.text() and "等距排列" in card.buttons["holes"].text()
+    assert not w._method_chosen and not w.ms.analyses
+    card.buttons["holes"].click()
+    assert w._method_chosen and w.recipe.currentData() == "holes" and not w.ms.analyses and "还没有运行" in w.ai_status.text()
+    (line,) = suggestion_log.read("sem")
+    assert (line["chosen"], line["via"], line["rank"], line["kind"]) == ("holes", "suggestion", 1, "holes")
+    assert str(tmp_path) not in json.dumps(line)
+    # a sentence: the card follows it and the planner's workflow is logged as chosen from the words
+    w.ai_tile.click()
+    w.ai_tile.click()
+    w.generate_workflow("统计颗粒粒径", wait=True)
+    assert next(iter(card.buttons)) == "particles" and "接触孔阵列" in card.conflict.text()
+    last = suggestion_log.read("sem")[-1]
+    assert (last["via"], last["words_workflow"], last["chosen"]) == ("words", "particles", w.recipe.currentData())
+    # another image: the old suggestions go
+    w.open_path(path, wait=True)
+    assert w.suggestion is None and card.isHidden()
+    _dispose(w)

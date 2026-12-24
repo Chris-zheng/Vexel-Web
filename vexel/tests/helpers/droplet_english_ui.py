@@ -63,6 +63,23 @@ def main(folder: str) -> int:
     loop.exec()
     app.processEvents()
     seen += texts(w) + [w.status.text()]
+    # ✦ 用文字描述 without a sentence: the suggestions, a click, a sentence the data cannot do, a question
+    import copy
+
+    from vexel.packs.droplet import suggest as sg
+
+    w.workflow_tiles.describe.click()
+    w.suggest_workflows(wait=True)
+    seen += texts(w) + [b.toolTip() for b in w.suggest_card.buttons.values()] + [w.describe_box.status.text()]
+    next(iter(w.suggest_card.buttons.values())).click()
+    seen += texts(w) + [w.status.text()]
+    w.suggest_workflows("判读阴阳性", wait=True)
+    seen += texts(w)
+    fp = copy.deepcopy(w._fingerprint())
+    fp.channels[0].spots_per_object, fp.channels[0].objects_per_frame = 0.12, 0.0  # borderline spots, no droplets
+    w.suggest_card.show_suggestions(sg.suggest(fp))
+    seen += texts(w)
+    w.workflow_tiles.describe.click()
     w.go_step(1)  # on ④ 结果: nothing pending
     w.open_step("analysis")
     w.go_step(1)  # 运行 › : every frame

@@ -116,7 +116,9 @@ def test_describe_the_workflow_in_words(sem, app):
     w.ai_tile.setChecked(True)
     app.processEvents()
     assert w.ai_box.isVisible()
-    assert w.generate_workflow("", wait=True) is None and "描述" in w.ai_status.text()
+    # no sentence: nothing generated, the suggestions from the image instead (sem/suggest_panel)
+    assert w.generate_workflow("", wait=True) is None and not w.suggest_card.isHidden()
+    assert w.ai_status.text() in (w.suggestion.question.text if w.suggestion.question else "", "按这张图给出的建议：点一个填入设置（不运行），或写一句话再点“生成”")
     plan = w.generate_workflow("统计颗粒的粒径分布", wait=True)
     app.processEvents()
     assert plan is not None and plan.recipe == "particles"

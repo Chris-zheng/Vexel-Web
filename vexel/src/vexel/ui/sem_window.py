@@ -88,6 +88,7 @@ from vexel.ui.sem.common import (
     plan_preview,
 )
 from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView
+from vexel.ui.sem.suggest_panel import SemSuggestMixin
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.toast import WheelGuardFilter
 from vexel.ui.shell.window import ShellMixin
@@ -116,6 +117,7 @@ class SemWindow(
     SemProcessMixin,
     SemManualMeasureMixin,
     SemAutoMeasureMixin,
+    SemSuggestMixin,
     SemExportMixin,
     SemBatchMixin,
     SemTilt3DMixin,

@@ -48,6 +48,7 @@ from vexel.ui.droplet.frames import FrameBar, FrameView
 from vexel.ui.droplet.run import RunMixin
 from vexel.ui.droplet.settings import SettingsMixin
 from vexel.ui.droplet.steps import DropletStepsMixin
+from vexel.ui.droplet.suggest import DropletSuggestMixin
 from vexel.ui.info import with_info
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
@@ -58,7 +59,7 @@ KINDS = "液滴录像：TIFF / OME-TIFF、AVI / MP4 / MOV、图像序列文件�
 PAGE_KEYS = ("image", "charts", "review")
 
 
-class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixin, DropletStepsMixin, AuditQcMixin, ShellMixin, QMainWindow):
+class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin, DropletAnnotateMixin, DropletStepsMixin, AuditQcMixin, ShellMixin, QMainWindow):
     SHELL_MODULE = "droplet"
     brush_trained = Signal(str, str, int)  # training file, SHA-256, painted frames (用于分析)
 
@@ -444,14 +445,15 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         for key, name, _flags, tip in WORKFLOWS:
             self.workflow_tiles.add(key, tr(name), recipe_icon(f"droplet_{key}"), f"<b>{tr(name)}</b><br>{tr(tip)}")
         self.workflow_tiles.chosen.connect(lambda key: self.choose_workflow(key))
-        self.workflow_tiles.add_describe(tr("用一句话描述要测什么：看一遍数据、起草设置、在前几百帧上试运行，再交给你确认"))
+        self.workflow_tiles.add_describe(tr("看一遍数据，给出最多 3 个配方建议；或用一句话描述要测什么：起草设置、在前几百帧上试运行，再交给你确认"))
         v.addWidget(self.workflow_tiles)
         self.describe_box = DescribeBox(tr("例如：数每个液滴里的细胞"),
                                         tr("登录 AI 规划服务（帮助 → AI 规划服务）后会请云端模型帮忙；否则只用离线规则"))  # fmt: skip
         self.goal_edit, self.plan_btn = self.describe_box.goal, self.describe_box.plan_btn
-        self.workflow_tiles.describe_toggled.connect(lambda on: (self.describe_box.setVisible(on), on and self.goal_edit.setFocus()))
+        self.workflow_tiles.describe_toggled.connect(self._describe_toggled)
         self.describe_box.generate.connect(lambda _t: self.auto_plan())
         v.addWidget(self.describe_box)
+        self._add_suggest_card(v)  # up to three recipes from the probe (droplet/suggest)
         self.options_box = QWidget()
         of = self.options_form = QFormLayout(self.options_box)
         of.setContentsMargins(0, 0, 0, 0)
@@ -822,6 +824,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletAnnotateMixi
         if self._thread is not None:
             self._thread.quit()
             self._thread.wait(30000)
+        self._stop_probe()
         for d in self._preview_dirs:
             shutil.rmtree(d, ignore_errors=True)
         super().closeEvent(event)

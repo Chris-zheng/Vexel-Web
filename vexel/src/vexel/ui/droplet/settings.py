@@ -73,6 +73,7 @@ class SettingsMixin:
         self._audit("open_recording", after={"file": path.name, "shape": list(volume.data.shape)})
         self.open_step("prep")
         self._update_step_summaries()
+        self._suggest_new_recording()  # earlier suggestions were for another recording (droplet/suggest)
         self._offer_earlier(path)
         return True
 
@@ -172,6 +173,7 @@ class SettingsMixin:
         self.fluo_check.setChecked(fluo)
         self._workflow_chosen = True
         self._sync_tiles()
+        self._suggestion_followed(key)  # the suggestion log (droplet/suggest)
 
     def _sync_tiles(self) -> None:
         from vexel.ui.launcher import preview_enabled
