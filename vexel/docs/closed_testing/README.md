@@ -1,4 +1,4 @@
-# Vexel 0.8.0b6 液滴模块内测说明（给测试者）
+# Vexel 0.8.0b7 液滴模块内测说明（给测试者）
 
 > 这是液滴模块的内测说明。SEM 模块见 [sem/README.md](sem/README.md)，荧光细胞模块（0.8.0b3 起）见 [fluo/README.md](fluo/README.md)；三个模块是同一个安装包。
 
@@ -23,18 +23,22 @@
 
 ## 1. 安装（约 10–20 分钟）
 
+**推荐：用安装包**（Apple 芯片的 Mac、Windows）。按 [安装包说明](install.md) 安装，装好后跳到第 2 节。下面的命令行安装（uv）用于 Intel Mac、Linux，或要在本机训练模型时。
+
+### 命令行安装（uv）
+
 你会收到三个文件，放在同一个文件夹里：
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `vexel-0.8.0b6-py3-none-any.whl` | Vexel 本身 |
-| `vexel-0.8.0b6-constraints.txt` | 我们测试过的全部依赖的确切版本，安装时用它，保证你装到的和我们测的是同一套 |
+| `vexel-0.8.0b7-py3-none-any.whl` | Vexel 本身 |
+| `vexel-0.8.0b7-constraints.txt` | 我们测试过的全部依赖的确切版本，安装时用它，保证你装到的和我们测的是同一套 |
 | `SHA256SUMS.txt` | 前两个文件的校验值 |
 
 先在这个文件夹里打开终端（Windows 用 PowerShell），核对文件完整（可选，但推荐）：
 
 - macOS / Linux：`shasum -a 256 -c SHA256SUMS.txt`（每行应显示 OK）
-- Windows：`Get-FileHash .\vexel-0.8.0b6-py3-none-any.whl`，与 `SHA256SUMS.txt` 里的值对比
+- Windows：`Get-FileHash .\vexel-0.8.0b7-py3-none-any.whl`，与 `SHA256SUMS.txt` 里的值对比
 
 然后按你所在的网络环境选一种安装方式。两种方式装出来的软件完全相同。
 
@@ -46,7 +50,7 @@
 2. **关闭并重新打开**终端，回到放安装文件的文件夹，安装并启动：
 
 ```bash
-uv tool install ./vexel-0.8.0b6-py3-none-any.whl -c ./vexel-0.8.0b6-constraints.txt
+uv tool install ./vexel-0.8.0b7-py3-none-any.whl -c ./vexel-0.8.0b7-constraints.txt
 vexel gui
 ```
 
@@ -69,7 +73,7 @@ echo 'export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple' >> ~/.zs
 （Linux 或使用 bash 时把 `~/.zshrc` 换成 `~/.bashrc`。）**关闭并重新打开**终端，回到放安装文件的文件夹：
 
 ```bash
-uv tool install ./vexel-0.8.0b6-py3-none-any.whl -c ./vexel-0.8.0b6-constraints.txt
+uv tool install ./vexel-0.8.0b7-py3-none-any.whl -c ./vexel-0.8.0b7-constraints.txt
 vexel gui
 ```
 
@@ -87,7 +91,7 @@ vexel gui
 3. 回到放安装文件的文件夹：
 
 ```powershell
-uv tool install .\vexel-0.8.0b6-py3-none-any.whl -c .\vexel-0.8.0b6-constraints.txt
+uv tool install .\vexel-0.8.0b7-py3-none-any.whl -c .\vexel-0.8.0b7-constraints.txt
 uv tool update-shell
 vexel gui
 ```
@@ -149,6 +153,8 @@ uv run vexel gui
 **愿意的话，请把出问题的那段录像也发给我们**（或其中 10–30 秒的片段）。这对改进最有帮助。我们只把它用于内部开发和测试，不会公开，不会转交他人；你可以随时要求删除。
 
 内测结束时还有一份简短的问卷（见反馈表末尾）。
+
+**另一项（自愿）：工作流建议测试。** 想帮我们测软件给出的工作流建议准不准，请按 [图像收集表](workflow_suggestion_images.md) 准备 20–50 段你平时会分析的录像，每段写下你要做的分析和一句话描述（在看到建议之前写）。
 
 ## 5. 隐私与数据
 
