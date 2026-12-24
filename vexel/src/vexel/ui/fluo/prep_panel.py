@@ -2,6 +2,11 @@
 
 The switches feed ``Settings`` in ``current_settings``; they stay as the user set them when a
 workflow is chosen, and a record's settings restore them (``_prep_from_settings``).
+
+Denoising and deconvolution (method, strength, iterations, PSF source) are the shared catalog's
+``fluo_denoise`` and ``fluo_deconvolve`` (``vexel.ops.prep.catalog``), their inputs made by
+``PrepForm``; a setting's name there is its ``Settings`` key. The flat-field image, registration
+channel, PSF file, bead image and objective keep their own controls (see the catalog).
 """
 
 from __future__ import annotations
@@ -19,15 +24,15 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSpinBox,
     QWidget,
 )
 
 from vexel.i18n import tr
+from vexel.ops.prep.catalog import CATALOG
 from vexel.packs.fluo import restore as rs
+from vexel.ui.prep_form import PrepForm
 
-DENOISE = (("none", "关"), ("gaussian", "高斯"), ("median", "中值"), ("nlm", "非局部均值（保边，较慢）"))
-DECON = (("none", "关"), ("rl", "Richardson–Lucy（迭代，效果好）"), ("wiener", "Wiener（一次计算，快）"))
+PREP_STEPS = ("fluo_denoise", "fluo_deconvolve")  # catalog entries on this page, in order
 IMMERSION = (("air", "空气"), ("water", "水"), ("silicone", "硅油"), ("glycerol", "甘油"), ("oil", "油"))
 MODALITY = (("widefield", "宽场"), ("confocal", "共聚焦"), ("multiphoton", "双光子"))
 
@@ -65,23 +70,13 @@ class FluoPrepMixin:
         self.register_box.setToolTip(tr("用相位相关测出各通道相对参考通道的平移（色差），测量前对齐"))
         self.register_combo = QComboBox()
         form.addRow(self.register_box, _row(QLabel(tr("参考通道")), self.register_combo, stretch=1))
-        self.denoise_combo = _combo(DENOISE)
-        self.denoise_combo.setToolTip(tr("分割前降噪；测量仍用未降噪的图像"))
-        self.denoise_spin = QDoubleSpinBox()
-        self.denoise_spin.setRange(0.2, 5)
-        self.denoise_spin.setSingleStep(0.1)
-        self.denoise_spin.setValue(1.0)
-        self.denoise_spin.setToolTip(tr("降噪强度：高斯、中值为像素半径，非局部均值为噪声水平的倍数"))
-        form.addRow(tr("降噪"), _row(self.denoise_combo, self.denoise_spin, stretch=0))
-        self.decon_combo = _combo(DECON)
-        self.decon_combo.setToolTip(tr("反卷积：按显微镜的点扩散函数（PSF）去掉一部分模糊，z-stack 在投影前三维计算；用于分割，测量默认仍用校正后的原图"))
-        self.decon_iter = QSpinBox()
-        self.decon_iter.setRange(1, 200)
-        self.decon_iter.setValue(30)
-        self.decon_iter.setSuffix(tr(" 次"))
-        self.decon_iter.setToolTip(tr("Richardson–Lucy 迭代次数：越多越锐利，噪声也越多"))
-        form.addRow(tr("反卷积"), _row(self.decon_combo, self.decon_iter, stretch=0))
-        self.psf_combo = _combo((("theoretical", "理论（按物镜参数）"), ("file", "PSF 文件")))
+        self.prep_forms = {name: PrepForm() for name in PREP_STEPS}
+        den = {k: w for k, (_p, w) in self.prep_forms["fluo_denoise"].inputs(CATALOG["fluo_denoise"]).items()}
+        self.denoise_combo, self.denoise_spin = den["denoise"], den["denoise_strength"]
+        form.addRow(tr(CATALOG["fluo_denoise"].label), _row(self.denoise_combo, self.denoise_spin, stretch=0))
+        dec = {k: w for k, (_p, w) in self.prep_forms["fluo_deconvolve"].inputs(CATALOG["fluo_deconvolve"]).items()}
+        self.decon_combo, self.decon_iter, self.psf_combo = dec["decon"], dec["decon_iterations"], dec["psf_source"]
+        form.addRow(tr(CATALOG["fluo_deconvolve"].label), _row(self.decon_combo, self.decon_iter, stretch=0))
         self.psf_file_btn = QPushButton(tr("选择文件…"))
         self.psf_file_btn.clicked.connect(lambda: self.choose_psf_file())
         self.bead_btn = QPushButton(tr("从珠子图生成…"))
@@ -223,11 +218,9 @@ class FluoPrepMixin:
         s = super().current_settings()
         s.flat_path = self._flat_path if self.flat_box.isChecked() else None
         s.register_to = self.register_combo.currentIndex() if self.register_box.isChecked() and self.register_combo.count() else None
-        s.denoise = self.denoise_combo.currentData()
-        s.denoise_strength = float(self.denoise_spin.value())
-        s.decon = self.decon_combo.currentData()
-        s.decon_iterations = int(self.decon_iter.value())
-        s.psf_source = self.psf_combo.currentData()
+        for f in self.prep_forms.values():  # denoise, denoise_strength, decon, decon_iterations, psf_source
+            for key, value in f.values().items():
+                setattr(s, key, value)
         s.psf_path = self._psf_path if s.psf_source == "file" else None
         if s.decon != "none" and s.psf_source == "theoretical":  # the optics used, so a batch run makes the same PSF
             s.na = float(self.na_spin.value())
@@ -245,12 +238,9 @@ class FluoPrepMixin:
         self.register_box.setChecked(s.register_to is not None)
         if s.register_to is not None and s.register_to < self.register_combo.count():
             self.register_combo.setCurrentIndex(s.register_to)
-        self.denoise_combo.setCurrentIndex(max(0, self.denoise_combo.findData(s.denoise)))
-        self.denoise_spin.setValue(s.denoise_strength)
-        self.decon_combo.setCurrentIndex(max(0, self.decon_combo.findData(s.decon)))
-        self.decon_iter.setValue(s.decon_iterations)
         self._psf_path = s.psf_path
-        self.psf_combo.setCurrentIndex(max(0, self.psf_combo.findData(s.psf_source)))
+        for f in self.prep_forms.values():
+            f.set_values({key: getattr(s, key) for key in f.widgets})
         if s.na:
             self.na_spin.setValue(s.na)
         if s.immersion:

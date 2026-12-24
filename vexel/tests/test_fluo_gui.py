@@ -676,6 +676,31 @@ def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window,
     assert w.decon_combo.currentData() == "none" and not w.flat_box.isChecked() and not w.register_box.isChecked()
 
 
+def test_restoration_inputs_round_trip_through_the_settings(window):
+    """Denoising and deconvolution come from the shared catalog (``PrepForm``): a record's
+    settings go into the inputs and come back unchanged, with the same keys as before."""
+    from vexel.packs.fluo import analysis as an
+
+    w = window
+    w.choose_workflow("cells")
+    keys = set(w.current_settings().to_dict())
+    assert keys == set(an.Settings().to_dict())
+    rec = an.Settings(denoise="median", denoise_strength=2.4, decon="rl", decon_iterations=77, psf_source="theoretical",
+                      na=1.3, immersion="oil", modality="confocal", measure_deconvolved=True)  # fmt: skip
+    w._prep_from_settings(an.Settings.from_dict(rec.to_dict()))
+    assert not w.decon_iter.isHidden() and w.optics_row.isEnabled() and not w.psf_file_btn.isEnabled()
+    s = w.current_settings()
+    for key in ("denoise", "denoise_strength", "decon", "decon_iterations", "psf_source", "na", "immersion", "modality", "measure_deconvolved"):
+        want = getattr(rec, key)
+        assert getattr(s, key) == (pytest.approx(want) if isinstance(want, float) else want), key
+    assert s.decon_tv == 0.0 and set(s.to_dict()) == keys  # TV has no input on the page: left at its default
+    assert isinstance(s.decon_iterations, int) and isinstance(s.denoise_strength, float)
+    w._prep_from_settings(an.Settings(decon="wiener", psf_source="file", psf_path="beads_psf.tif"))
+    assert w.decon_iter.isHidden() and w.psf_file_btn.isEnabled() and "beads_psf.tif" in w.psf_label.text()
+    s = w.current_settings()
+    assert (s.decon, s.psf_source, s.psf_path, s.denoise, s.na) == ("wiener", "file", "beads_psf.tif", "none", None)
+
+
 def test_flat_field_that_does_not_fit_a_new_image_is_switched_off(window, tmp_path):
     from vexel.packs.fluo.io import from_array
 

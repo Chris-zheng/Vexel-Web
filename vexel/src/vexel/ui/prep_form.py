@@ -10,6 +10,10 @@ version) are kept in the step, never shown.
     form.show(op, op.resolve(step.params))
     ...
     params = form.values()
+
+A page that puts several settings on one row (fluorescence ② 预处理: method and strength side
+by side) makes the inputs with :meth:`PrepForm.inputs`, lays them out itself, and writes saved
+values back with :meth:`PrepForm.set_values`.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QS
 from vexel.i18n import tr
 
 UNITS = {"像素": " 像素", "px": " px", "行": " 行", "lines": " lines", "倍": " ×", "times": " ×",
-         "标准差": " SD", "standard deviations": " SD"}  # fmt: skip
+         "标准差": " SD", "standard deviations": " SD", "次": " 次", "iterations": " iterations"}  # fmt: skip
 _UNIT_RE = re.compile(r"^(.*?)\s*[（(]([^（）()]+)[）)]$")
 
 
@@ -75,6 +79,18 @@ def make_input(prm: Any, value: Any, on_change: Callable[[], None] | None = None
     return w
 
 
+def set_input(prm: Any, w: Any, value: Any) -> None:
+    """Set an input made by :func:`make_input` to ``value``; an unknown choice selects the first."""
+    if prm.kind == "choice":
+        w.setCurrentIndex(max(0, w.findData(value)))
+    elif prm.kind == "bool":
+        w.setChecked(bool(value))
+    elif prm.kind == "int":
+        w.setValue(int(value))
+    else:
+        w.setValue(float(value))
+
+
 def input_value(prm: Any, w: Any) -> Any:
     """The value an input made by :func:`make_input` holds."""
     if prm.kind == "choice":
@@ -88,15 +104,16 @@ class PrepForm:
     """The settings of one step in a ``QFormLayout``: one labelled row per visible setting.
 
     ``widgets`` maps a setting's name to (its ``Param``, its input); ``on_change`` runs on
-    every edit (typically a short timer that then applies :meth:`values`)."""
+    every edit (typically a short timer that then applies :meth:`values`). Without a layout
+    the form only makes the inputs (:meth:`inputs`) and the page places them."""
 
-    def __init__(self, layout: QFormLayout, on_change: Callable[[], None] | None = None) -> None:
+    def __init__(self, layout: QFormLayout | None = None, on_change: Callable[[], None] | None = None) -> None:
         self.layout = layout
         self.on_change = on_change
         self.widgets: dict[str, tuple[Any, Any]] = {}
 
     def clear(self) -> dict[str, tuple[Any, Any]]:
-        while self.layout.rowCount():
+        while self.layout is not None and self.layout.rowCount():
             self.layout.removeRow(0)
         self.widgets = {}
         return self.widgets
@@ -112,9 +129,24 @@ class PrepForm:
             self.layout.addRow(param_label(prm)[0], w)
         return self.widgets
 
+    def inputs(self, op: Any, values: dict[str, Any] | None = None) -> dict[str, tuple[Any, Any]]:
+        """Inputs for ``op``'s visible settings, set to ``values`` (default: ``op.defaults()``),
+        without adding rows: for a page that lays them out itself."""
+        values = op.defaults() if values is None else values
+        self.widgets = {}
+        for prm in op.visible():
+            self.widgets[prm.name] = (prm, make_input(prm, values[prm.name], self.on_change))
+        return self.widgets
+
+    def set_values(self, values: dict[str, Any]) -> None:
+        """Set the inputs to ``values`` (settings without an input here are ignored)."""
+        for name, v in values.items():
+            if name in self.widgets:
+                set_input(*self.widgets[name], v)
+
     def values(self) -> dict[str, Any]:
         """The settings as the inputs hold them now (hidden ones left out)."""
         return {name: input_value(prm, w) for name, (prm, w) in self.widgets.items()}
 
 
-__all__ = ["PrepForm", "UNITS", "decimals", "input_value", "make_input", "param_label"]
+__all__ = ["PrepForm", "UNITS", "decimals", "input_value", "make_input", "param_label", "set_input"]

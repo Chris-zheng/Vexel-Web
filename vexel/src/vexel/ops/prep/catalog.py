@@ -9,9 +9,10 @@ description per step, so a form, a recipe run and a rebuilt record agree.
 A description carries no computation of its own: a module binds its function to it
 (:meth:`Op.bind`). The steps here are the ones built on the shared functions in
 :mod:`vexel.ops.prep`; steps only one module has (the SEM scan-artefact corrections, contrast
-for display) are described the same way in that module's pack. Settings, choices and labels
-are those the SEM window has always shown, so SEM records rebuild as before
-(``docs/eval_preprocessing_decon.md``, P4).
+for display) are described the same way in that module's pack. SEM's settings, choices and
+labels are those the SEM window has always shown, so SEM records rebuild as before; the
+fluorescence entries are those of its ② 预处理 page, named by their keys in the fluorescence
+analysis settings (``docs/eval_preprocessing_decon.md``, P4 and its follow-up).
 
 Shared code: imports no module pack and no interface (``tests/test_architecture.py``).
 """
@@ -143,9 +144,8 @@ def params_model(name: str, params: list[Param], extra: dict[str, Any] | None = 
 
 
 # -- the shared steps ------------------------------------------------------------------------------
-# Taken unchanged from the SEM window (packs/sem/process.py before 2026-12-24): its records name
-# these settings. Fluorescence's ② page still has its own restoration form (ui/fluo/prep_panel.py);
-# it moves here when the two forms are joined.
+# SEM's three are taken unchanged from the SEM window (packs/sem/process.py before 2026-12-24):
+# its records name these settings.
 
 CATALOG: dict[str, Op] = {
     o.name: o
@@ -175,6 +175,31 @@ CATALOG: dict[str, Op] = {
         ], help="反卷积：按束斑模型（高斯或洛伦兹）去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；Richardson–Lucy 效果好，Wiener 一次算完、适合产线；用于分割前，改变灰度值",
            caution="会放大噪声；噪声大的图先去噪",
            modules=("sem",), dims=(2,), source="vexel.ops.prep.psf, vexel.ops.prep.decon"),
+        # Fluorescence (② 预处理 → 校正与复原, ui/fluo/prep_panel.py). Separate entries, not SEM's with
+        # "fluo" added: the choices differ ("关" first, no bilateral, a z-stack in 3D), and a setting's
+        # name is its key in the fluorescence analysis Settings (packs/fluo/analysis.py), which
+        # records and batch settings use. Settings with no form input stay outside the catalog: the
+        # flat-field image, the registration channel (its choices are the image's channels), the PSF
+        # file and bead image (file dialogs), the objective (NA, immersion and imaging mode, read
+        # from the image; empty = from the file) and "measure on the restored image" (about which
+        # image the measurement uses, for both steps).
+        Op("fluo_denoise", "降噪", "prep", None, [
+            Param("denoise", "方法", "choice", "none", (("none", "关"), ("gaussian", "高斯"), ("median", "中值"), ("nlm", "非局部均值（保边，较慢）")),
+                  help="分割前降噪；测量仍用未降噪的图像"),
+            Param("denoise_strength", "强度", "float", 1.0, lo=0.2, hi=5, step=0.1, help="降噪强度：高斯、中值为像素半径，非局部均值为噪声水平的倍数"),
+        ], help="分割前降噪，z-stack 逐层计算；测量仍用未降噪的图像",
+           modules=("fluo",), dims=(2, 3), source="vexel.ops.prep.noise.denoise (a stack plane by plane)"),
+        Op("fluo_deconvolve", "反卷积", "prep", None, [
+            Param("decon", "方法", "choice", "none", (("none", "关"), ("rl", "Richardson–Lucy（迭代，效果好）"), ("wiener", "Wiener（一次计算，快）")),
+                  help="反卷积：按显微镜的点扩散函数（PSF）去掉一部分模糊，z-stack 在投影前三维计算；用于分割，测量默认仍用校正后的原图"),
+            Param("decon_iterations", "迭代次数（次）", "int", 30, lo=1, hi=200, help="Richardson–Lucy 迭代次数：越多越锐利，噪声也越多"),
+            # No input on the ② page yet (a new input would change the page): records and batch settings can set it.
+            Param("decon_tv", "TV 正则", "float", 0.0, lo=0, hi=1, step=0.001, hidden=True,
+                  help="Richardson–Lucy 的全变差正则：抑制噪点和振铃；0：不用；常用 0.001–0.01"),
+            Param("psf_source", "PSF 来源", "choice", "theoretical", (("theoretical", "理论（按物镜参数）"), ("file", "PSF 文件"))),
+        ], help="按显微镜的点扩散函数（PSF）去掉一部分模糊：理论 PSF 按物镜参数计算，或用 PSF 文件（实测或珠子图生成）；"
+                "z-stack 在投影前三维计算；Wiener 的正则按图的噪声自动设定",
+           modules=("fluo",), dims=(2, 3), source="vexel.ops.prep.psf, vexel.ops.prep.decon"),
     ]
 }  # fmt: skip
 

@@ -435,7 +435,47 @@ P5，荧光预处理：
   - 截图：SEM 打开示例图 → 图像增强页（一键预处理）→ 专家模式加 6 个步骤（去噪、背景校平、反卷积、逐行校平、多尺度融合、对比度）逐个选中 → 打开一键降噪，中英文各 14 张。中文 14 张改前改后逐像素相同；英文 13 张逐像素相同，1 张只差状态栏上限时消失的“Processing done”提示（截图时机不同），面板本身相同。
   - 英文界面检查没有 MISSING；`en.json` 未改（所有标签文字不变）。
   - 窗口跨文件状态（`test_window_state_shared_across_files_does_not_grow`）SEM 部分改前改后都是 208。
-- 还没做：荧光 ② 页的“校正与复原”仍用自己的表单（`ui/fluo/prep_panel.py`），参数（PSF 来源、物镜等）还没登记到目录；液滴也还没接。两者接入时在 `CATALOG` 里加条目、`modules` 加上模块名即可，SEM 的条目不用动。
+- 还没做：液滴还没接入（荧光见下面“荧光接入”）。接入时在 `CATALOG` 里加条目、`modules` 写上模块名即可，SEM 的条目不用动。
+
+### 荧光接入（2026-12-24，未提交）
+
+荧光细胞 ② 预处理 →“校正与复原”的降噪和反卷积改为来自共享目录，输入框由共享表单生成。
+
+- `CATALOG` 新增两个条目，`modules=("fluo",)`，`dims=(2, 3)`，角色 `prep`（只用于分割，测量默认用校正后的原图）：
+  - `fluo_denoise`：`denoise`（关 / 高斯 / 中值 / 非局部均值）、`denoise_strength`（0.2–5，步长 0.1）。z-stack 逐层计算。
+  - `fluo_deconvolve`：`decon`（关 / Richardson–Lucy / Wiener）、`decon_iterations`（1–200 次）、`decon_tv`（隐藏）、`psf_source`（理论 / PSF 文件）。
+  - 参数名就是荧光分析 `Settings` 里的键。所以表单读回的值直接写进 `Settings`，记录、批量设置和 `Settings.to_dict` 的键都不变。
+  - 标签、选项顺序、范围、步长、提示和以前的 ② 页一样。迭代次数的单位“次”写在标签末尾（“迭代次数（次）”），共享表单的单位表加了“次 / iterations”。
+- 为什么另立条目，不在 SEM 的 `denoise` / `deconvolve` 上加 `"fluo"`：
+  - 两边的选项不同：荧光有“关”，没有双边；强度范围不同；反卷积没有束斑形状、σ、噪声抑制。
+  - 荧光的参数名是 `Settings` 的键，SEM 的是步骤参数。
+  - 合并就得改 SEM 的条目，SEM 记录会重放不出来。SEM 的三个条目一个字没改，`ops_for("sem")` 仍是那三个。
+- `ui/prep_form.py`：
+  - `PrepForm` 可以不带布局创建。
+  - 新增 `inputs(op, values)`：只生成输入框，不加行，由页面自己排。荧光把方法和强度放在同一行，反卷积方法和迭代次数放在同一行，PSF 来源放在 PSF 那一行。
+  - 新增 `set_values(values)`：把记录写回输入框，未知选项选第一个，和原来一样。
+  - 新增函数 `set_input`。
+  - `show()` 没改，SEM 照旧。
+- `ui/fluo/prep_panel.py`：
+  - 两个 `PrepForm` 生成降噪和反卷积的输入框，控件属性名不变（`denoise_combo`、`denoise_spin`、`decon_combo`、`decon_iter`、`psf_combo`）。
+  - `current_settings` 把 `values()` 写进 `Settings`；`_prep_from_settings` 用 `set_values()` 写回。
+  - 显隐逻辑（迭代次数只在 RL 时显示，PSF 按钮和物镜行的可用状态）不变。
+- 没有放进目录的控件和原因：
+  - 平场校正（勾选 + 平场图）：要选文件，换图时还要检查尺寸和通道数。
+  - 通道配准（勾选 + 参考通道）：选项是当前图像的通道名，每张图不同。
+  - PSF 文件、从珠子图生成：要选文件、要计算，结果是文件路径。
+  - 物镜（NA、浸没介质、成像方式）：默认值从图像元数据读出；`Settings` 里为空表示“按文件”。而且只有理论 PSF 且开启反卷积时才写进 `Settings`。目录的参数要有固定默认值，放不进去。
+  - “测量也用降噪/反卷积后的图像”：它决定测量用哪张图，同时管降噪和反卷积两步，不是哪一步的参数。
+  - TV 正则（`decon_tv`）：`Settings` 里有，但 ② 页一直没有输入框。目录里登记了，标成隐藏：表单不显示，也不读回，保持默认 0；记录和批量设置照样可以写它。是否在页面上加输入框，另行决定（加了页面就变了）。
+  - Wiener 正则：荧光的 Wiener 按图的噪声自动设定，`Settings` 里没有这个键。加进去会改变 `to_dict` 的键，所以没加。在条目说明里写明了“按图的噪声自动设定”。
+- 验收：
+  - 截图：示例图 → 选“细胞”工作流 → ② 预处理，7 种状态。状态分别是默认、高斯降噪、RL 10 次、Wiener、PSF 文件、写回一条记录（非局部均值、RL 50 次、NA 1.4 油浸共聚焦、测量用复原图）、写回空记录。中英文各存整窗口和“校正与复原”分组两张图，改前改后逐像素相同。每种状态的 `current_settings().to_dict()`、显隐、可用状态、提示、选项文字、范围也逐项相同。
+  - `scripts/ui_screenshots.py`（三个窗口各 5 种状态，中英文）：荧光、SEM 改前改后逐像素相同。液滴 `3_analyzed` 只差结果文件夹名里的时间戳，液滴没用到改动的文件。
+  - 测试：
+    - `test_prep_catalog.py` 新增两项：荧光条目和 `Settings` 的键、默认值以及 `restore` 接受的选项一致；`PrepForm.inputs / set_values / values` 不带布局时正常。
+    - `test_fluo_gui.py` 新增一项：记录写进 ② 页再读回，值和键不变，TV 保持默认，迭代次数和 PSF 按钮的显隐正确。
+    - SEM 那一项改为只遍历 `ops_for("sem")`。
+  - 英文界面检查没有 MISSING；`en.json` 加了 6 条（新标签和条目说明）。`ui/fluo_window.py` 没改（617 行）。
 
 ## 7. 风险与需要拍板的事
 
