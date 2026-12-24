@@ -10,13 +10,13 @@ same, so a recipe run here and the same measurement in the window give the same 
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 import pandas as pd
-from pydantic import Field, create_model
+from pydantic import Field
 
+from vexel.ops.prep.catalog import params_model
 from vexel.ops.registry import Context, Kind, OpResult, Params, Scope, register_op
 from vexel.packs.sem import analysis as sem_analysis
 from vexel.packs.sem import process as sem_process
@@ -40,24 +40,7 @@ def _scale_from_ctx(ctx: Context) -> tuple[_Scale, str, float]:
     return _Scale(float(sx_raw), float(sy_raw), False), "px", 1.0
 
 
-def _params_model(name: str, params: list[Any], extra: dict[str, Any] | None = None) -> type[Params]:
-    """A frozen pydantic model from the window's ``Param`` definitions."""
-    fields: dict[str, Any] = {}
-    for p in params:
-        if getattr(p, "new", None) is not None:  # a recipe run is a new step: the current implementation
-            p = replace(p, default=p.new)
-        if p.kind == "choice":
-            fields[p.name] = (Literal[tuple(c[0] for c in p.choices)], Field(p.default, description=p.help or p.label))  # type: ignore[misc]
-        elif p.kind == "model":  # "" = no model; else <id>@<version> of an imported model (recorded in provenance)
-            fields[p.name] = (str, Field(str(p.default), description=p.help or p.label))
-        elif p.kind == "bool":
-            fields[p.name] = (bool, Field(bool(p.default), description=p.help or p.label))
-        elif p.kind == "int":
-            fields[p.name] = (int, Field(int(p.default), ge=int(p.lo), le=int(min(p.hi, 2**31 - 1)), description=p.help or p.label))
-        else:
-            fields[p.name] = (float, Field(float(p.default), ge=p.lo, le=p.hi, description=p.help or p.label))
-    fields.update(extra or {})
-    return create_model(name, __base__=Params, **fields)
+_params_model = params_model  # a frozen pydantic model from the window's ``Param`` definitions (shared catalog)
 
 
 # -- processing steps --------------------------------------------------------------------------

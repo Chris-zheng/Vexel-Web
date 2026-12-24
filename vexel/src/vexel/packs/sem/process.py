@@ -31,12 +31,13 @@ import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from vexel.ops.prep import background as _bg
+from vexel.ops.prep import catalog as _catalog
 from vexel.ops.prep import noise as _noise
 from vexel.ops.prep import psf as _psf
 
@@ -74,20 +75,8 @@ class Processing(BaseModel):
         return [s for s in self.steps if s.enabled]
 
 
-@dataclass
-class Param:
-    name: str
-    label: str
-    kind: str  # choice | float | int | bool | model
-    default: Any
-    choices: tuple[tuple[str, str], ...] = ()  # (value, label)
-    lo: float = 0.0
-    hi: float = 1e9
-    step: float = 1.0
-    help: str = ""
-    head: str = ""  # kind "model": the output the model must have ("particles"); "" (the default) = no model
-    hidden: bool = False  # not shown in forms or reports (e.g. an implementation version)
-    new: Any = None  # written into newly made steps; a recorded step without the setting keeps ``default``
+class Param(_catalog.Param):
+    """A setting (``vexel.ops.prep.catalog.Param``), plus the SEM recipes' model choice."""
 
     def model_choices(self) -> list[tuple[str, str]]:
         """Kind "model": no model first, then the imported models with the right output."""
@@ -99,48 +88,7 @@ class Param:
         return out
 
 
-@dataclass
-class Op:
-    name: str
-    label: str
-    role: str  # correct | display | prep (only in a measurement's own preprocessing, before it segments)
-    func: Callable[..., np.ndarray]
-    params: list[Param]
-    help: str = ""
-    caution: str = ""  # shown when the step is added
-
-    def defaults(self) -> dict[str, Any]:
-        return {p.name: p.default for p in self.params}
-
-    def fresh(self) -> dict[str, Any]:
-        """Settings a newly made step records (``Param.new``): e.g. the current implementation,
-        while steps recorded without it keep the old one."""
-        return {p.name: p.new for p in self.params if p.new is not None}
-
-    def resolve(self, params: dict[str, Any]) -> dict[str, Any]:
-        out = self.defaults()
-        for p in self.params:
-            if p.name not in params:
-                continue
-            v = params[p.name]
-            if p.kind == "choice":
-                if v not in [c[0] for c in p.choices]:
-                    raise ValueError(f"{self.name}: {p.name} must be one of {[c[0] for c in p.choices]}")
-            elif p.kind == "model":
-                v = str(v or "")  # checked when it runs: a record made with a model opens without it
-            elif p.kind == "bool":
-                v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
-            elif p.kind == "int":
-                v = int(v)
-            else:
-                v = float(v)
-            if p.kind in ("int", "float") and not (p.lo <= v <= p.hi):
-                raise ValueError(f"{self.name}: {p.name} must be between {p.lo:g} and {p.hi:g}")
-            out[p.name] = v
-        unknown = set(params) - {p.name for p in self.params}
-        if unknown:
-            raise ValueError(f"{self.name}: unknown setting {sorted(unknown)}")
-        return out
+Op = _catalog.Op  # name, label, role (correct | display | prep), func, params, help, caution, modules, dims
 
 
 # -- helpers -------------------------------------------------------------------------------------
@@ -607,20 +555,12 @@ OPS: dict[str, Op] = {
             Param("strength", "强度", "float", 1.0, lo=0, hi=1, step=0.1),
         ], help="条纹集中在一个方向时，在频谱中压低该方向的成分",
            caution="与条纹同方向的真实结构也会被削弱"),
-        Op("background", "背景校平", "correct", background, [
-            Param("method", "方法", "choice", "polynomial", (("polynomial", "多项式曲面"), ("gaussian", "高斯"), ("rolling_ball", "滚球"))),
-            Param("size", "尺度（像素）", "float", 0.0, lo=0, hi=100000, step=10, help="高斯宽度或滚球半径；0：图宽的 1/8"),
-            Param("order", "多项式阶数", "int", 2, lo=1, hi=6),
-            Param("mode", "方式", "choice", "subtract", (("subtract", "扣除"), ("divide", "相除"))),
-        ], help="估计大范围的亮度不均（一侧亮、中央亮）并扣除"),
+        _catalog.CATALOG["background"].bind(background),
         Op("align_rows", "行错位校正", "correct", align_rows, [
             Param("max_shift", "最大错位（像素）", "float", 5.0, lo=0.5, hi=100, step=0.5),
             Param("neighbours", "参考行数（每侧）", "int", 2, lo=1, hi=20),
         ], help="把水平错开的扫描线对齐（与上下相邻行互相关，亚像素）"),
-        Op("denoise", "去噪", "correct", denoise, [
-            Param("method", "方法", "choice", "nlm", (("nlm", "非局部均值"), ("median", "中值"), ("bilateral", "双边"), ("gaussian", "高斯"))),
-            Param("strength", "强度", "float", 1.0, lo=0.1, hi=10, step=0.1),
-        ], help="降低像素噪声；高斯会把边缘抹宽，测线宽前慎用"),
+        _catalog.CATALOG["denoise"].bind(denoise),
         Op("local_contrast", "局部对比度归一化", "prep", local_contrast, [
             Param("window", "窗口（像素）", "float", 24.0, lo=8, hi=512, step=4, help="约为要分开的结构大小的 1–2 倍"),
             Param("clip", "限幅（标准差）", "float", 2.5, lo=1.1, hi=6, step=0.1),
@@ -633,17 +573,7 @@ OPS: dict[str, Op] = {
             Param("fusion_strength", "融合强度", "float", 0.78, lo=0.1, hi=1.0, step=0.05, help="多尺度融合结果与原图的混合比例"),
             Param("auto_adapt", "低对比度自适应", "bool", True, help="根据图像动态范围与信噪比自动调节增强力度"),
         ], help="融合细/中/粗三尺度局部对比度与带通结构特征，并门控平坦噪声；用于低对比度或光照不均样本的分割前预处理"),
-        Op("deconvolve", "反卷积（去束斑模糊）", "prep", deconvolve, [
-            Param("method", "方法", "choice", "rl", (("rl", "Richardson–Lucy（迭代，效果好）"), ("wiener", "Wiener（一次计算，适合产线）"))),
-            Param("psf", "束斑形状", "choice", "gaussian", (("gaussian", "高斯"), ("lorentzian", "洛伦兹（拖尾长）"))),
-            Param("sigma", "束斑模糊 σ（像素）", "float", 0.0, lo=0, hi=10, step=0.1, help="电子束斑造成的模糊宽度（洛伦兹时为半高宽相同的高斯宽度）；0：按图中最锐利的边缘自动估计；产线配方应固定此值"),
-            Param("iterations", "迭代次数", "int", 15, lo=1, hi=100, help="越多越锐，也越放大噪声；只用于 Richardson–Lucy"),
-            Param("balance", "Wiener 正则", "float", 0.0, lo=0, hi=1, step=0.005, help="0：按图的噪声自动设定；越大越平滑、越不锐；只用于 Wiener"),
-            Param("damping", "噪声抑制", "float", 0.5, lo=0, hi=2, step=0.1, help="先轻度平滑并把噪声范围内的变化退回原图，防止振铃和噪点放大；0：不抑制"),
-            Param("impl", "实现版本", "int", 1, lo=1, hi=2, hidden=True, new=2,
-                  help="1：scikit-image（2026-12-23 以前的记录）；2：FFT、边缘镜像（新建的步骤）"),
-        ], help="反卷积：按束斑模型（高斯或洛伦兹）去掉一部分模糊，让紧贴的颗粒分开、边缘变锐；Richardson–Lucy 效果好，Wiener 一次算完、适合产线；用于分割前，改变灰度值",
-           caution="会放大噪声；噪声大的图先去噪"),
+        _catalog.CATALOG["deconvolve"].bind(deconvolve),
         Op("contrast", "对比度", "display", contrast, [
             Param("low", "黑点（百分位）", "float", 0.5, lo=0, hi=50, step=0.5),
             Param("high", "白点（百分位）", "float", 99.5, lo=50, hi=100, step=0.5),

@@ -311,7 +311,7 @@ vexel/ops/preprocess.py   # 现有 4 个算子保留；新增 preprocess.denoise
 | **P1 共享层抽取** | 新建 `vexel/ops/prep/{noise,background,flatfield}.py`，把 4 份噪声 σ、2 份滚球、3 份高斯背景、2 份中值/高斯/顶帽合并；SEM、荧光、`ops/preprocess.py` 改调共享函数 | SEM 金标准图逐像素一致（容差 1e-5），覆盖所有 `OPS` 默认参数和 3 组非默认参数；荧光 `test_fluo*` 全部通过；架构测试通过 | 3–4 天 |
 | **P2 FFT 去卷积核心** | `psf.py`（高斯、Lorentzian）+ `decon.py`（Wiener/Tikhonov、rfft RL 2D/3D、TV 正则选项、非循环边界）；SEM `deconvolve` 内部换成 rfft RL | SEM `deconvolve` 结果和旧版的差异只来自卷积边界方式（报告差异的统计）；1024² 15 次 ≤ 80 ms；Wiener ≤ 5 ms；合成图上 RL 的 PSNR 不低于 skimage 版 | 3 天 |
 | **P3 SEM 快速档** | 目录里的 `deconvolve` 加 `method = rl / wiener` 和 `psf = gaussian / lorentzian`；产线配方可以固定 σ；QC 记录噪声放大比 | 旧记录（没有 method 字段）按 rl/gaussian 重建，数值一致；`vexel batch` 能用 Wiener 档 | 2 天 |
-| **P4 共享参数目录与表单** | `catalog.py` + `ui/prep_form.py`；SEM 处理面板改用它（外观不变）；`QUICK_PREP_OPS` 按模块传入 | SEM 界面测试全部通过；截图对比没有变化 | 3 天 |
+| **P4 共享参数目录与表单**（2026-12-24 完成，未提交，见 6c） | `catalog.py` + `ui/prep_form.py`；SEM 处理面板改用它（外观不变）；`QUICK_PREP_OPS` 按模块传入 | SEM 界面测试全部通过；截图对比没有变化 | 3 天 |
 | **P5 荧光预处理补齐** | 读取 NA、浸没介质、针孔元数据；理论宽场/共聚焦 PSF；`Prep` 加降噪和 3D 去卷积（放在投影之前）；② 预处理页加平场、配准、降噪、去卷积开关；“从微珠图提取 PSF” | 合成 z-stack（已知 PSF + 泊松噪声）去卷积后，与真值的相关性提高、点源半高宽变小；64×512² 30 次 ≤ 2 s；测量版本保持线性（测试：总强度守恒在 2% 以内） | 1.5–2 周 |
 | **P6 大体积与可选 GPU**（按需） | dask 分块 + 重叠；可选的 pyclesperanto 独立环境（和荧光模型环境同样的机制） | 1024²×100 内存峰值 < 4 GB；GPU 不可用时自动回退 CPU，结果误差 < 1e-3 | 1 周 |
 | **P7 DL 恢复**（第二阶段） | 在 DL 平台上加“恢复”任务类型：CARE/RLN 类网络，在 Modal 上训练，导出 ONNX，本机推理；模型卡里写训练数据和适用的显微镜 | 留出数据上的 SSIM/PSNR 优于 RL；ONNX 在 CPU 上推理 512²×32 < 10 s | 2–3 周 |
@@ -418,6 +418,24 @@ P5，荧光预处理：
 - 再次复查后的修正（未提交）：
   - PSF 文件改为按轴分别重采样，并且只算到堆栈需要的大小为止。以前把 65×129×129 的 PSF 放大到细一倍的体素要 2.6 s、峰值内存 4.5 GB，而且每个通道都要算一次；现在 0.02 s、整个进程 173 MB。离 PSF 边缘一个体素以内，结果与以前完全相同；最外一圈改为向 0 过渡。
   - 重放时，如果给了 `--flat` 或 `--psf`，而这个结果当初没有用平场图或 PSF 文件，现在会拒绝，而不是悄悄加上这一步校正。
+
+## 6c. P4 实施记录（2026-12-24，未提交）
+
+- 新增 `src/vexel/ops/prep/catalog.py`（共享层，不导入任何模块包或界面）：
+  - `Param`：名称、中文标签、类型（choice/float/int/bool/model）、默认值、范围、步长、说明、是否隐藏、新建步骤写入的值；`unit` 从标签末尾的括号读出（“尺度（像素）”→“像素”）。
+  - `Op`：名称、标签、角色（correct/prep/display）、参数、说明、注意事项、`modules`（哪些模块的表单提供它）、`dims`（2 = (Y, X)，3 = (Z, Y, X)）、`source`（基于哪个共享函数）。`defaults / fresh / resolve` 从 SEM 原样搬来；`bind(func)` 把模块自己的函数接上。
+  - `CATALOG`：基于共享函数的三个步骤 `background`、`denoise`、`deconvolve`，标签、选项、范围与 SEM 原来完全相同（记录里的参数名不变），目前 `modules=("sem",)`、`dims=(2,)`。
+  - `params_model()`：从 `Param` 生成配方引擎的 pydantic 参数模型，从 `packs/sem/ops.py` 搬来（那边保留别名 `_params_model`）。
+  - `ops_for(module, ndim)`：某个模块、某种维度可用的共享步骤。
+- `packs/sem/process.py`：`Op` 就是目录的 `Op`；`Param` 是目录 `Param` 的子类，只多一个 `model_choices()`（列出已导入的模型，要用 `runtime.model_store`，所以不放进共享目录）。`OPS` 保留，三个共享步骤用 `CATALOG[...].bind(...)` 接入，扫描伪影类（逐行校平、傅里叶去条纹、行错位）、局部对比度、多尺度融合和两个显示步骤仍定义在 SEM 包里。所有调用 `process.OPS / Param / Op` 的地方不用改。
+- 新增 `src/vexel/ui/prep_form.py`：`PrepForm` 按 `Op` 在 `QFormLayout` 里生成表单（下拉、勾选、整数/小数框，单位放在框内，说明作为提示，隐藏参数不显示），`values()` 读回设置；`param_label`、`make_input`、`input_value` 也在这里（`ui/sem/common.py` 从这里导入 `param_label`）。
+- SEM 图像增强页的步骤设置改用 `PrepForm`（`ui/sem/process_panel.py` 的 `_step_form()`）；控件、顺序、步长、小数位、单位与以前一致。
+- `ui/quick_prep.py`：`QUICK_PREP_OPS` 删除，`QuickPrepStrip(ops, parent)` 由模块传入按钮列表；SEM 的列表是 `ui/sem/common.py` 的 `SEM_QUICK_PREP_OPS`（内容不变）。
+- 验收：
+  - 截图：SEM 打开示例图 → 图像增强页（一键预处理）→ 专家模式加 6 个步骤（去噪、背景校平、反卷积、逐行校平、多尺度融合、对比度）逐个选中 → 打开一键降噪，中英文各 14 张。中文 14 张改前改后逐像素相同；英文 13 张逐像素相同，1 张只差状态栏上限时消失的“Processing done”提示（截图时机不同），面板本身相同。
+  - 英文界面检查没有 MISSING；`en.json` 未改（所有标签文字不变）。
+  - 窗口跨文件状态（`test_window_state_shared_across_files_does_not_grow`）SEM 部分改前改后都是 208。
+- 还没做：荧光 ② 页的“校正与复原”仍用自己的表单（`ui/fluo/prep_panel.py`），参数（PSF 来源、物镜等）还没登记到目录；液滴也还没接。两者接入时在 `CATALOG` 里加条目、`modules` 加上模块名即可，SEM 的条目不用动。
 
 ## 7. 风险与需要拍板的事
 

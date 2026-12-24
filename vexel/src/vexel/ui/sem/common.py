@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,7 @@ from qtpy.QtCore import QEvent, QObject, Qt, Signal
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QScrollArea, QSpinBox, QWidget
 
 from vexel.i18n import tr
+from vexel.ui.prep_form import param_label  # the SEM panels import it from here too
 from vexel.ui.workflow import (
     TAB_3D,
     TAB_AUTO,
@@ -117,19 +117,14 @@ class _CalibrateJob(QObject):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
 
-_UNITS = {"像素": " 像素", "px": " px", "行": " 行", "lines": " lines", "倍": " ×", "times": " ×",
-          "标准差": " SD", "standard deviations": " SD"}  # fmt: skip
-_UNIT_RE = re.compile(r"^(.*?)\s*[（(]([^（）()]+)[）)]$")
-
-
-def param_label(prm: Any) -> tuple[str, str]:
-    """A parameter's label in the interface language and its unit for inside the box: "最小直径
-    （像素）" gives ("最小直径", " 像素"); labels without a plain unit come back whole."""
-    text = tr(prm.label)
-    m = _UNIT_RE.match(text)
-    if m and prm.kind in ("int", "float") and m.group(2).strip() in _UNITS:
-        return m.group(1), _UNITS[m.group(2).strip()]
-    return text, ""
+# the SEM 图像增强 page's one-click buttons (ui/quick_prep.QuickPrepStrip): (step, label, tooltip)
+SEM_QUICK_PREP_OPS: tuple[tuple[str, str, str], ...] = (
+    ("destripe", "去条纹", "抑制扫描线水平条纹与帘幕伪影"),
+    ("background", "均一化/去背景", "扣除低频光照与背景漂移"),
+    ("denoise", "平滑降噪", "抑制散粒噪声并保留主要结构边界"),
+    ("multiscale_fusion", "多尺度融合", "融合细、中、粗三个尺度的局部对比度，弱对比度、亮度不均的图在分割前更清楚；只用于分割，手动测量仍用校正后的图"),
+    ("deconvolve", "反卷积", "按电子束斑的模糊去卷积，紧贴的颗粒分开、边缘变锐；只用于分割，手动测量仍用校正后的图"),
+)  # the last two change grey levels: they feed segmentation (process.Result.seg), not the manual grey-level tools
 
 
 def _param_widget(prm: Any, value: Any) -> Any:

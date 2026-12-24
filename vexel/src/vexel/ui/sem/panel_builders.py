@@ -54,6 +54,7 @@ from vexel.ui.sem.common import (
     ROI_OTHER,
     ROI_SELECTED,
     SAM_STEP,
+    SEM_QUICK_PREP_OPS,
     SLOW,
     SOURCES,
     STATE_COLOURS,
@@ -617,7 +618,7 @@ class SemPanelBuildersMixin:
                                                            "校正（去条纹、均一化、降噪）作用于整张图，手动测量和所有分割都用校正后的图；多尺度融合、反卷积只用于分割（改变灰度值，手动测量不用）。"
                                                            "分割总是在这里处理后的图上进行，再加上所选方法自己的预处理。\n"
                                                            "荷电最有效的办法在采集端（降低电压、缩短驻留时间、交错扫描、镀膜）；软件处理只是补救。")[0])  # fmt: skip
-        self.quick_prep = QuickPrepStrip(self)
+        self.quick_prep = QuickPrepStrip(SEM_QUICK_PREP_OPS, self)
         self.quick_prep.toggled_op.connect(self._toggle_quick_prep)
         self.quick_prep.compare_toggled.connect(self.toggle_compare_split)
         v.addWidget(self.quick_prep)

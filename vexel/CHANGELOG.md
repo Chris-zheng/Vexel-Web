@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**For testers**
+- 荧光细胞 ③ 分析 → ✦ 用文字描述 now suggests workflows without a sentence. One line shows what the file settles (channels and their roles, z-stack, pixel size, optics). Below it are up to 3 workflows the channels can run, each with reasons you can check (for example "有 Calcein 和 PI 两个通道"). Clicking one fills in its settings without running it. When the rules cannot tell, one multiple-choice question is asked. Workflows the image cannot run are listed with what is missing (no live/dead dyes, fewer than two markers …) and their icons still work. With channels named only C1/C2, the roles are marked as guesses. With 分析用 → 三维, spots, colocalisation and live/dead are listed as not available in 3D (the default, the maximum projection, runs all of them). A sentence still decides; when it asks for something the channels cannot do, that is said.
+- Each suggestion and the workflow finally chosen are logged on this computer (`~/.vexel/suggestions.jsonl`: channel names and count, z planes, suggestions and reasons, the choice and whether a question was asked; no images, no file paths), to measure how often the suggestions are right. Off in 偏好设置 → 工作流 → 建议记录.
+
+**Development**
+- `vexel.packs.fluo.suggest` (Qt-free rule layer: `suggest`, `channel_roles`, `facts`; reuses `goal.workflow_from_words` and the dye patterns in `analysis`), `vexel.core.suggestion_log` (shared by all modules: `append`, `read`, `enabled`), `ui/fluo/suggest_panel.py`. Design: `docs/eval_ai_workflow_suggestion.md` section 4. The scores are estimated priors, to be replaced with counts from the log.
+- Preprocessing (P4): the background, denoise and deconvolve settings come from a shared catalog, `vexel.ops.prep.catalog` (`Param`, `Op` with `modules` / `dims` / `bind`, `CATALOG`, `ops_for`, `params_model`); `packs.sem.process` re-exports them and keeps `OPS`. The SEM 图像增强 form is built by the shared `ui/prep_form.py` (`PrepForm`), ready for 荧光 and 液滴 to use. `QuickPrepStrip(ops, parent)` takes each module's quick steps (SEM: `ui.sem.common.SEM_QUICK_PREP_OPS`). Nothing changes in how it looks or what it computes (before/after screenshots of the panel are identical).
+
 ## 0.8.0b6 — sixth 0.8 tester build (2026-12-23)
 
 Everything listed under the UI5–UI9 entries below, plus preprocessing and deconvolution.

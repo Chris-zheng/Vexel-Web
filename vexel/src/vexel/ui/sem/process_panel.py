@@ -11,7 +11,6 @@ from qtpy.QtCore import Qt, QThread, QTimer
 from qtpy.QtGui import QAction, QGuiApplication, QKeySequence
 from qtpy.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -31,7 +30,8 @@ from vexel.ui.preferences import (
     ShortcutCheatSheetDialog,
     resolved_shortcuts,
 )
-from vexel.ui.sem.common import _AutoJob, _inside, _ProcessJob, _set_config, _slow, param_label
+from vexel.ui.prep_form import PrepForm
+from vexel.ui.sem.common import _AutoJob, _inside, _ProcessJob, _set_config, _slow
 from vexel.ui.workflow import TAB_AUTO, TAB_PROCESSING, WorkflowStep
 
 
@@ -633,6 +633,13 @@ class SemProcessMixin:
         if 0 <= i < len(self.ms.processing.steps) and self.ms.processing.steps[i].enabled != on:
             self._edit_processing(lambda p: setattr(p.steps[i], "enabled", on))
 
+    def _step_form(self) -> PrepForm:
+        """The selected step's settings form (``ui/prep_form.py``, shared by every module)."""
+        form = getattr(self, "_prep_form", None)
+        if form is None:
+            form = self._prep_form = PrepForm(self.params_form, on_change=lambda: self._param_timer.start())
+        return form
+
     def _show_params(self) -> None:
         from vexel.packs.sem.process import OPS
 
@@ -644,9 +651,7 @@ class SemProcessMixin:
         if key == self._params_key and (self._param_widgets or len(key) == 1):
             return  # the form already shows this step (and is perhaps being edited)
         self._params_key = key
-        while self.params_form.rowCount():
-            self.params_form.removeRow(0)
-        self._param_widgets = {}
+        self._param_widgets = self._step_form().clear()
         if self.ms is None or not 0 <= row < len(self.ms.processing.steps):
             self.step_help.setText("")
             self._set_buttons()
@@ -656,39 +661,7 @@ class SemProcessMixin:
         if op is None:
             self.step_help.setText(tr(f"未知的处理步骤：{st.op}"))
             return
-        vals = op.resolve(st.params)
-        for prm in op.params:
-            if prm.hidden:
-                continue  # kept in the step's settings (set_step_params merges), not edited here
-            if prm.kind == "choice":
-                w: Any = QComboBox()
-                for value, label in prm.choices:
-                    w.addItem(tr(label), value)
-                w.setCurrentIndex(max(0, [c[0] for c in prm.choices].index(vals[prm.name])))
-                w.currentIndexChanged.connect(lambda _i: self._param_timer.start())
-            elif prm.kind == "bool":
-                w = QCheckBox()
-                w.setChecked(bool(vals[prm.name]))
-                w.toggled.connect(lambda _b: self._param_timer.start())
-            elif prm.kind == "int":
-                w = QSpinBox()
-                w.setRange(int(prm.lo), int(min(prm.hi, 2**31 - 1)))
-                w.setValue(int(vals[prm.name]))
-                w.valueChanged.connect(lambda _x: self._param_timer.start())
-            else:
-                w = QDoubleSpinBox()
-                w.setDecimals(3 if prm.step < 0.1 else 2 if prm.step < 1 else 1)
-                w.setRange(prm.lo, prm.hi)
-                w.setSingleStep(prm.step)
-                w.setValue(float(vals[prm.name]))
-                w.valueChanged.connect(lambda _x: self._param_timer.start())
-            label, unit = param_label(prm)
-            if unit:
-                w.setSuffix(unit)
-            if tr(prm.help):
-                w.setToolTip(tr(prm.help))
-            self._param_widgets[prm.name] = (prm, w)
-            self.params_form.addRow(label, w)
+        self._param_widgets = self._step_form().show(op, op.resolve(st.params))  # shared form (ui/prep_form.py)
         self.step_help.setText(tr(op.help))  # its caution is in the notes below
         self._set_buttons()
 
@@ -696,14 +669,7 @@ class SemProcessMixin:
         row = self.steps.currentRow()
         if self.ms is None or not 0 <= row < len(self.ms.processing.steps) or not self._param_widgets:
             return
-        params: dict[str, Any] = {}
-        for name, (prm, w) in self._param_widgets.items():
-            if prm.kind == "choice":
-                params[name] = w.currentData()
-            elif prm.kind == "bool":
-                params[name] = w.isChecked()
-            else:
-                params[name] = w.value()
+        params = self._step_form().values()
         st = self.ms.processing.steps[row]
         self._params_key = (row, st.op, json.dumps({**st.params, **params}, sort_keys=True))  # keep the form being edited
         self.set_step_params(row, **params)
