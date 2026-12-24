@@ -73,7 +73,7 @@ def release_freed_memory() -> None:
     macOS keeps freed large blocks (every full-size image array is one) for reuse and counts them
     as the app's memory. A 50 MP SEM image run through every measurement then holds 4-6 GB that
     is free, and the peak reaches 6.5 GB; without the cache it is 3.9 GB and the window rests at
-    about 1.5 GB, for 5-10 % more time (measured 2026-12-07, docs/verification_0.8_phase0-2.md
+    about 1.5 GB, for 5-10 % more time (measured 2026-12-07, docs/archive/verification_0.8_phase0-2.md
     2.4). The allocator reads ``MallocLargeCache`` only when the process starts, hence the
     restart. Not inside tests or a running Qt application; ``VEXEL_KEEP_MALLOC_CACHE=1`` keeps it."""
     import os

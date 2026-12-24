@@ -569,7 +569,7 @@ uv run vexel replay my_video.avi -r droplet_basic --speed max      # 不限速�
 
 **输出：** 与 `run` 相同（`summary.json`、`tables/`、`review/`、`report.html`、`provenance.json`），另有 `stream/rolling.csv`（每次滚动统计一行：帧号、收到/处理/丢弃帧数、处理帧率、延迟、各项指标）。报告里多一节“在线回放”：处理速度、丢帧、延迟、滚动曲线（报警处画竖线）和报警列表。`provenance.json` 的 `mode` 为 `stream`。
 
-**速度：** 在 Apple M5 Pro 上不限速回放，512×104 的明场视频约 90 帧/秒，290×116 加细胞计数约 60 帧/秒，768×256 加细胞计数约 38 帧/秒。各送帧速率下的处理速度、丢帧率与一致性见 [第三阶段验收记录](phase3_acceptance.md)。这是软件本身的处理速度，**不含相机读出和传输**，不是端到端延迟。延迟（帧到达到处理完成）只在按帧率回放时记录；开头缓存背景的那些帧不计入。
+**速度：** 在 Apple M5 Pro 上不限速回放，512×104 的明场视频约 90 帧/秒，290×116 加细胞计数约 60 帧/秒，768×256 加细胞计数约 38 帧/秒。各送帧速率下的处理速度、丢帧率与一致性见 [第三阶段验收记录](archive/phase3_acceptance.md)。这是软件本身的处理速度，**不含相机读出和传输**，不是端到端延迟。延迟（帧到达到处理完成）只在按帧率回放时记录；开头缓存背景的那些帧不计入。
 
 **与批式运行的一致性：** 在合成数据和两段真实录像上，流式与批式计到的液滴相同，越线时刻相差不到 0.1 帧，细胞数一致（WSCNet 序列上至少 95% 的液滴相同，差别来自在线估计的背景略有不同），粒径相差在 1% 以内。
 
@@ -663,7 +663,7 @@ uv run vexel plan my_video.avi -g "ddPCR 阳性比例" --run   # 接受方案并
 {"mcpServers": {"vexel": {"command": "uv", "args": ["--directory", "/path/to/Vexel", "run", "vexel", "mcp"]}}}
 ```
 
-验收结果见 [第五阶段验收记录](phase5_acceptance.md)。
+验收结果见 [第五阶段验收记录](archive/phase5_acceptance.md)。
 
 ### 5.8 批量分析与分组统计
 

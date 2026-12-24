@@ -40,7 +40,7 @@ QUALITY = {  # name -> (synthetic training images, epochs when fine-tuning, epoc
 # fine-tuning from a base checkpoint (``train.roi_finetune``: crops from the regions only, half of
 # them on particle boundaries): name -> (epochs, crops per region, time limit in seconds). On a
 # synthetic benchmark this matched or beat the synthetic-mix route in a fifth of the time
-# (docs/progress_0.8_stepC.md, 2026-12-03); without a checkpoint the synthetic-mix route is used,
+# (docs/archive/progress_0.8_stepC.md, 2026-12-03); without a checkpoint the synthetic-mix route is used,
 # because regions alone are too little to train from scratch.
 FINETUNE = {"quick": (24, 16, 240.0), "standard": (60, 32, 600.0)}
 

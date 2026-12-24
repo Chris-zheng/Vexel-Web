@@ -3,7 +3,7 @@
 日期：2026-12-07（2026-12-01 版整理后重写）。
 
 来源：
-- 0.8 计划的各验证门（`docs/plan_0.8.md`、`docs/verification_0.8_phase0-2.md`）；
+- 0.8 计划的各验证门（`docs/plan_0.8.md`、`docs/archive/verification_0.8_phase0-2.md`）；
 - 深度学习平台计划（`docs/plan_dl_platform.md`）；
 - 近几轮的屏幕试用，以及第一次 Modal 实测。
 
