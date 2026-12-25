@@ -654,7 +654,8 @@ def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window,
     w.register_combo.setCurrentIndex(0)
     strip.buttons["fluo_denoise"].click()  # on: Gaussian, the catalog's first method
     strip.buttons["fluo_deconvolve"].click()  # on: Richardson–Lucy; its short form shows
-    assert strip.current == "fluo_deconvolve" and list(strip.form.widgets) == ["decon", "decon_iterations", "psf_source"]
+    assert strip.current == "fluo_deconvolve" and list(strip.form.widgets) == ["decon", "decon_iterations", "decon_fidelity", "decon_sparsity", "psf_source"]
+    assert not strip.form.widgets["decon_fidelity"][1].isVisibleTo(w)  # 稀疏反卷积's own settings: shown for it only
     assert "文件没有记录" in w.psf_label.text()
     strip.form.widgets["decon_iterations"][1].setValue(10)
     w.choose_workflow("cells")  # the workflow's defaults leave the prep steps alone
@@ -889,3 +890,90 @@ def test_suggestions_follow_the_3d_choice(window):
     text = w.suggest_card.excluded.text()
     assert all(n in text for n in ("斑点计数", "共定位", "活/死染色")) and "三维分析暂不支持" in text
     assert not {"spots", "coloc", "viability"} & set(w.suggest_card.buttons)
+
+
+def test_a_file_without_a_pixel_size_gets_one_typed_in_prep(app, tmp_path):
+    """The theoretical PSF of 反卷积 needs the pixel size; a file without one gets it typed under
+    the image line of ② 预处理 (2026-12-25: the message pointed to a field that did not exist)."""
+    from vexel.packs.fluo import record as fr
+    from vexel.ui.fluo_window import FluoWindow
+
+    img, _ = cells_image(192, 8, seed=3)
+    path = tmp_path / "bare.tif"
+    tifffile.imwrite(path, img)  # no calibration
+    w = FluoWindow()
+    w._ask = lambda *_a: True
+    w.show()
+    try:
+        assert w.open_path(path)
+        w.open_step("prep")
+        assert w.img.pixel_size is None and w.pixel_spin.value() == 0 and w.pixel_spin.isVisibleTo(w)
+        assert not w.z_step_spin.isVisibleTo(w)  # a 2D image: no z 间距
+        w.prep_strip.buttons["fluo_deconvolve"].click()
+        assert "需要像素大小" in w.psf_label.text()
+        w.pixel_spin.setValue(0.2)
+        assert w.img.pixel_size == pytest.approx(0.2) and "0.2 µm" in w.image_label.text()
+        assert "需要像素大小" not in w.psf_label.text()
+        w.choose_workflow("cells")
+        assert w.run(wait=True) and any(line.startswith("deconvolution 2D") for line in w.result.prep_log)
+        assert fr.read_info(w.img)["pixel_size"] == pytest.approx(0.2)  # 重新运行 replays with it
+        w.pixel_spin.setValue(0.25)  # a new value: the µm of the last result are wrong
+        assert w.result is None and w.img.pixel_size == pytest.approx(0.25)
+        other = tmp_path / "other.tif"
+        tifffile.imwrite(other, img)
+        assert w.open_path(other) and w.img.pixel_size is None and w.pixel_spin.value() == 0  # another file forgets it
+    finally:
+        w.close()
+
+
+def test_sparse_deconvolution_in_prep(window):
+    """② 反卷积 → 稀疏反卷积: its 保真度 and 稀疏度 show for it only, go into the settings and come back
+    from a record; 运行 records what it did."""
+    from vexel.packs.fluo import analysis as an
+
+    w = window
+    w.open_step("prep")
+    strip = w.prep_strip
+    strip.buttons["fluo_deconvolve"].click()
+    form = strip.form.widgets
+    form["decon"][1].setCurrentIndex(form["decon"][1].findData("sparse"))
+    assert form["decon_fidelity"][1].isVisibleTo(w) and form["decon_sparsity"][1].isVisibleTo(w) and form["decon_iterations"][1].isVisibleTo(w)
+    form["decon_sparsity"][1].setValue(0.05)
+    form["decon_iterations"][1].setValue(8)
+    w.choose_workflow("cells")
+    s = w.current_settings()
+    assert (s.decon, s.decon_fidelity, s.decon_sparsity, s.decon_iterations) == ("sparse", 0.0, 0.05, 8)
+    assert w.run(wait=True) and any(line.startswith("deconvolution 2D: sparse-Hessian") for line in w.result.prep_log)
+    w._prep_from_settings(an.Settings(decon="sparse", decon_fidelity=120.0, decon_sparsity=0.1))
+    s = w.current_settings()
+    assert (s.decon, s.decon_fidelity, s.decon_sparsity) == ("sparse", 120.0, 0.1)
+    form["decon"][1].setCurrentIndex(form["decon"][1].findData("rl"))
+    assert not form["decon_fidelity"][1].isVisibleTo(w)
+
+
+def test_a_cell_on_the_picture_and_its_table_row_pick_each_other(window):
+    w = window
+    w.choose_workflow("positivity")
+    assert w.run(wait=True)
+    res, lab = w.result, w.result.segmentation.cells
+    assert w.cell_table.selectionBehavior() == w.cell_table.SelectionBehavior.SelectRows
+    # a row picked in the table outlines its cell on the picture
+    w.cell_table.selectRow(2)
+    cell = int(res.cells["cell"].iloc[2])
+    assert w._picked_cell == cell and not w.view.selection_item.pixmap().isNull()
+    assert all(not it.path().isEmpty() for it in w.view.selection_border)  # its border, at any zoom
+    # a click on another cell picks its row
+    other = int(res.cells["cell"].iloc[5])
+    ys, xs = np.nonzero(lab == other)
+    w.view.clicked.emit(int(ys[len(ys) // 2]), int(xs[len(xs) // 2]))
+    assert w._picked_cell == other and w.cell_table.selectionModel().selectedRows()[0].row() == 5
+    # the background drops the pick
+    by, bx = np.argwhere(lab == 0)[0]
+    w.view.clicked.emit(int(by), int(bx))
+    assert w._picked_cell is None and not w.cell_table.selectionModel().selectedRows()
+    assert w.view.selection_item.pixmap().isNull() and w.view.selection_border[0].path().isEmpty()
+    # the editing tools keep their clicks
+    w.view.edit_tool = "delete"
+    w.view.clicked.emit(int(ys[0]), int(xs[0]))
+    assert w._picked_cell is None
+    w.view.edit_tool = None

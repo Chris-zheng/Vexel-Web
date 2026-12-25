@@ -840,6 +840,12 @@ class Preset:
     prep: list[dict[str, Any]] = field(default_factory=list)  # Step dicts: op, params, enabled
     help: str = ""
     short: str = ""  # the tile's caption (default: the label before any bracket)
+    tile: str = ""  # the tile it is a method of (another preset's key); "" = a tile of its own
+    variant: str = ""  # its name in that tile's 方法 list
+
+    @property
+    def tile_key(self) -> str:
+        return self.tile or self.key
 
     def steps(self) -> list[Step]:
         return [Step(**s) for s in self.prep]
@@ -857,35 +863,55 @@ PRESETS: dict[str, Preset] = {
         Preset("lines", RECIPES["lines"].label, "lines", prep=[_st("line_level"), _st("destripe", strength=0.8)],
                help="先逐行校平、傅里叶去条纹（去掉扫描条纹），再提取亚像素线边缘"),
         Preset("holes", RECIPES["holes"].label, "holes", prep=[_st("background")], help="先扣除背景的大范围亮度不均，再测孔"),
-        Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background")],
+        Preset("particles", RECIPES["particles"].label, "particles", prep=[_st("background")], variant="灰度阈值",
                help="先扣除背景亮度不均，再按灰度阈值分割，适合分散在基底上、与背景对比分明的颗粒"),
         Preset("particles_edge", "叠压晶体（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
-               prep=[_GAUSS(0.75)],
+               prep=[_GAUSS(0.75)], tile="particles", variant="亮边屏障",
                short="叠压晶体", help="二次电子像中挤在一起、相互压盖的晶体或颗粒，颗粒中心与边一样亮：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并。亮边暗心（中心接近背景或更暗）的颗粒请用“环形颗粒”"),
         Preset("particles_rim", "环形颗粒（亮边暗心）", "particles", params={"separation": "rim", "min_diameter": 12.0},
-               prep=[_st("background")], short="环形颗粒",
+               prep=[_st("background")], short="环形颗粒", tile="particles", variant="环形",
                help="边比中心亮（或暗）的颗粒：空心球、病毒衣壳、负染的囊泡与外泌体。先找出亮（暗）边，补上小缺口，每个被围住的中心向外长到边的外缘；"
                     "相邻颗粒在共用的边中间分开。还给出每个颗粒的内径与壁厚"),
         Preset("particles_spheres", "负染球形颗粒（蛋白笼）", "particles", params={"separation": "spheres", "min_diameter": 20.0, "smooth": 0.0},
-               short="球形颗粒",
+               short="球形颗粒", tile="particles", variant="球形匹配",
                help="负染 TEM/STEM 中紧密排列、大小相近的球形颗粒：封装蛋白（encapsulin）、铁蛋白、病毒样颗粒。按颗粒挑选的做法："
                     "在亮壳的脊线上用不同半径的圆环匹配找中心，壳比中心和外侧染料亮才算，颗粒间被围住的空隙不算，再沿每个颗粒的壳外缘描出轮廓。"
                     "填上“典型直径”最准"),
         Preset("pores", RECIPES["pores"].label, "pores", prep=[_st("background")]),
         Preset("fibres", RECIPES["fibres"].label, "fibres", prep=[_st("background")]),
         Preset("traces", RECIPES["traces"].label, "traces", prep=[_st("background")]),
-        Preset("layers", RECIPES["layers"].label, "layers", prep=[_GAUSS(0.8)]),
+        Preset("layers", RECIPES["layers"].label, "layers", prep=[_GAUSS(0.8)], variant="标准"),
         Preset("layers_curved", "弯曲、弱对比的层", "layers", params={"geometry": "curved", "orientation": "auto"},
                prep=[_st("local_contrast", window=24.0, clip=2.6, blend=0.9), _GAUSS(1.0)],
-               short="弯曲层", help="弯曲、明暗不均、噪声大的层：先做局部对比度归一化与去噪，再沿层的走向拉平后测厚度"),
+               short="弯曲层", tile="layers", variant="弯曲、弱对比", help="弯曲、明暗不均、噪声大的层：先做局部对比度归一化与去噪，再沿层的走向拉平后测厚度"),
         Preset("profile", RECIPES["profile"].label, "profile"),
-        Preset("nested", RECIPES["nested"].label, "nested", prep=[_GAUSS(1.0)]),
+        Preset("nested", RECIPES["nested"].label, "nested", prep=[_GAUSS(1.0)], variant="膜线围成"),
         Preset("nested_cell", "细胞 → 细胞核", "nested", params={"parent": "ring", "child_method": "robust", "min_diameter": 40.0, "child_max": 0.65},
                prep=[_GAUSS(1.0)],
-               short="细胞与核", help="三段式：先沿暗色膜环找出细胞外边界，再只在每个细胞内部（避开膜环）分割比细胞质明显更暗的细胞核，最后给出核/细胞面积比"),
+               short="细胞与核", tile="nested", variant="大细胞与核", help="三段式：先沿暗色膜环找出细胞外边界，再只在每个细胞内部（避开膜环）分割比细胞质明显更暗的细胞核，最后给出核/细胞面积比"),
         Preset("tip", RECIPES["tip"].label, "tip"),
     ]
 }  # fmt: skip
+
+
+
+def tile_of(key: str) -> str:
+    """The tile a workflow is shown under: its own key, or the tile it is a method of (颗粒's
+    亮边屏障, 环形 and 球形匹配; 截面层厚's 弯曲、弱对比; 嵌套区域's 大细胞与核). Old keys in records,
+    batch recipes and suggestions stay valid workflows; only the tiles are fewer."""
+    pr = PRESETS.get(key)
+    return pr.tile_key if pr is not None else key
+
+
+def tiles() -> list[str]:
+    """The workflow tiles, in order: the presets that are not a method of another tile."""
+    return [k for k, p in PRESETS.items() if not p.tile]
+
+
+def variants(tile: str) -> list[str]:
+    """A tile's methods (preset keys), the tile's own preset first; one entry when it has none."""
+    return [k for k, p in PRESETS.items() if p.tile_key == tile]
+
 
 # settings that matter only for some values of another setting: recipe -> {setting: (controlling setting, values)}
 DEPENDS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
@@ -1040,4 +1066,4 @@ def objects_table(analyses: list[Analysis], unit: str, f: float) -> pd.DataFrame
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "DEPENDS", "PRESETS", "relevant", "RECIPES", "Preset", "preprocess", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]
+__all__ = ["CLASS_COLOURS", "CLASS_NAMES", "DEPENDS", "PRESETS", "tile_of", "tiles", "variants", "relevant", "RECIPES", "Preset", "preprocess", "Analysis", "AnalysisSpec", "Recipe", "objects_table", "region_of", "run", "summary_table"]

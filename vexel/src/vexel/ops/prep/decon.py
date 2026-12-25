@@ -176,8 +176,12 @@ def richardson_lucy(image: np.ndarray, psf: np.ndarray, iterations: int = 30, *,
         x = np.full(g.shape, start, dtype) if support is None else np.zeros(g.shape, dtype)
         if support is not None:
             x[g.region] = start
+    # the blurred estimate is kept above a floor: where the estimate has gone to 0 (dark regions of
+    # an offset-subtracted image) the FFT's rounding makes it slightly negative, and dividing by it
+    # sent the iteration to ±inf (2026-12-25)
+    floor = max(float(eps), 1e-6 * float(g.data.mean()))
     for _ in range(int(iterations)):
-        ratio = g.data / (conv(x, H) + eps)
+        ratio = g.data / np.maximum(conv(x, H), floor)
         if fit is not None:
             ratio *= fit
         corr = conv(ratio, Hc)
@@ -186,6 +190,7 @@ def richardson_lucy(image: np.ndarray, psf: np.ndarray, iterations: int = 30, *,
         if tv > 0:
             corr /= np.maximum(1.0 - tv * _tv_divergence(x, spacing), 0.1)
         x *= corr
+        np.maximum(x, 0, out=x)  # light is not negative (rounding can make it so)
         if support is not None:
             x *= support
     return np.ascontiguousarray(x[g.region], dtype=dtype)

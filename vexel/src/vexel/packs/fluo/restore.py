@@ -28,12 +28,12 @@ from vexel.ops.prep import noise as _noise
 from vexel.ops.prep import psf as _psf
 from vexel.packs.fluo.io import FluoImage, read_optics, wavelength_of
 
-DECON_METHODS = ("none", "rl", "wiener")
+DECON_METHODS = ("none", "rl", "wiener", "sparse")
 DENOISE_METHODS = ("none", "gaussian", "median", "nlm")
 PSF_SOURCES = ("theoretical", "file")
 RL_PAD = (1.0, 0.5, 0.5)  # stacks are mirrored a kernel outward in z, half a kernel in y and x (decon.richardson_lucy)
-NO_PIXEL = "理论 PSF 需要像素大小：请在图像信息里填写像素大小，或改用 PSF 文件"
-NO_Z_STEP = "理论 PSF 需要 z 间距：这个 z-stack 没有记录层间距，请改用 PSF 文件"
+NO_PIXEL = "理论 PSF 需要像素大小：请在 ② 预处理 上方的“像素”里填写，或改用 PSF 文件"
+NO_Z_STEP = "理论 PSF 需要 z 间距：请在 ② 预处理 上方的“z 间距”里填写，或改用 PSF 文件"
 
 
 def needed(s: Any) -> bool:
@@ -370,8 +370,15 @@ def _denoise(a: np.ndarray, method: str, strength: float) -> np.ndarray:
 
 
 def _deconvolve(a: np.ndarray, k: np.ndarray, method: str, iterations: int, tv: float,
-                spacing: tuple[float, ...] | None = None) -> np.ndarray:  # fmt: skip
+                spacing: tuple[float, ...] | None = None, s: Any = None) -> np.ndarray:  # fmt: skip
     a = np.maximum(np.asarray(a, np.float32), 0)
+    if method == "sparse":
+        from vexel.ops.prep import sparse as _sparse
+
+        g = _sparse.sparse_hessian(a, fidelity=float(getattr(s, "decon_fidelity", 0.0)), sparsity=float(getattr(s, "decon_sparsity", 0.02)),
+                                   iterations=int(getattr(s, "decon_sparse_iterations", 50)),
+                                   z_continuity=float(getattr(s, "decon_z_continuity", 1.0)))  # fmt: skip
+        return _decon.richardson_lucy(g, k, iterations, edges="reflect", tv=tv, pad=RL_PAD if a.ndim == 3 else 1.0, spacing=spacing)
     if method == "rl":
         return _decon.richardson_lucy(a, k, iterations, edges="reflect", tv=tv, pad=RL_PAD if a.ndim == 3 else 1.0, spacing=spacing)
     # Wiener: the regularisation from the noise relative to the signal's range (as the SEM option)
@@ -398,14 +405,19 @@ def restore(data: np.ndarray, img: FluoImage, s: Any, log: list[str] | None = No
         a = _denoise(np.asarray(data[c], np.float32), den, strength)
         if method != "none":
             k, where = channel_psf(img, c, s, a.ndim, a.shape)
-            a = _deconvolve(a, k, method, iters, tv, spacing=z_sp)
+            a = _deconvolve(a, k, method, iters, tv, spacing=z_sp, s=s)
             lines.append(f"{img.names[c]}: {where}")
         out[c] = a
     if log is not None:
         if den != "none":
             log.append(f"denoise {den} (strength {strength:g})")
         if method != "none":
-            what = f"Richardson-Lucy {iters} iterations" + (f", TV {tv:g}" if tv > 0 else "") if method == "rl" else "Wiener"
+            what = f"Richardson-Lucy {iters} iterations" + (f", TV {tv:g}" if tv > 0 else "") if method in ("rl", "sparse") else "Wiener"
+            if method == "sparse":
+                fid = float(getattr(s, "decon_fidelity", 0.0))
+                what = (f"sparse-Hessian (fidelity {fid:g}" if fid else "sparse-Hessian (fidelity from the noise") + \
+                    f", sparsity {float(getattr(s, 'decon_sparsity', 0.02)):g}, {int(getattr(s, 'decon_sparse_iterations', 50))} iterations" + \
+                    (f", z continuity {float(getattr(s, 'decon_z_continuity', 1.0)):g}" if out.ndim == 4 else "") + "), then " + what
             log.append(f"deconvolution {'3D' if out.ndim == 4 else '2D'}: {what}; " + "; ".join(lines))
     return out
 

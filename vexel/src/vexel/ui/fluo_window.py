@@ -65,6 +65,8 @@ from vexel.ui.fluo import (
 )
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
 from vexel.ui.info import InfoButton
+from vexel.ui.fluo.cell_pick import FluoCellPickMixin
+from vexel.ui.fluo.calibration import FluoCalibrationMixin
 from vexel.ui.fluo.opening import FluoOpenMixin
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.task_bar import TaskBar
@@ -75,7 +77,9 @@ from vexel.ui.widgets import add_choice, heading, muted
 @session_properties
 class FluoWindow(
     FluoOpenMixin,  # a big file's digest on a thread; audit entries wait for it
+    FluoCalibrationMixin,  # 像素 / z 间距 typed for a file without them
     AuditQcMixin,
+    FluoCellPickMixin,  # a cell on the picture and its row in the table, picked together
     FluoTimeLapseMixin,
     FluoPrepMixin,
     FluoChannelMixin,
@@ -343,6 +347,7 @@ class FluoWindow(
         self.image_label = muted("")
         self.image_label.setWordWrap(True)
         pl.addWidget(self.image_label)
+        pl.addWidget(self._build_calibration_row())
         self.analyse_row = QWidget()  # a z-stack: what the analysis measures
         arow = QHBoxLayout(self.analyse_row)
         arow.setContentsMargins(0, 0, 0, 0)
@@ -534,6 +539,7 @@ class FluoWindow(
         self.cell_table.setMinimumHeight(220)
         self.cell_table.verticalHeader().setVisible(False)
         pl.addWidget(self.cell_table)
+        self._build_cell_pick()
         # report: the exports (also in 文件)
         pl = pages["report"]
         self.report_step = ExportStep("HTML 报告：通道预览、质控提示、汇总和审计记录，浏览器打开，可以打印成 PDF。"
@@ -585,7 +591,7 @@ class FluoWindow(
         return True
 
     def set_image(self, img: FluoImage, path: str = "") -> None:
-        self.img = img
+        self.img = img = self._new_file_calibration(img, path)
         self._shell_show_image(True)
         self.path = path
         self._setup_z(img)
@@ -599,13 +605,8 @@ class FluoWindow(
         self._build_channel_rows()
         self._fill_channel_combos()
         self._suggest_new_image()
-        px = f"{img.pixel_size:.4g} µm" if img.pixel_size else tr("未标定")
         self.view.set_pixel_size(img.pixel_size)
-        if img.stack is not None:
-            z = tr(f"，{img.z_planes} 层 z-stack") + (tr(f"（z 间距 {img.z_step:.3g} µm）") if img.z_step else " · " + tr("z 间距未知"))
-        else:
-            z = tr(f"，{img.z_planes} 层 z 最大投影") if img.z_planes > 1 else ""
-        self.image_label.setText(tr(f"{img.shape[1]} × {img.shape[0]} 像素，{img.n_channels} 个通道，像素 {px}") + z)
+        self._show_image_info()
         self.setWindowTitle(tr("Vexel · 荧光细胞") + (f" — {Path(path).name}" if path else ""))
         self._refresh_display()
         self._audit(
@@ -622,6 +623,10 @@ class FluoWindow(
             return
         self.open_step("analysis")
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
+    def _show_image_info(self) -> None:
+        self.image_label.setText(self.image_info_text())
+        self._fill_calibration()
+
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self._stop_run()
         self._settle_digests(wait=True)  # audit entries still waiting for a digest are written

@@ -65,9 +65,13 @@ class Settings:
     flat_path: str | None = None  # a measured flat-field image (one channel for all, or one per channel)
     denoise: str = "none"  # none, gaussian, median, nlm (before deconvolution; for segmentation)
     denoise_strength: float = 1.0
-    decon: str = "none"  # none, rl (Richardson-Lucy), wiener; a z-stack in 3D before projection
-    decon_iterations: int = 30
+    decon: str = "none"  # none, rl (Richardson-Lucy), wiener, sparse (sparse-Hessian, then Richardson-Lucy); a z-stack in 3D before projection
+    decon_iterations: int = 30  # Richardson-Lucy's (also after the sparse step)
     decon_tv: float = 0.0  # total-variation regularisation of Richardson-Lucy (0: none; 0.001-0.01 typical)
+    decon_fidelity: float = 0.0  # sparse: how closely the reconstruction follows the image (0: from its noise)
+    decon_sparsity: float = 0.02  # sparse: the ℓ1 weight relative to the fidelity (0: Hessian only)
+    decon_sparse_iterations: int = 50  # sparse: split Bregman iterations of the Hessian step
+    decon_z_continuity: float = 1.0  # sparse, z-stack: the weight of continuity along z
     psf_source: str = "theoretical"  # theoretical (from the optics) or file (psf_path)
     psf_path: str | None = None
     na: float | None = None  # optics overrides for the theoretical PSF (None: from the file's metadata)

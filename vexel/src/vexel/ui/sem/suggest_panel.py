@@ -44,6 +44,13 @@ class SemSuggestMixin:
         layout.addWidget(self.suggest_card)
         return self.suggest_card
 
+    def _offered_workflows(self) -> list[str]:
+        """Every workflow the window offers: its tiles' and their methods (颗粒's 环形, …)."""
+        from vexel.packs.sem.analysis import tile_of
+
+        keys = [self.recipe.itemData(i) for i in range(self.recipe.count())]
+        return [k for k in keys if tile_of(k) in self.recipe_tile]
+
     def _recognising(self) -> bool:
         return any(t.isRunning() and j.token == self._rec_token for t, j in getattr(self, "_rec_jobs", ()))
 
@@ -62,7 +69,7 @@ class SemSuggestMixin:
                 return None
         self._suggest_waiting = None
         meta = (getattr(self.cal, "metadata", None) or {}) if self.cal is not None else {}
-        s = sg.from_plan(self._rec_plan, text, available=list(self.recipe_tile), cal=self.cal, meta=meta)
+        s = sg.from_plan(self._rec_plan, text, available=self._offered_workflows(), cal=self.cal, meta=meta)
         self.suggestion = s
         self.suggest_card.show_suggestions(s, self.recipe.currentData() if self._method_chosen else None)
         self._suggest_tracker().offered(id(self.image), sg.log_record(s, getattr(self._rec_plan, "fingerprint", None), self.cal, meta))

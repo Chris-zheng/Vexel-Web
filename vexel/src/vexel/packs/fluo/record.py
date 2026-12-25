@@ -48,6 +48,7 @@ def read_info(img: FluoImage) -> dict[str, Any]:
         "series": int(meta.get("series") or 0),
         "timepoint": int(img.timepoint),
         "pixel_size": img.pixel_size,
+        "z_step": img.z_step,
         "names": list(img.names),
     }
 
@@ -177,7 +178,7 @@ def replay(record_path: str | Path, *, image: str | Path | None = None, flat: st
     if not path.exists():
         raise FileNotFoundError(f"{path}: the image of this record (give its new place with --image)")
     r = rec.get("read") or {}
-    img = read(path, projection=r.get("projection") or "max", pixel_size=r.get("pixel_size"),
+    img = read(path, projection=r.get("projection") or "max", pixel_size=r.get("pixel_size"), z_step=r.get("z_step"),
                series=int(r.get("series") or 0), scene=r.get("scene"), timepoint=int(r.get("timepoint") or 0))  # fmt: skip
     names = r.get("names")
     if names and len(names) == img.n_channels:

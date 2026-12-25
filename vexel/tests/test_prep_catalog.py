@@ -84,6 +84,7 @@ def test_fluo_entries_are_the_analysis_settings():
     s = an.Settings()
     params = {p.name: p for o in ops for p in o.params}
     assert set(params) == {"denoise", "denoise_strength", "decon", "decon_iterations", "decon_tv", "psf_source",
+                           "decon_fidelity", "decon_sparsity", "decon_sparse_iterations", "decon_z_continuity",
                            "background_method", "background_radius"}  # fmt: skip
     for name, p in params.items():
         want = 0.0 if name == "background_radius" else getattr(s, name)  # 0 in the form = None (自动) in Settings
@@ -91,7 +92,9 @@ def test_fluo_entries_are_the_analysis_settings():
     choices = {n: tuple(c[0] for c in params[n].choices) for n in ("denoise", "decon", "psf_source")}
     assert choices == {"denoise": rs.DENOISE_METHODS, "decon": rs.DECON_METHODS, "psf_source": rs.PSF_SOURCES}
     assert [c[0] for c in params["background_method"].choices] == ["rolling_ball", "tophat", "gaussian"]
-    assert params["decon_tv"].hidden and not any(p.hidden for n, p in params.items() if n != "decon_tv")
+    hidden = {"decon_tv", "decon_sparse_iterations", "decon_z_continuity"}
+    assert all(params[n].hidden for n in hidden) and not any(p.hidden for n, p in params.items() if n not in hidden)
+    assert params["decon_fidelity"].when == ("decon", ("sparse",)) and params["decon_iterations"].when == ("decon", ("rl", "sparse"))
     assert params["decon_iterations"].unit == "次"
     # the steps switched on and off by a setting (their button): off is the "关" value
     assert catalog.CATALOG["fluo_denoise"].switch == ("denoise", "none", "gaussian")
@@ -126,12 +129,12 @@ def test_prep_form_inputs_without_a_layout(app):
     combo = d["denoise"][1]
     assert [combo.itemData(i) for i in range(combo.count())] == ["none", "gaussian", "median", "nlm"] and combo.currentData() == "none"
     w = dec.inputs(CATALOG["fluo_deconvolve"])
-    assert list(w) == ["decon", "decon_iterations", "psf_source"]  # decon_tv: hidden
+    assert list(w) == ["decon", "decon_iterations", "decon_fidelity", "decon_sparsity", "psf_source"]  # decon_tv: hidden
     it = w["decon_iterations"][1]
     assert (it.minimum(), it.maximum(), it.value(), it.suffix()) == (1, 200, 30, tr(" 次"))
     assert "PSF" in w["psf_source"][1].toolTip()
     dec.set_values({"decon": "rl", "decon_iterations": 55, "psf_source": "file", "decon_tv": 0.01, "na": 1.4})
-    assert dec.values() == {"decon": "rl", "decon_iterations": 55, "psf_source": "file"}
+    assert dec.values() == {"decon": "rl", "decon_iterations": 55, "psf_source": "file", "decon_fidelity": 0.0, "decon_sparsity": 0.02}
     den.set_values({"denoise": "unknown", "denoise_strength": 3})
     assert den.values() == {"denoise": "none", "denoise_strength": 3.0}
     assert den.layout is None and den.clear() == {}

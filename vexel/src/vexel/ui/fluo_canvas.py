@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt, Signal
-from qtpy.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap, QTransform
+from qtpy.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from qtpy.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPixmapItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
 
 from vexel.i18n import tr
@@ -162,6 +162,14 @@ class FluoView(ImageCanvas):
         self.selection_item = QGraphicsPixmapItem()  # the cell picked while editing (merge: the first one)
         self.selection_item.setZValue(4)
         self.scene().addItem(self.selection_item)
+        self.selection_border = []  # the picked cell's border: a wide soft glow under a solid line
+        for colour, width in ((QColor(250, 204, 21, 150), 7.0), (QColor("#facc15"), 2.4)):
+            pen = QPen(colour, width)
+            pen.setCosmetic(True)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            it = self.scene().addPath(QPainterPath(), pen)
+            it.setZValue(4.5)
+            self.selection_border.append(it)
         self.tile_size: tuple[int, int] | None = None  # (h, w) of one tile in the side-by-side view
         self.tile_corners: list[tuple[int, int]] = []
         self._tile_items: list[Any] = []  # outline copies and labels on the other tiles
@@ -488,9 +496,10 @@ class FluoView(ImageCanvas):
 
     def _apply_visibility(self) -> None:
         op = self.overlay_opacity
+        picked = self.edit_tool is None and not self.selection_border[0].path().isEmpty()
         for it in (self.cells_item, self.nuclei_item):
             it.setVisible(self.show_outlines and self.overlays_allowed)
-            it.setOpacity(op)
+            it.setOpacity(op * (0.35 if picked else 1.0))  # a picked cell: the others dimmed, as in SEM
         for it in self.spot_items:
             it.setVisible(self.show_spots and self.overlays_allowed)
             it.setOpacity(op)
@@ -513,24 +522,39 @@ class FluoView(ImageCanvas):
         draw an outline (添加); dragging no longer moves the picture (scroll bars and the wheel do)."""
         self.edit_tool = tool
         self._clear_draft()
+        self._apply_visibility()  # editing: no dimming around the picked cell
         self.setDragMode(QGraphicsView.DragMode.NoDrag if tool in ("split", "add", "length", "region") else QGraphicsView.DragMode.ScrollHandDrag)
         if tool != "length":
             self.show_length(None)
         self.viewport().setCursor(Qt.CursorShape.CrossCursor if tool else Qt.CursorShape.OpenHandCursor)
 
     def set_selection(self, mask: np.ndarray | None) -> None:
-        """Highlight these pixels (a picked cell); None clears. Only the box around them is drawn."""
+        """Highlight these pixels (a picked cell); None clears: a light fill and a glowing border
+        that keeps its width on screen at any zoom. Only the box around them is drawn."""
+        from skimage.measure import find_contours
+
         rows = np.flatnonzero(mask.any(axis=1)) if mask is not None else np.empty(0)
         if rows.size == 0:
             self.selection_item.setPixmap(QPixmap())
+            for it in self.selection_border:
+                it.setPath(QPainterPath())
+            self._apply_visibility()
             return
         cols = np.flatnonzero(mask[rows[0] : rows[-1] + 1].any(axis=0))
         y0, y1, x0, x1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
         sub = mask[y0:y1, x0:x1]
         rgba = np.zeros(sub.shape + (4,), np.uint8)
-        rgba[sub] = (250, 204, 21, 110)
+        rgba[sub] = (250, 204, 21, 80)
         self.selection_item.setPixmap(QPixmap.fromImage(_qimage(rgba)))
         self.selection_item.setPos(x0, y0)
+        path = QPainterPath()
+        for c in find_contours(np.pad(sub, 1).astype(np.uint8), 0.5):  # (row, col) around the pixels' edges
+            path.moveTo(c[0, 1] + x0 - 0.5, c[0, 0] + y0 - 0.5)
+            for yy, xx in c[1:]:
+                path.lineTo(xx + x0 - 0.5, yy + y0 - 0.5)
+        for it in self.selection_border:
+            it.setPath(path)
+        self._apply_visibility()
 
     def _clear_draft(self) -> None:
         self._draft = []

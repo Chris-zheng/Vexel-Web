@@ -349,6 +349,24 @@ def test_droplet_offers_the_saved_run_when_the_recording_is_opened_again(app, tm
 # -- 1, 5, 7: the panels ------------------------------------------------------------------------------------
 
 
+def _report_squeezed_rows(side, module: str, step: str) -> None:
+    """A page whose rows need more width than the panel has is squeezed to fit (``page_scroll``);
+    name those rows in the warnings summary, so a platform with wider fonts (Windows CI) shows which."""
+    import warnings
+
+    from qtpy.QtWidgets import QScrollArea
+
+    for scroll in side.findChildren(QScrollArea):
+        page = scroll.widget()
+        if not scroll.isVisible() or page is None or page.layout() is None:
+            continue
+        need = page.layout().minimumSize().width()
+        if need > page.width():
+            rows = sorted(((c.minimumSizeHint().width(), type(c).__name__, c.objectName())
+                           for c in page.children() if hasattr(c, "isVisible") and c.isVisible()), reverse=True)[:4]  # fmt: skip
+            warnings.warn(f"{module} {step}: page needs {need} px, has {page.width()}; widest rows {rows}", stacklevel=2)
+
+
 @pytest.mark.parametrize("module", MODULES)
 @pytest.mark.parametrize("width", [1440, 1100])
 def test_step_panel_meets_the_image_and_keeps_everything_inside(app, tmp_path, module, width):
@@ -376,6 +394,7 @@ def test_step_panel_meets_the_image_and_keeps_everything_inside(app, tmp_path, m
         else:
             w.open_step(step)
         _settle(app)
+        _report_squeezed_rows(side, module, step)
         right = x0(side) + side.width()
         for c in [c for kind in (QLabel, QAbstractButton, QLineEdit) for c in side.findChildren(kind)]:
             if c.isVisible() and c.width() > 0 and c.window() is w:

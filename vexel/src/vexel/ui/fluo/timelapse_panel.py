@@ -114,10 +114,12 @@ class FluoTimeLapseMixin:
         """``t -> FluoImage`` as 运行 would measure it (projection or plane), safe off the UI thread."""
         path, scene, how = str(self.path), self.current_scene(), self.analysis_how()
         colours, names = list(self.img.colours), list(self.img.names)
+        px, z = self.img.pixel_size, self.img.z_step  # as shown: from the file or typed in the window
 
         def frame(t: int) -> FluoImage:
             img = read(path, timepoint=int(t), scene=scene)
             img.colours, img.names = list(colours), list(names)
+            img.pixel_size, img.z_step = px, (z if img.stack is not None or img.z_planes > 1 else None)
             return img.analysed_as(how) if how is not None else img
 
         return frame
@@ -485,6 +487,14 @@ class FluoTimeLapseMixin:
         if self.result is not None:
             lab = tl.track_labels(int(self.result.image.timepoint))
             self.view.set_selection(lab == self._track_pick + 1 if lab is not None and self._track_pick is not None else None)
+
+    def tracking_shown(self: Any) -> bool:
+        """The picture shows a frame of a tracked time-lapse (outlines by track)."""
+        return self.timelapse is not None and self.result is not None and self.result.dims == 2
+
+    def pick_track_at(self: Any, y: int, x: int) -> None:
+        """Pick the track of the cell at (``y``, ``x``) in the frame shown (cell_pick: a table row)."""
+        self.select_track(self.timelapse.track_at(int(self.result.image.timepoint), y, x))
 
     def _picture_clicked(self: Any, y: int, x: int) -> None:
         super()._picture_clicked(y, x)  # type: ignore[misc]

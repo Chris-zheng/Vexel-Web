@@ -309,7 +309,7 @@ class FluoZStackMixin:
         if img is None:
             img = read(self.path, timepoint=int(t_idx), scene=scene)
         self._keep_timepoint(key, img)
-        return img
+        return self._calibrated(img)  # 像素 / z 间距 typed for this file
     def _keep_timepoint(self, key: tuple[str, Any, int], img: FluoImage) -> None:
         """Into the cache, newest last; the oldest go beyond T_CACHE frames or T_CACHE_BYTES."""
         self._t_cache.pop(key, None)
@@ -381,7 +381,7 @@ class FluoZStackMixin:
         if scene is None:
             return
         t_idx = self.t_slider.value() if self.t_slider.isVisible() else 0
-        nxt = read(self.path, scene=scene, timepoint=int(t_idx))
+        nxt = self._calibrated(read(self.path, scene=scene, timepoint=int(t_idx)))
         self.set_image(nxt, self.path)
         self._audit("switch_scene", after={"scene": str(scene)})
 

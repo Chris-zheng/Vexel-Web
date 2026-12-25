@@ -113,6 +113,60 @@ class SemAutoMeasureMixin:
             self._method_chosen = True
         self._show_recipe()
 
+    def _build_variant_row(self, v: Any) -> None:
+        """方法: the chosen tile's methods (颗粒: 灰度阈值, 亮边屏障, 环形, 球形匹配; 截面层厚; 嵌套区域),
+        shown only for a tile that has more than one. Each is a workflow of its own (settings and
+        preprocessing); picking one here is picking that workflow."""
+        self.variant_row = QWidget()
+        h = QHBoxLayout(self.variant_row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(QLabel(tr("方法")))
+        self.variant_combo = QComboBox()
+        self.variant_combo.currentIndexChanged.connect(lambda _i: self._variant_picked())
+        h.addWidget(self.variant_combo, 1)
+        self.variant_row.hide()
+        v.addWidget(self.variant_row)
+
+    def _sync_variants(self, key: str | None) -> None:
+        """方法 lists the methods of ``key``'s tile, with ``key`` selected; hidden for a tile with one."""
+        from vexel.packs.sem.analysis import PRESETS, tile_of, variants
+
+        if not hasattr(self, "variant_combo"):
+            return
+        keys = variants(tile_of(key)) if key and self._method_chosen else []
+        self.variant_combo.blockSignals(True)
+        self.variant_combo.clear()
+        for k in keys:
+            pr = PRESETS[k]
+            self.variant_combo.addItem(tr(pr.variant or pr.label), k)
+            self.variant_combo.setItemData(self.variant_combo.count() - 1, self._preset_help(pr), Qt.ItemDataRole.ToolTipRole)
+        if key in keys:
+            self.variant_combo.setCurrentIndex(keys.index(key))
+        self.variant_combo.blockSignals(False)
+        self.variant_row.setVisible(len(keys) > 1)
+
+    def _variant_picked(self) -> None:
+        key = self.variant_combo.currentData()
+        if key and key != self.recipe.currentData() and not self.choose_method(key):
+            self._sync_variants(self.recipe.currentData())  # "no" to removing the old results: back to it
+
+    def tile_choice(self, tile: str) -> str:
+        """The workflow a click on ``tile`` picks: for 颗粒 the method the particles' appearance
+        points to (the 推荐 tag's, else this image's appearance), otherwise the tile's own."""
+        from vexel.packs.sem.analysis import PRESETS, tile_of
+
+        rec = getattr(self, "recommended", None)
+        if rec in PRESETS and tile_of(rec) == tile:
+            return rec
+        if tile == "particles":
+            from vexel.packs.sem.appearance import recommendation
+
+            app = self._image_appearance()
+            r = recommendation(app) if app else None
+            if r is not None and tile_of(r[0]) == tile:
+                return r[0]
+        return tile
+
     def _add_ai_tile(self) -> None:
         """The last tile: up to three suggestions from the image, or describe the measurement in
         words and AI generates the workflow."""
@@ -614,7 +668,11 @@ class SemAutoMeasureMixin:
             return
         whole = [tr(OPS[s.op].label) for s in self.ms.processing.active() if s.op in OPS and OPS[s.op].role != "display"] if self.ms else []
         own = [tr(OPS[s.op].label) for s in self._prep_steps() if s.enabled and s.op in OPS]
-        steps = ([tr("整图：") + " + ".join(whole)] if whole else []) + own + [tr(RECIPES[pr.recipe].label)]
+        from vexel.packs.sem.analysis import PRESETS, tile_of, variants
+
+        key = self.recipe.currentData()
+        method = tr(PRESETS[key].variant) if key in PRESETS and len(variants(tile_of(key))) > 1 and PRESETS[key].variant else ""
+        steps = ([tr("整图：") + " + ".join(whole)] if whole else []) + own + [tr(RECIPES[pr.recipe].label) + (f" · {method}" if method else "")]
         ad = self._adaptation(self.recipe.currentData()) if self.recipe.currentData() else None
         n = len(ad.changes) if ad is not None else 0
         self.workflow_label.setText(tr("工作流：") + " → ".join(steps) + (tr(f" · 已按这张图调整 {n} 项") if n else ""))
@@ -637,6 +695,7 @@ class SemAutoMeasureMixin:
             for b in self.recipe_tile.values():
                 b.setChecked(False)
             self._tile_group.setExclusive(True)
+        self._sync_variants(None)
         self.clear_live_preview()
         if hasattr(self, "run_btn"):
             self.run_btn.setEnabled(False)
@@ -676,8 +735,10 @@ class SemAutoMeasureMixin:
                 name_old = tr(PRESETS[old].label) if old in PRESETS else old
                 name_new = tr(PRESETS[key].label) if key in PRESETS else key
                 if not self._ask(tr("切换工作流"), tr(f"切换到“{name_new}”会移除“{name_old}”的结果：") + tr("、").join(what) + tr("。继续吗？可以撤销。")):
-                    if old in self.recipe_tile:
-                        self.recipe_tile[old].setChecked(True)
+                    from vexel.packs.sem.analysis import tile_of
+
+                    if tile_of(old) in self.recipe_tile:
+                        self.recipe_tile[tile_of(old)].setChecked(True)
                     return False
                 self.clear_live_preview()
                 if done:
@@ -712,11 +773,15 @@ class SemAutoMeasureMixin:
     def _show_recipe(self) -> None:
         from vexel.packs.sem.analysis import RECIPES
 
+        from vexel.packs.sem.analysis import tile_of
+
         name = self.recipe.currentData()
-        if name not in self.recipe_tile and hasattr(self, "_tile_grid"):
-            self._add_recipe_tile(name)  # a preview method in a record made with it
-        if self._method_chosen and name in self.recipe_tile and not self.recipe_tile[name].isChecked():
-            self.recipe_tile[name].setChecked(True)
+        tile = tile_of(name)  # a method of 颗粒 (环形, …) checks the 颗粒 tile
+        if tile not in self.recipe_tile and hasattr(self, "_tile_grid"):
+            self._add_recipe_tile(tile)  # a preview method in a record made with it
+        if self._method_chosen and tile in self.recipe_tile and not self.recipe_tile[tile].isChecked():
+            self.recipe_tile[tile].setChecked(True)
+        self._sync_variants(name)
         self.run_btn.setEnabled(self._method_chosen)
         pr = self._preset()
         self._shown_preset = pr

@@ -471,7 +471,9 @@ def test_finetune_keeps_the_automatic_result_and_trains_on_kept_deleted_and_adde
 
     w = sem
     w.tabs.setCurrentIndex(TAB_AUTO)
-    w.recipe_tile["particles"].click()
+    w._ask = lambda *_a: True
+    w.recipe_tile["particles"].click()  # 颗粒 picks the method the image's appearance points to; this test is about 灰度阈值
+    w.variant_combo.setCurrentIndex(w.variant_combo.findData("particles"))
     auto = w.run_analysis()
     n_auto_shapes = sum(1 for sh in auto.shapes if sh[0] == "polygon")
     assert w.improve_row.isVisible() and w.finetune_result_btn.isVisible()

@@ -2033,8 +2033,12 @@ def test_sem_presets_show_and_record_their_preprocessing(app, tmp_path, monkeypa
     w.set_seg_mode("preset")
     w.live_on.setChecked(False)
     app.processEvents()
-    assert {"particles_edge", "nested_cell", "layers_curved"} <= set(w.recipe_tile)
-    w.recipe_tile["particles_edge"].click()
+    from vexel.packs.sem.analysis import tiles
+
+    assert set(w.recipe_tile) <= set(tiles()) and "particles_edge" not in w.recipe_tile  # one tile per workflow; methods in 方法
+    w._ask = lambda *_a: True  # a method of the 颗粒 tile: the tile, then 方法
+    w.recipe_tile["particles"].click()
+    w.variant_combo.setCurrentIndex(w.variant_combo.findData("particles_edge"))
     assert w._cur_recipe() == "particles" and w._auto_widgets["separation"][1].currentData() == "edge"
     assert [r[0] for r in w._prep_rows] == ["denoise"] and w.prep_title.isVisible()
     assert "已改" not in w.advanced_btn.text()  # the preset's own values count as defaults
@@ -2096,7 +2100,9 @@ def test_sem_explanations_behind_info_buttons(app, tmp_path, monkeypatch):
     w.advanced_act.setChecked(True)  # parameters (and their ⓘ) are shown in 专家模式
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("preset")
-    w.recipe_tile["particles_edge"].click()
+    w._ask = lambda *_a: True  # a method of the 颗粒 tile: the tile, then 方法
+    w.recipe_tile["particles"].click()
+    w.variant_combo.setCurrentIndex(w.variant_combo.findData("particles_edge"))
     app.processEvents()
 
     def visible_buttons() -> list[InfoButton]:
@@ -2447,7 +2453,9 @@ def test_sem_advanced_mode_and_workflow_adjusted_to_the_image(app, tmp_path, mon
     assert not w.advanced_act.isChecked()  # users by default: models, adjusted workflows, corrections
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.set_seg_mode("preset")
-    w.recipe_tile["particles_edge"].click()
+    w._ask = lambda *_a: True  # a method of the 颗粒 tile: the tile, then 方法
+    w.recipe_tile["particles"].click()
+    w.variant_combo.setCurrentIndex(w.variant_combo.findData("particles_edge"))
     app.processEvents()
     assert not w.auto_box.isVisible() and not w.advanced_btn.isVisible()
     assert w.workflow_label.isVisible() and "→" in w.workflow_label.text()

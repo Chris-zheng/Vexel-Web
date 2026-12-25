@@ -197,7 +197,9 @@ def test_sem_quick_prep_strip_and_preprocessing_summary(app, tmp_path, monkeypat
 
         w.tabs.setCurrentIndex(TAB_AUTO)
         w.set_seg_mode("preset")
-        w.recipe_tile["particles_edge"].click()
+        w._ask = lambda *_a: True  # a method of the 颗粒 tile: the tile, then 方法
+        w.recipe_tile["particles"].click()
+        w.variant_combo.setCurrentIndex(w.variant_combo.findData("particles_edge"))
         app.processEvents()
         text = w.prep_summary.text.text()
         assert "全图" in text and "去噪" in text

@@ -211,11 +211,19 @@ CATALOG: dict[str, Op] = {
            modules=("fluo",), dims=(2, 3), source="vexel.ops.prep.noise.denoise (a stack plane by plane)",
            switch=("denoise", "none", "gaussian")),
         Op("fluo_deconvolve", "反卷积", "prep", None, [
-            Param("decon", "方法", "choice", "none", (("none", "关"), ("rl", "Richardson–Lucy"), ("wiener", "Wiener")),
+            Param("decon", "方法", "choice", "none", (("none", "关"), ("rl", "Richardson–Lucy"), ("wiener", "Wiener"), ("sparse", "稀疏反卷积")),
                   help="反卷积：按显微镜的点扩散函数（PSF）去掉一部分模糊，z-stack 在投影前三维计算；用于分割，测量默认仍用校正后的原图。"
-                       "Richardson–Lucy 迭代计算，结果更好；Wiener 一次算完"),
+                       "Richardson–Lucy 迭代计算；Wiener 一次算完；稀疏反卷积先按结构连续、背景稀疏重建再做 Richardson–Lucy，噪声放大少，较慢"),
             Param("decon_iterations", "迭代次数（次）", "int", 30, lo=1, hi=200, help="Richardson–Lucy 迭代次数：越多越锐利，噪声也越多",
-                  when=("decon", ("rl",))),
+                  when=("decon", ("rl", "sparse"))),
+            Param("decon_fidelity", "保真度", "float", 0.0, lo=0, hi=1000, step=5, zero="自动",
+                  help="重建贴近原图的程度：越小越平滑、去噪越强；0：按图的噪声自动设定", when=("decon", ("sparse",))),
+            Param("decon_sparsity", "稀疏度", "float", 0.02, lo=0, hi=0.5, step=0.01,
+                  help="把暗处的弱信号压向 0 的强度，约为最亮处的比例；噪声大的图可调高，过高会抹掉弱结构；0：不用", when=("decon", ("sparse",))),
+            Param("decon_sparse_iterations", "重建迭代次数", "int", 50, lo=5, hi=500, hidden=True,
+                  help="稀疏重建（Hessian）的迭代次数"),
+            Param("decon_z_continuity", "z 连续性", "float", 1.0, lo=0, hi=10, step=0.1, hidden=True,
+                  help="z-stack：沿 z 方向连续的权重；0：各层独立"),
             # No input on the ② page yet (a new input would change the page): records and batch settings can set it.
             Param("decon_tv", "TV 正则", "float", 0.0, lo=0, hi=1, step=0.001, hidden=True,
                   help="Richardson–Lucy 的全变差正则：抑制噪点和振铃；0：不用；常用 0.001–0.01"),

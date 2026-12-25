@@ -483,6 +483,7 @@ class FluoWorkflowMixin:
             for c, v in enumerate(values[r]):
                 text = f"{v:.4g}" if isinstance(v, (float, np.floating)) else tr(STATE_LABELS[v]) if cols[c] == "state" and v in STATE_LABELS else str(v)
                 self.cell_table.setItem(r, c, QTableWidgetItem(text))
+        self._cells_listed(df["cell"].head(n).to_numpy() if "cell" in df else np.zeros(0, int))
     def _clear_results(self) -> None:
         if self.edit_btn.isChecked():
             self.edit_btn.setChecked(False)
@@ -497,6 +498,7 @@ class FluoWorkflowMixin:
         self._chart_cells(None)
         self.cell_table.setRowCount(0)
         self.cell_table.setColumnCount(0)
+        self._cells_listed(np.zeros(0, int))
         self.notes_label.setText("")
         self.export_act.setEnabled(False)
         if hasattr(self, 'export_html_act'):

@@ -352,7 +352,10 @@ class SemCalibrationMixin:
             elif plan.recipe in PRESETS and sure:
                 self.recommended = plan.recipe
                 why = plan.reasons[:2]
-        self.recipe_tiles.set_recommended(self.recommended, tr("；").join(tr(r) for r in why))  # each reason translated on its own
+        from vexel.packs.sem.analysis import tile_of
+
+        tile = tile_of(self.recommended) if self.recommended else None  # 环形 is tagged on the 颗粒 tile
+        self.recipe_tiles.set_recommended(tile, tr("；").join(tr(r) for r in why))  # each reason translated on its own
         self._recognised(plan)  # the suggestions under 用文字描述 use the same recognition (sem/suggest_panel)
         # only tagged: nothing is selected or previewed until the person picks a method
         return self.recommended

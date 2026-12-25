@@ -564,9 +564,9 @@ def from_array(data: np.ndarray, names: list[str] | None = None, *, pixel_size: 
 
 def read(path: str | Path, *, projection: str = "max", pixel_size: float | None = None,
          bit_depth: int | None = None, series: int = 0, scene: int | str | None = None,
-         timepoint: int = 0) -> FluoImage:  # fmt: skip
+         timepoint: int = 0, z_step: float | None = None) -> FluoImage:  # fmt: skip
     """Read a fluorescence image (see the module docstring). ``pixel_size`` in micrometres
-    overrides the file's calibration; ``bit_depth`` overrides detector significant bits;
+    overrides the file's calibration (``z_step``, micrometres between planes, its z spacing); ``bit_depth`` overrides detector significant bits;
     ``series`` / ``scene`` picks an FOV in multi-series files; ``timepoint`` picks a T frame."""
     path = Path(path)
     if not path.is_file():
@@ -619,6 +619,8 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
         if pixel_size <= 0:
             raise ValueError("pixel size must be positive")
         img.pixel_size = float(pixel_size)
+    if z_step is not None and z_step > 0 and (img.stack is not None or img.z_planes > 1):
+        img.z_step = float(z_step)
     return img
 
 

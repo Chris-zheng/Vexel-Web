@@ -820,11 +820,16 @@ class SemPanelBuildersMixin:
         self.recipe_tiles = RecipeTiles(columns=4)
         self._tile_grid, self._tile_group = self.recipe_tiles.grid, self.recipe_tiles.group
         self.recipe_tile: dict[str, Any] = self.recipe_tiles.tiles
-        self.recipe_tiles.chosen.connect(lambda n: self.choose_method(n))
-        for i in range(self.recipe.count()):
-            self._add_recipe_tile(self.recipe.itemData(i))
+        self.recipe_tiles.chosen.connect(lambda n: self.choose_method(self.tile_choice(n)))
+        from vexel.packs.sem.analysis import tile_of
+
+        for i in range(self.recipe.count()):  # one tile per workflow; a tile's other methods are in 方法 below
+            key = self.recipe.itemData(i)
+            if tile_of(key) == key:
+                self._add_recipe_tile(key)
         v.addWidget(self.recipe_tiles)
         self._add_ai_tile()
+        self._build_variant_row(v)  # 方法: 颗粒's 灰度阈值 / 亮边屏障 / 环形 / 球形匹配, … (sem/auto_measure_panel)
         # describing the workflow in words (the AI tile)
         self.ai_box = DescribeBox(tr("例如：统计亮颗粒的粒径分布，忽略边缘的颗粒"),
                                   tr("识别这张图，按描述选择方法、设置、预处理和区域，先试运行再填到下面；联网时用 AI，离线时按关键词规则"))  # fmt: skip

@@ -198,7 +198,10 @@ class FluoPrepMixin:
             return
         known = set(rs.read_optics(img)["known"])
         lacking = [tr(t) for k, t in (("na", "数值孔径"), ("immersion", "浸没介质"), ("modality", "成像方式")) if k not in known]
-        self.psf_label.setText(tr("物镜参数来自文件") if not lacking else tr("文件没有记录：") + tr("、").join(lacking) + tr("，请核对"))
+        text = tr("物镜参数来自文件") if not lacking else tr("文件没有记录：") + tr("、").join(lacking) + tr("，请核对")
+        if not img.pixel_size:  # the theoretical PSF cannot be made without it
+            text += " · " + tr("需要像素大小：在本页上方的“像素”里填写")
+        self.psf_label.setText(text)
 
     def _prep_changed(self: Any) -> None:
         """Something on ② changed: the preview again, and a result made before is out of date."""
@@ -336,6 +339,11 @@ class FluoPrepMixin:
         s.decon = dec["decon"] if "fluo_deconvolve" in on else "none"
         s.decon_iterations = int(dec["decon_iterations"])
         s.decon_tv = float(dec.get("decon_tv", 0.0))
+        for key in ("decon_fidelity", "decon_sparsity", "decon_z_continuity"):
+            if key in dec:
+                setattr(s, key, float(dec[key]))
+        if "decon_sparse_iterations" in dec:
+            s.decon_sparse_iterations = int(dec["decon_sparse_iterations"])
         s.psf_source = dec["psf_source"]
         s.psf_path = self._psf_path if s.psf_source == "file" else None
         if s.decon != "none" and s.psf_source == "theoretical":  # the optics used, so a batch run makes the same PSF
@@ -375,7 +383,9 @@ class FluoPrepMixin:
             if s.decon != "none":
                 on.add("fluo_deconvolve")
                 dec["decon"] = s.decon
-            dec.update(decon_iterations=int(s.decon_iterations), decon_tv=float(s.decon_tv), psf_source=s.psf_source)
+            dec.update(decon_iterations=int(s.decon_iterations), decon_tv=float(s.decon_tv), psf_source=s.psf_source,
+                       decon_fidelity=float(s.decon_fidelity), decon_sparsity=float(s.decon_sparsity),
+                       decon_sparse_iterations=int(s.decon_sparse_iterations), decon_z_continuity=float(s.decon_z_continuity))  # fmt: skip
             self._prep_vals["fluo_denoise"], self._prep_vals["fluo_deconvolve"] = den, dec
             self._psf_path = s.psf_path
             if s.na:
@@ -439,7 +449,8 @@ class FluoPrepMixin:
         mode = self.z_mode.currentData() if self.img.stack is not None else "max"
         z = self.z_slider.value() if mode == "plane" else -1
         keep = {k: v for k, v in s.to_dict().items() if k not in ("gates", "coloc", "spots", "viability", "region", "method")}
-        return json.dumps([id(self.img), mode, z, keep, self._psf_path], sort_keys=True, default=str)
+        cal = [self.img.pixel_size, self.img.z_step]  # the theoretical PSF changes with them (像素 typed in ②)
+        return json.dumps([id(self.img), mode, z, keep, self._psf_path, cal], sort_keys=True, default=str)
 
     def _schedule_preview(self: Any) -> None:
         if self._preview_wanted():
