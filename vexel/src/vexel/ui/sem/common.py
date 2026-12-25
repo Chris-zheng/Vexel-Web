@@ -12,6 +12,7 @@ from qtpy.QtCore import QEvent, QObject, Qt, Signal
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QScrollArea, QSpinBox, QWidget
 
 from vexel.i18n import tr
+from vexel.ui.widgets import add_choice
 from vexel.ui.prep_form import param_label  # the SEM panels import it from here too
 from vexel.ui.workflow import (
     TAB_3D,
@@ -66,7 +67,7 @@ TOOLS = [
 PREVIEW_RECIPES = ("nested", "traces")
 SYNTHETIC_ONLY = ("lines", "holes", "layers", "profile", "tip", "pores", "fibres")
 CORE_TOOLS = ("pan", "outline", "line", "point")
-EDGE_METHODS = [("threshold", tr("阈值（50% 等）")), ("gradient", tr("最大梯度")), ("peak", tr("亮边峰值"))]
+EDGE_METHODS = [("threshold", tr("阈值 50%")), ("gradient", tr("最大梯度")), ("peak", tr("亮边峰值"))]
 STEPS = [
     (TAB_CALIBRATION, tr("① 标定")),
     (TAB_DATABAR, tr("② 信息栏")),
@@ -150,7 +151,7 @@ def _param_widget(prm: Any, value: Any) -> Any:
         w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         w.setMinimumContentsLength(6)
         for v, label in prm.choices:
-            w.addItem(tr(label), v)
+            add_choice(w, tr(label), v)
         w.setCurrentIndex(max(0, [c[0] for c in prm.choices].index(value)))
     elif prm.kind == "bool":
         w = QCheckBox()

@@ -88,7 +88,7 @@ class SemCalibrationMixin:
             try:
                 ctrl = self.open_pyramid(path)
                 h0, w0 = ctrl.source.base_shape
-                self.file_label.setText(tr(f"{path.name}：{w0}×{h0} 像素（金字塔模式）"))
+                self.file_label.setText(tr(f"{path.name}：{w0}×{h0} 像素 · 金字塔模式"))
                 self.file_label.show()
                 self.say(tr(f"已以多分辨率金字塔模式打开 {path.name}"))
                 self._shell_remember(path)
@@ -196,10 +196,10 @@ class SemCalibrationMixin:
             lines.append(tr(f"比例尺：{cal.scale_bar['length_px']:.1f} 像素") + (f" = {cal.label}" if cal.label else ""))
         for chk in cal.checks:
             name = {"scale bar": tr("信息栏比例尺"), "field width": tr("视场宽度"), "metadata": tr("仪器元数据")}.get(chk["check"], chk["check"])
-            lines.append(tr(f"核对（{name}）：{format_length(chk['pixel_size'])}/像素，相差 {chk['difference'] * 100:+.2f}%") + ("" if chk["agree"] else tr("，不一致")))
+            lines.append(tr(f"核对 {name}：{format_length(chk['pixel_size'])}/像素，相差 {chk['difference'] * 100:+.2f}%") + ("" if chk["agree"] else tr("，不一致")))
         if cal.crop_rows:
             how = {"metadata": tr("元数据给出"), "detected": tr("自动识别"), "manual": tr("手动")}.get(cal.crop_source, cal.crop_source)
-            lines.append(tr(f"分析区域：第 0–{cal.crop_rows - 1} 行；下方 {cal.image_shape[0] - cal.crop_rows} 行是信息栏（{how}）"))
+            lines.append(tr(f"分析区域：第 0–{cal.crop_rows - 1} 行；下方 {cal.image_shape[0] - cal.crop_rows} 行是信息栏 · {how}"))
         bad = [c for c in cal.checks if not c["agree"]]
         short = (tr("核对：") + (tr("不一致，见 ⓘ") if bad else tr(f"{len(cal.checks)} 项一致"))) if cal.checks else (lines[0] if lines else "")
         self.detail.setText(short)
@@ -291,14 +291,14 @@ class SemCalibrationMixin:
             done.append(tr("倾转高度图"))
         when = rec.modified[:16].replace("T", " ") if rec.modified else ""
         summary = "，".join(done) + (tr(f"（最后保存 {when} UTC）") if when else "")
-        text = tr(f"这张图片以前处理过：{summary}。") + "\n\n" + tr("加载上次的处理结果吗？从零开始时，上次的结果会另存，不会删除。")
+        text = tr(f"这张图片以前处理过：{summary}。") + "\n\n" + tr("载入上次分析结果，还是从头开始？从头开始时，上次的结果会另存，不会删除。")
         if self._ask_load_earlier(text):
             return rec
         moved = measure_io.set_aside_record(cal.sha256)
         self._audit("start_from_scratch", before={"analyses": len(rec.analyses), "items": len(rec.items)},
                     after={"set_aside": str(moved) if moved else None})  # fmt: skip
         if moved is not None:
-            self.say(tr(f"从零开始：上次的结果已另存到 {moved.parent}"))
+            self.say(tr(f"从头开始：上次的结果已另存到 {moved.parent}"))
         return None
 
     recommended: str | None = None  # the method recommended for this image (offline recognition), if any
@@ -506,7 +506,7 @@ class SemCalibrationMixin:
         self.improve_row.setVisible(any(a.spec.recipe == "particles" and not a.error for a in results) and not self.train_outcome.isVisible())
         self.pool_btn.setVisible(self.pool_btn.isEnabled())
         self.model_run_btn.setEnabled(ready and self._particle_model() is not None)
-        self.model_info.setText("" if self._particle_model() else tr("还没有导入颗粒模型（文件 → 模型）"))
+        self.model_info.setText("" if self._particle_model() else tr("还没有导入颗粒模型：文件 → 模型"))
         self._update_databar_panel()
         self._update_report_panel()
         self._update_steps()

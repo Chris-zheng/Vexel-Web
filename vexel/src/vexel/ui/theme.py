@@ -163,7 +163,10 @@ def stylesheet(c: dict[str, str] | None = None) -> str:
 QMainWindow, QDialog {{ background: {c['bg']}; }}
 QWidget {{ color: {c['text']}; font-size: 13px; }}
 QGraphicsView {{ background: {c['canvas']}; border: none; }}
-QFrame#sidebar {{ background: {c['surface']}; border-left: 1px solid {c['border']}; }}
+QFrame#sidePanel {{ background: {c['surface']}; border: none; border-left: 1px solid {c['border']}; }}
+QFrame#sidebar {{ background: transparent; border: none; }}
+QMainWindow::separator {{ background: {c['border']}; width: 1px; height: 1px; }}
+QMainWindow::separator:hover {{ background: {c['accent']}; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
 QStatusBar {{ background: {c['surface']}; color: {c['muted']}; border-top: 1px solid {c['border']}; }}
 QStatusBar QLabel {{ color: {c['muted']}; }}
@@ -177,20 +180,21 @@ QMenu::item:disabled {{ color: {c['faint']}; }}
 QMenu::separator {{ height: 1px; background: {c['border']}; margin: 5px 8px; }}
 QToolTip {{ background: {c['tooltip']}; color: {c['tooltip_text']}; border: none; border-radius: 6px; padding: 6px 8px; }}
 
-QLabel#heading {{ font-weight: 650; font-size: 15px; margin-top: 4px; color: {c['heading']}; }}
+/* qproperty-indent: 0 where a label has padding or a margin: Qt would indent its text by 4 px on the left only */
+QLabel#heading {{ font-weight: 650; font-size: 15px; margin-top: 4px; color: {c['heading']}; qproperty-indent: 0; }}
 QLabel#muted {{ color: {c['muted']}; font-size: 12px; }}
 QLabel#fileName {{ font-weight: 600; }}
 QLabel#title {{ font-size: 18px; font-weight: 650; }}
 QLabel#emptyTitle {{ font-size: 20px; font-weight: 650; }}
 QLabel#cardValue {{ font-size: 22px; font-weight: 650; }}
 QFrame#card, QLabel#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; }}
-QLabel#card {{ padding: 8px 10px; }}
+QLabel#card {{ padding: 8px 10px; qproperty-indent: 0; }}
 QLabel[tone="good"] {{ color: {c['good']}; }}
 QLabel[tone="warn"] {{ color: {c['warn']}; }}
 QLabel[tone="bad"] {{ color: {c['bad']}; }}
 QLabel[tone="accent"] {{ color: {c['accent']}; }}
 QLabel[tone="muted"] {{ color: {c['muted']}; }}
-QLabel#notes {{ background: {c['warn_soft']}; border-radius: 8px; padding: 8px 10px; }}
+QLabel#notes {{ background: {c['warn_soft']}; border-radius: 8px; padding: 8px 10px; qproperty-indent: 0; }}
 QFrame#guide {{ background: {c['accent_soft']}; border: 1px solid {c['accent_soft2']}; border-radius: 12px; }}
 QLabel#guideTitle {{ font-weight: 650; font-size: 15px; }}
 QPushButton#guideClose {{ border: none; background: transparent; font-size: 16px; }}
@@ -214,6 +218,9 @@ QPushButton#disclosure, QPushButton#disclosure:checked, QPushButton#disclosure:p
 }}
 QPushButton#disclosure:hover {{ color: {c['accent']}; background: transparent; }}
 QPushButton#toggle:checked {{ background: {c['accent']}; color: {c['on_accent']}; border-color: {c['accent']}; }}
+QPushButton#toggle[current="true"] {{ border: 2px solid {c['text']}; }}
+QFrame#prepDetail {{ background: {c['surface2']}; border: 1px solid {c['border']}; border-radius: 8px; }}
+QLabel#prepDetailTitle {{ qproperty-indent: 0; }}
 
 QToolButton {{ border: none; background: transparent; padding: 2px 0; font-weight: 600; }}
 QToolBar {{ background: {c['surface']}; border: none; border-bottom: 1px solid {c['border']}; spacing: 2px; padding: 4px 8px; }}
@@ -233,7 +240,7 @@ QPushButton#step:checked {{ color: {c['accent']}; }}
 QPushButton#step[done="true"]:!checked {{ color: {c['good']}; }}
 QPushButton#step[skipped="true"]:!checked {{ color: {c['faint']}; }}
 QLabel#stepSummary {{ color: {c['muted']}; font-size: 12px; }}
-QLabel#importStep {{ padding: 6px 2px; }}
+QLabel#importStep {{ padding: 6px 2px; qproperty-indent: 0; }}
 QPushButton#substep {{ border: 1px solid {c['border']}; border-radius: 8px; padding: 3px 8px; background: {c['surface2']}; color: {c['muted']}; font-size: 12px; }}
 QPushButton#substep:checked {{ background: {c['accent_soft2']}; color: {c['accent']}; border-color: {c['accent']}; }}
 
@@ -297,14 +304,31 @@ QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -6px 0; border-
 QCheckBox {{ spacing: 7px; }}
 QDockWidget#layerDock {{ color: {c['heading']}; font-weight: 650; }}
 QDockWidget#layerDock::title {{ background: {c['surface']}; padding: 6px 10px; border-bottom: 1px solid {c['border']}; }}
-QWidget#layerPanel {{ background: {c['surface']}; border-right: 1px solid {c['border']}; }}
-QFrame#layerRow {{ background: {c['surface2']}; border: 1px solid transparent; border-radius: 7px; }}
-QFrame#layerRow:hover {{ background: {c['hover']}; }}
+QWidget#layerPanel {{ background: {c['surface']}; border: none; }}
+QWidget#layerPanel QToolButton {{
+    background: {c['surface2']}; border: 1px solid {c['border2']}; border-radius: 6px; padding: 3px 10px; font-weight: 500; min-height: 16px;
+}}
+QWidget#layerPanel QToolButton:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
+QWidget#layerPanel QToolButton:pressed {{ background: {c['accent_soft2']}; }}
+QWidget#layerPanel QToolButton:checked {{ background: {c['accent_soft2']}; border-color: {c['accent']}; color: {c['accent']}; }}
+QWidget#layerPanel QToolButton:disabled {{ color: {c['faint']}; background: {c['surface']}; border-color: {c['border']}; }}
+QFrame#layerRow {{ background: {c['surface2']}; border: 1px solid {c['border']}; border-radius: 7px; }}
+QFrame#layerRow:hover {{ background: {c['hover']}; border-color: {c['border2']}; }}
 QFrame#layerRow[picked="true"] {{ background: {c['accent_soft2']}; border-color: {c['accent']}; }}
-QToolButton#layerEye {{ color: {c['muted']}; font-size: 15px; padding: 0 2px; font-weight: 400; }}
-QToolButton#layerEye:checked {{ color: {c['text']}; }}
+QWidget#layerPanel QToolButton#layerEye {{ padding: 2px; min-height: 0; border-radius: 6px; }}
+QWidget#layerPanel QToolButton#layerEye:checked {{ background: {c['accent_soft']}; border-color: {c['accent']}; }}
+QWidget#layerPanel QToolButton#layerEye:!checked {{ background: transparent; border-color: {c['border2']}; }}
+QWidget#layerPanel QToolButton#layerEye:hover {{ border-color: {c['accent']}; background: {c['hover']}; }}
+QFrame#overlayControl {{ background: {c['surface']}; border: 1px solid {c['border2']}; border-radius: 8px; }}
+QToolButton#overlayEye {{ border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; font-weight: 600; color: {c['text']}; }}
+QToolButton#overlayEye:hover {{ background: {c['hover']}; border-color: {c['accent']}; }}
+QToolButton#overlayEye:pressed {{ background: {c['accent_soft2']}; }}
+QToolButton#overlayEye:checked {{ color: {c['accent']}; }}
+QToolButton#overlayEye:!checked {{ color: {c['warn']}; }}
+QLabel#overlayValue {{ color: {c['muted']}; font-size: 12px; }}
+QLabel#overlayValue:disabled {{ color: {c['faint']}; }}
 QLabel#layerName:disabled {{ color: {c['faint']}; }}
-QLabel#layerPropsTitle {{ color: {c['heading']}; font-weight: 650; padding-top: 4px; border-top: 1px solid {c['border']}; }}
+QLabel#layerPropsTitle {{ color: {c['heading']}; font-weight: 650; padding-top: 4px; border-top: 1px solid {c['border']}; qproperty-indent: 0; }}
 """
 
 

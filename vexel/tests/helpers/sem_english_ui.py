@@ -41,6 +41,13 @@ def main(folder: str) -> int:
     w.add_measurement("wand", [[100, 100]])
     w.add_step("line_level")
     w.add_step("contrast")
+    w.advanced_act.setChecked(False)  # the short form under each one-click button (ui/shared/prep_panel.py)
+    for name in w.quick_prep.buttons:
+        if not w.quick_prep.buttons[name].isChecked():
+            w.quick_prep.buttons[name].click()
+        w.quick_prep.select(name)
+        w.wait_processing()
+        seen += texts(w) + [w.quick_prep.detail_title.text()]
     w.set_saturation(enabled=True)
     for i in range(w.tabs.count()):
         w.tabs.setCurrentIndex(i)

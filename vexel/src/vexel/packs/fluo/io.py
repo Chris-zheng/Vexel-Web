@@ -403,6 +403,35 @@ def _project(czyx: np.ndarray, how: str) -> tuple[np.ndarray, int]:
 
 
 STACK_LIMIT = 3 * 1024**3  # bytes: a bigger z-stack is only kept as its projection
+_STREAM_CHUNK = 256 * 1024**2  # bytes read at a time while projecting a stack that is not kept
+
+
+def _stream_projection(vol: Any, t: int, how: str) -> tuple[np.ndarray, int, int]:
+    """``(C, Y, X)`` projection of time point ``t`` of a ``SpatialVolume`` too big to keep, read a
+    few planes at a time (peak memory: the projection and one chunk, not the whole stack), the
+    same values as ``_project`` of the whole stack. Returns it, the planes it covers and the
+    stack's size in bytes."""
+    c, nz, ny, nx = (vol.sizes[a] for a in "CZYX")
+    nbytes = c * nz * ny * nx * vol.dtype.itemsize
+    if how.isdigit():
+        k = min(int(how), nz - 1)
+        return vol.read_timepoint(t, slice(k, k + 1))[:, 0], 1, nbytes
+    if how not in ("max", "mean"):
+        raise ValueError(f"projection must be 'max', 'mean' or a plane number, not {how!r}")
+    step = max(1, _STREAM_CHUNK // max(1, c * ny * nx * vol.dtype.itemsize))
+    acc: np.ndarray | None = None
+    for z0 in range(0, nz, step):
+        part = vol.read_timepoint(t, slice(z0, min(nz, z0 + step)))
+        if how == "max":
+            m = part.max(axis=1)
+            acc = m if acc is None else np.maximum(acc, m, out=acc)
+        else:
+            s = part.sum(axis=1, dtype=np.float64)
+            acc = s if acc is None else np.add(acc, s, out=acc)
+        del part
+    assert acc is not None
+    return (acc / nz if how == "mean" else acc), nz, nbytes
+
 
 
 def _read_bioio(path: Path, projection: str, *, scene: int | str | None = None, timepoint: int = 0) -> FluoImage:
@@ -470,9 +499,12 @@ def _bioio_ome_meta(img: Any) -> tuple[list[float | None], list[float | None], i
 
 def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str, projection: str,
             emission: list[float | None], meta: dict[str, Any], excitation: list[float | None] | None = None,
-            z_step: float | None = None, significant_bits: int | None = None) -> FluoImage:  # fmt: skip
+            z_step: float | None = None, significant_bits: int | None = None,
+            projected: tuple[np.ndarray, int, int] | None = None) -> FluoImage:  # fmt: skip
+    """``projected``: ``(C, Y, X)``, planes projected and the stack's size in bytes, when the stack
+    was projected while reading (``_stream_projection``) and is not kept."""
     dtype = czyx.dtype
-    flat, z = _project(np.asarray(czyx), projection)
+    flat, z = _project(np.asarray(czyx), projection) if projected is None else projected[:2]
     chans = np.ascontiguousarray(flat, dtype=np.float32)
     c = chans.shape[0]
     emission = (list(emission) + [None] * c)[:c]
@@ -489,7 +521,9 @@ def _finish(czyx: np.ndarray, names: list[str], pixel: float | None, source: str
     if significant_bits is not None:
         meta = {**meta, "significant_bits": int(significant_bits)}
     stack = None
-    if z > 1 or (czyx.shape[1] > 1 and projection.isdigit()):
+    if projected is not None:
+        meta = {**meta, "stack_dropped": f"{projected[2] / 1024**3:.1f} GB"}
+    elif z > 1 or (czyx.shape[1] > 1 and projection.isdigit()):
         if czyx.nbytes <= STACK_LIMIT:
             stack = np.asarray(czyx)
             z = czyx.shape[1]
@@ -550,15 +584,20 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
             vol = open_volume(path)
         n_t = int(vol.sizes.get("T", 1))
         t_idx = min(max(0, int(timepoint)), max(0, n_t - 1))
+        projected = None
         try:
-            czyx = np.asarray(vol.data[t_idx])  # CZYX at requested timepoint (lazy slice!)
+            if vol.nbytes // max(n_t, 1) > STACK_LIMIT and vol.sizes["Z"] > 1:  # too big to keep: project plane by plane
+                projected = _stream_projection(vol, t_idx, projection)
+                czyx = np.empty((vol.sizes["C"], 0, vol.sizes["Y"], vol.sizes["X"]), vol.dtype)  # only its type and C are used
+            else:
+                czyx = vol.read_timepoint(t_idx)  # CZYX of this time point only, in one array
         finally:
             vol.close()  # everything needed is read: do not keep the file open (locked on Windows)
         unit = (vol.space_unit or "px").lower()
         pixel = vol.spacing.get("x")
         to_um = {"um": 1.0, "µm": 1.0, "micron": 1.0, "nm": 1e-3, "mm": 1e3}.get(unit)
         pixel = float(pixel) * to_um if pixel and to_um else None
-        z_step = vol.spacing.get("z") if czyx.shape[1] > 1 else None
+        z_step = vol.spacing.get("z") if vol.sizes["Z"] > 1 else None
         z_step = float(z_step) * to_um if z_step and to_um and pixel else None
         names = list(vol.channel_names or [])
         if not names and czyx.shape[0] == 3 and suffix in {".png", ".jpg", ".jpeg", ".bmp"}:
@@ -566,7 +605,8 @@ def read(path: str | Path, *, projection: str = "max", pixel_size: float | None 
         ex, em, sig_bits = _ome_pixel_meta(path) if suffix in {".tif", ".tiff"} else ([], [], None)
         img = _finish(czyx, names, pixel, str(path), projection, em,
                       {"reader": vol.metadata.get("reader", ""), "axes": vol.metadata.get("tiff_axes", ""), "series": series},
-                      ex, z_step=z_step, significant_bits=bit_depth if bit_depth is not None else sig_bits)  # fmt: skip
+                      ex, z_step=z_step, significant_bits=bit_depth if bit_depth is not None else sig_bits,
+                      projected=projected)  # fmt: skip
         img.n_timepoints = n_t
         img.timepoint = t_idx
         if suffix in {".tif", ".tiff"}:

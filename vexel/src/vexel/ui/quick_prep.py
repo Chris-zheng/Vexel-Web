@@ -1,7 +1,8 @@
 """Unified quick preprocessing controls and segmentation summary bar.
 
-- ``QuickPrepStrip``: one-click toggles for a module's everyday preprocessing steps (each module
-  passes its own list; SEM: destripe, background, denoise, multiscale fusion, deconvolution).
+- ``QuickPrepStrip``: the shared ``vexel.ui.shared.prep_panel.PrepPanel`` under its old name: one
+  button per everyday preprocessing step (each module passes its own list; SEM: destripe,
+  background, denoise, multiscale fusion, deconvolution) and the clicked step's short form.
 - ``PreprocessSummaryBar``: compact one-line summary shown at the top of Segmentation so users
   always see active calibration and preprocessing without duplicating the full prep form.
 """
@@ -11,67 +12,13 @@ from __future__ import annotations
 from typing import Any
 
 from qtpy.QtCore import Qt, Signal
-from qtpy.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
 from vexel.i18n import tr
 
-QuickOps = tuple[tuple[str, str, str], ...]  # (step name, button label, tooltip), Chinese: translated here
+from vexel.ui.shared.prep_panel import PrepPanel, QuickOps
 
-
-class QuickPrepStrip(QFrame):
-    """Compact one-click preprocessing toggles synced with the image's processing chain.
-
-    ``ops``: the module's buttons, in order, three to a row (e.g. ``ui.sem.common.SEM_QUICK_PREP_OPS``)."""
-
-    toggled_op = Signal(str, bool)  # op_name, enabled
-    compare_toggled = Signal(bool)
-
-    def __init__(self, ops: QuickOps, parent: Any = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("quickPrepStrip")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 4)
-        lay.setSpacing(4)
-
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        title = QLabel(f"<b>{tr('常用一键预处理')}</b>")
-        self.compare_btn = QPushButton(tr("对比卷帘 (Shift+B)"))
-        self.compare_btn.setObjectName("toggle")
-        self.compare_btn.setCheckable(True)
-        self.compare_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.compare_btn.setToolTip(tr("开启或关闭原图与处理结果的左右分屏对比，可在图上直接拖动中线"))
-        self.compare_btn.toggled.connect(self.compare_toggled.emit)
-        head.addWidget(title, 1)
-        self.compare_btn.hide()  # the 卷帘 switch on the toolbar does this (2026-12-19)
-        lay.addLayout(head)
-
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(4)
-        self.buttons: dict[str, QPushButton] = {}
-        for i, (op, label, tip) in enumerate(ops):
-            btn = QPushButton(tr(label))
-            btn.setObjectName("toggle")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(tr(tip))
-            btn.toggled.connect(lambda on, name=op: self.toggled_op.emit(name, on))
-            grid.addWidget(btn, i // 3, i % 3)
-            self.buttons[op] = btn
-        lay.addLayout(grid)
-
-    def sync(self, active_ops: set[str], compare_on: bool) -> None:
-        for op, btn in self.buttons.items():
-            want = op in active_ops
-            if btn.isChecked() != want:
-                btn.blockSignals(True)
-                btn.setChecked(want)
-                btn.blockSignals(False)
-        if self.compare_btn.isChecked() != compare_on:
-            self.compare_btn.blockSignals(True)
-            self.compare_btn.setChecked(compare_on)
-            self.compare_btn.blockSignals(False)
+QuickPrepStrip = PrepPanel  # the step buttons and the clicked step's short form (ui/shared/prep_panel.py)
 
 
 class PreprocessSummaryBar(QFrame):

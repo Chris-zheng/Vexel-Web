@@ -120,7 +120,7 @@ class SemTilt3DMixin:
         ]
         self.tilt_table.setRowCount(len(rows))
         for i, (name, tilt, ref) in enumerate(rows):
-            cell = QTableWidgetItem(name + (tr("（参考）") if ref else ""))
+            cell = QTableWidgetItem(name + (" · " + tr("参考") if ref else ""))
             cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.tilt_table.setItem(i, 0, cell)
             spin = self.tilt_table.cellWidget(i, 1)
@@ -200,7 +200,7 @@ class SemTilt3DMixin:
             return res
         if self._tilt_thread is not None:
             return None
-        self.tilt_info.setText(tr("正在重建高度图…（每对图几秒钟）"))
+        self.tilt_info.setText(tr("正在重建高度图…"))
         self._tilt_thread = QThread()
         self._tilt_job = _TiltJob(spec.model_copy(deep=True), self.path, key)
         self._tilt_job.moveToThread(self._tilt_thread)
@@ -256,7 +256,7 @@ class SemTilt3DMixin:
     def _start_step(self: Any) -> None:
         self._box_first = None
         self.set_tool("box_lower")
-        self.say(tr("先框选下平面（点击两个对角）"))
+        self.say(tr("先框选下平面：点击两个对角"))
 
     def add_step_height(self: Any, lower: list[float], upper: list[float]) -> None:  # tests and scripts
         self._push_undo()
@@ -294,7 +294,7 @@ class SemTilt3DMixin:
             lines.append(tr(f"高度范围（1–99%）：<b>{zr / f:.4g} {unit}</b>；可靠像素 {valid.mean():.0%}；不确定度中位数 {np.median(hm.uncertainty[valid]) / f:.3g} {unit}"))
         r = res.roughness
         if r:
-            lines.append(tr("粗糙度（ISO 25178，校平后）：") + tr("，").join(f"{k} <b>{r[k] / f:.4g}</b> {unit}" for k in ("Sa", "Sq", "Sz")) + tr(f"，Ssk {r['Ssk']:.3f}，Sku {r['Sku']:.3f}"))
+            lines.append(tr("粗糙度 · ISO 25178，校平后：") + tr("，").join(f"{k} <b>{r[k] / f:.4g}</b> {unit}" for k in ("Sa", "Sq", "Sz")) + tr(f"，Ssk {r['Ssk']:.3f}，Sku {r['Sku']:.3f}"))
         for i, st in enumerate(res.steps, start=1):
             lines.append(tr(f"台阶 {i}：") + (st["error"] if "error" in st else f"<b>{st['step'] / f:.4g} ± {st['uncertainty'] / f:.2g} {unit}</b>"))
         for i, p in enumerate(res.profiles, start=1):

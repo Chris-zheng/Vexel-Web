@@ -30,11 +30,32 @@ class SpatialVolume:
     metadata: dict[str, Any] = field(default_factory=dict)
     _explicit_axes: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
     _closers: list[Any] = field(default_factory=list, repr=False, compare=False)  # what close() releases
+    _fast_read: Any = field(default=None, repr=False, compare=False)  # a reader's (t, z slice) -> CZYX ndarray
+
+    def read_timepoint(self, t: int = 0, z: slice | None = None) -> np.ndarray:
+        """Time point ``t`` as a NumPy ``(C, Z, Y, X)`` array, only the planes ``z`` when given.
+
+        Decoded straight into one array (a reader's own path when it registered one, e.g. TIFF
+        pages read by tifffile): about half the peak memory of ``np.asarray(data[t])``, which
+        holds every chunk and their concatenation at once, and faster."""
+        sl = z if z is not None else slice(None)
+        part = self.data[int(t), :, sl]
+        if self._fast_read is not None:
+            try:
+                out = self._fast_read(int(t), sl)
+                if tuple(out.shape) == tuple(part.shape):
+                    return out
+            except Exception:  # noqa: BLE001 - the generic path below reads every layout
+                pass
+        out = np.empty(part.shape, part.dtype)
+        da.store(part, out, lock=False)
+        return out
 
     def close(self) -> None:
         """Release the file the lazy data reads from (a reader registers it); ``data`` must not be
         computed afterwards. Without this the file stays open until garbage collection, which on
         Windows keeps it locked (it cannot be moved, renamed or deleted)."""
+        self._fast_read = None
         while self._closers:
             try:
                 self._closers.pop()()

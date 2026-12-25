@@ -44,11 +44,18 @@ def prepare(stack: np.ndarray, pixel_size: float | None = None, z_step: float | 
     out_xy = (max(1, int(round(ny / k))), max(1, int(round(nx / k))))
     out_z = max(1, int(round(depth / k)))
     vol = np.empty((c, out_z, *out_xy), np.float32)
+    b = int(k) if k >= 2 else 1  # whole pixels averaged into one (no aliasing), a few planes at a time
+    by, bx = max(1, ny // b), max(1, nx // b)
+    step = max(1, (64 * 1024**2) // max(1, ny * nx * st.dtype.itemsize))
     for i in range(c):
-        v = st[i].astype(np.float32, copy=False)
-        if k > 1.0:  # average the pixels a voxel covers (no aliasing), then fit z
-            v = ndi.zoom(ndi.uniform_filter(v, size=(1, int(k), int(k)), mode="nearest") if k >= 2 else v,
-                         (1, out_xy[0] / ny, out_xy[1] / nx), order=1)  # fmt: skip
+        v = np.empty((nz, by, bx), np.float32)
+        for z0 in range(0, nz, step):
+            part = st[i, z0 : z0 + step]
+            if b > 1:
+                part = part[:, : by * b, : bx * b].reshape(part.shape[0], by, b, bx, b).mean(axis=(2, 4), dtype=np.float32)
+            v[z0 : z0 + step] = part
+        if (by, bx) != out_xy:  # then fit x and y (and z below) on the small array
+            v = ndi.zoom(v, (1, out_xy[0] / by, out_xy[1] / bx), order=1)
         vol[i] = ndi.zoom(v, (out_z / nz, 1, 1), order=1) if out_z != nz else v
     return Volume(vol, k, ratio, known)
 

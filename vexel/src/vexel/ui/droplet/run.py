@@ -71,6 +71,7 @@ class RunMixin:
         self._worker.failed.connect(self._on_failed)
         self._worker.cancelled.connect(self._on_cancelled)
         self._set_running(True)
+        self.run_status("running", tr("预览中…") if preview else tr("运行中…"))
         self.status.setText(tr("准备中…"))
         self._thread.start()
         return True
@@ -107,23 +108,28 @@ class RunMixin:
 
     def _on_finished(self, out_dir: str) -> None:
         self._stop_thread()
-        self.status.setText(tr("预览完成。") if self._preview else tr("分析完成，结果已保存。"))
-        self.statusBar().showMessage(self.status.text())  # the status bar follows the work, as in every module
+        done = tr("预览完成") if self._preview else tr("分析完成，结果已保存")
+        self.statusBar().showMessage(done)  # the status bar follows the work, as in every module
+        self.status.setText("")
         self._audit("run_recipe", after={"recipe": self.recipe_name(), "preview": self._preview, "out_dir": str(out_dir)})
         self.load_results(Path(out_dir), preview=self._preview)
+        n = _droplet_count(Path(out_dir))
+        self.run_status("ok", done + (" · " + tr(f"{n} 个液滴") if n is not None else ""))
 
     def _on_failed(self, message: str, out_dir: str) -> None:
         self._stop_thread()
-        self.status.setText(tr("分析未完成。"))
-        self.statusBar().showMessage(self.status.text())
+        self.status.setText("")
+        self.statusBar().showMessage(tr("分析未完成"))
+        self.run_status("failed", tr("失败：") + f"{tr(message).splitlines()[0][:160]}", tr(message))
         if out_dir:
             self.load_results(Path(out_dir), preview=self._preview)
         self.warn(tr("分析未完成"), tr(message))
 
     def _on_cancelled(self) -> None:
         self._stop_thread()
-        self.status.setText(tr("已取消。"))
-        self.statusBar().showMessage(self.status.text())
+        self.status.setText("")
+        self.statusBar().showMessage(tr("已取消"))
+        self.run_status("stopped", tr("已取消"))
 
     def _set_running(self, running: bool) -> None:
         for w in (
@@ -208,8 +214,10 @@ class RunMixin:
     def apply_plan(self, plan: Any, text: str | None = None) -> None:
         """Put a plan's choices into the window's settings (``text``: what to say instead of
         "已采用自动规划")."""
+        old = self.workflow() if self._workflow_chosen else None
         self.cells_check.setChecked("encapsulation" in plan.base)
         self.fluo_check.setChecked("fluorescence" in plan.base)
+        self._reset_results_if_changed(old)  # a plan with another workflow: the old results come off the frames
         self._workflow_chosen = True
         o = dict(plan.overrides)
         for key, combo in (("input.channel", self.channel_combo), ("input.channels.cells", self.cells_channel_combo),
@@ -302,3 +310,16 @@ class RunMixin:
 
 
 __all__ = ["RunMixin"]
+
+
+def _droplet_count(run_dir: Path) -> int | None:
+    """How many droplets a finished run found (its summary.json), for the line under 运行."""
+    import json
+
+    from vexel.report.notes import pick_summaries
+
+    try:
+        n = (pick_summaries(json.loads((run_dir / "summary.json").read_text(encoding="utf-8")))["droplets"] or {}).get("n_droplets")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return int(n) if isinstance(n, (int, float)) else None

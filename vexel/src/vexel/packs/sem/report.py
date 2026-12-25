@@ -227,7 +227,7 @@ def build_report(ms: Any, image: np.ndarray, *, tilt: Any = None, result: Any = 
 
         hm = tilt.hm
         u3, f3 = ("nm", 1e-9) if hm.pixel_size else (tr("像素"), 1.0)
-        parts.append(f"<h2>{_e(tr('倾转三维（2.5D 高度图）'))}</h2>")
+        parts.append(f"<h2>{_e(tr('倾转三维 · 2.5D 高度图'))}</h2>")
         parts.append(_png(colour(tilt.z, hm.valid), 900))
         r = tilt.roughness
         if r:

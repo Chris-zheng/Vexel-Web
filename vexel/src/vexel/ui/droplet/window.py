@@ -52,7 +52,7 @@ from vexel.ui.droplet.suggest import DropletSuggestMixin
 from vexel.ui.info import with_info
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
-from vexel.ui.widgets import heading, muted
+from vexel.ui.widgets import add_choice, heading, muted
 from vexel.ui.worker import RunWorker
 
 KINDS = "液滴录像：TIFF / OME-TIFF、AVI / MP4 / MOV、图像序列文件夹、OME-Zarr"
@@ -95,7 +95,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.plan_extra: dict[str, Any] = {}  # planned settings that have no control in this window
         # what the tiles choose (kept as two options, as the recipes and plans name them)
         self.cells_check = QCheckBox(tr("统计每个液滴里的细胞数"), self)
-        self.fluo_check = QCheckBox(tr("判读阴阳性（荧光，预览）"), self)
+        self.fluo_check = QCheckBox(tr("判读阴阳性 · 预览"), self)
         for c in (self.cells_check, self.fluo_check):
             c.hide()
             c.toggled.connect(lambda _on: self._sync_tiles())
@@ -130,6 +130,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self._shell_keys()
         self._shell_pointer(self.frame_view)
         self._shell_annotate_button(self.outline_act)
+        self._shell_overlay_control(self.frame_view, self.outline_act, self.frame_view.set_overlay_opacity)  # 叠加层 on the image
         self.frame_view.pointer_moved.connect(self._pointer_at)
 
     def _pointer_at(self, x: float, y: float) -> None:
@@ -156,12 +157,12 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.results_act.setToolTip(tr("以前运行的结果文件夹（里面有 summary.json）"))
         fm.insertAction(self.folder_act, self.results_act)  # 打开 · 最近打开 · 载入记录 · module items
         fm.addSeparator()
-        fm.addAction(tr("在线监控（回放录像 / 监视采集文件夹）…"), self.open_live)
+        fm.addAction(tr("在线监控…"), self.open_live)
         fm.addSeparator()
         self.export_any_act = fm.addAction(tr("导出…"), self._export_any)
         self.export_any_act.setEnabled(False)
-        fm.addAction(tr("批量分析（多个文件、分组统计）…"), self.open_batch)
-        self.models_act = fm.addAction(tr("模型（导入、删除）…"), self.open_models)
+        fm.addAction(tr("批量分析…"), self.open_batch)
+        self.models_act = fm.addAction(tr("模型…"), self.open_models)
         fm.addSeparator()
         fm.addAction(tr("关闭窗口")).triggered.connect(self.close)
         em = mb.addMenu(tr("编辑"))
@@ -241,7 +242,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.outline_act.setChecked(True)
         self.outline_act.setShortcut("H")
         self.outline_act.setToolTip(tr("显示或隐藏液滴轮廓（H）；逐层在图层面板"))
-        self.outline_act.toggled.connect(lambda on: self.layer_dock.set_visible("outlines", on))
+        self.outline_act.toggled.connect(lambda on: (self.layer_dock.set_visible("outlines", on), self._sync_layers()))  # the eye shows it, the frames follow
         bar.addAction(self.outline_act)
         self.addAction(self.outline_act)
 
@@ -272,7 +273,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.marks_list.hide()
         mv.addWidget(self.marks_list)
         dock.add("marks", tr("标记的帧"), swatch="#f472b6", note=tr("工具栏的“标记帧”（M）标记现在这一帧"), controls=mctl)
-        dock.add("frame", tr("帧"), note=tr("录像的一帧（液滴通道）"), controls=ctl)
+        dock.add("frame", tr("帧"), note=tr("液滴通道的一帧"), controls=ctl)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
     def _measured(self, cy: float, cx: float, d: float) -> None:
@@ -281,7 +282,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
             self.statusBar().clearMessage()
             return
         um = self.frame_view.extras.pixel_m
-        text = tr(f"直径 {d * um * 1e6:.4g} µm（{d:.1f} 像素）") if um else tr(f"直径 {d:.1f} 像素（未标定）")
+        text = tr(f"直径 {d * um * 1e6:.4g} µm（{d:.1f} 像素）") if um else tr(f"直径 {d:.1f} 像素 · 未标定")
         ends = self.frame_view.measure_ends
         if ends is not None:
             self.frame_view.show_measure(*ends, label=tr(f"直径 {d * um * 1e6:.4g} µm") if um else tr(f"直径 {d:.1f} 像素"))
@@ -325,6 +326,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
             self.outline_act.blockSignals(True)
             self.outline_act.setChecked(d.is_visible("outlines"))
             self.outline_act.blockSignals(False)
+        if hasattr(self, "overlay_control"):
+            self.overlay_control.set_overlays_on(d.is_visible("outlines"))
         self.frame_view.set_layers(outlines=d.is_visible("outlines"), flagged=d.is_visible("flagged"), line=d.is_visible("line"),
                                    cells=d.is_visible("cells"), positive=d.is_visible("positive"), channel=d.is_visible("channel"))  # fmt: skip
         if hasattr(self, "frame_bar"):
@@ -340,7 +343,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         from vexel.ui.shell.charts import PageBar
 
         self.page_bar = PageBar([("image", "图像", "录像的每一帧，运行后画出找到的液滴"), ("charts", "图表", "汇总卡片、复核图、可疑液滴和分布图"),
-                                 ("review", "复核", "逐个查看可疑目标，修正后重算（运行全部帧之后）")])  # the same bar as every module (UI8)
+                                 ("review", "复核", "运行全部帧之后，逐个查看可疑目标，修正后重算")])  # the same bar as every module (UI8)
         self.page_bar.chosen.connect(self.show_page)
         self.page_buttons = self.page_bar.buttons
         v.addWidget(self.page_bar)
@@ -417,8 +420,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.pixel_edit = number_edit("例如 2.0")
         self.interval_edit = number_edit("例如 1.0")
         self.flow_combo = QComboBox()
-        self.flow_combo.addItem(tr("水平（左右流动）"), "x")
-        self.flow_combo.addItem(tr("竖直（上下流动）"), "y")
+        add_choice(self.flow_combo, tr("水平（左右流动）"), "x")
+        add_choice(self.flow_combo, tr("竖直（上下流动）"), "y")
         form.addRow(tr("像素尺寸 (µm)"), self.pixel_edit)
         form.addRow(tr("帧间隔 (ms)"), self.interval_edit)
         form.addRow(tr("流动方向"), self.flow_combo)
@@ -459,8 +462,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         of.setContentsMargins(0, 0, 0, 0)
         self.cells_channel_combo = QComboBox()
         self.polarity_combo = QComboBox()
-        self.polarity_combo.addItem(tr("比液滴内部暗（明场）"), "dark")
-        self.polarity_combo.addItem(tr("比液滴内部亮（荧光）"), "bright")
+        add_choice(self.polarity_combo, tr("比液滴内部暗（明场）"), "dark")
+        add_choice(self.polarity_combo, tr("比液滴内部亮（荧光）"), "bright")
         self.fluo_channel_combo = QComboBox()
         of.addRow(tr("细胞所在通道"), self.cells_channel_combo)
         of.addRow(tr("细胞外观"), self.polarity_combo)
@@ -471,7 +474,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
                                                          "或用导入的模型（管理…），它也能数液滴里的细胞（明场）。")[0])  # fmt: skip
         model_row = ModelRow(self.open_models, tr("导入、删除模型；在复核里训练的模型也在这里"))
         self.seg_combo = model_row.combo
-        self.seg_combo.addItem(tr("自动（找圆）"), "circles")
+        self.seg_combo.addItem(tr("自动找圆"), "circles")
         self.seg_combo.addItem(tr("画笔训练"), "brush")
         self._fill_models()
         self.seg_combo.currentIndexChanged.connect(self._seg_mode_changed)
@@ -517,7 +520,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         v.addWidget(self.adv_box)
 
         v.addWidget(self._build_frame_range())
-        run_row = RunRow()
+        self._run_row = run_row = RunRow()
         self.run_btn = run_row.run_btn
         self.run_btn.setToolTip(tr("分析帧范围里的帧，结果保存在数据旁边的文件夹里"))
         self.run_btn.clicked.connect(lambda: self.start(preview=False))
@@ -648,6 +651,13 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
             self._sync_pages()
 
     # -- files ------------------------------------------------------------------------------------
+
+    def run_status(self, state: str, text: str = "", detail: str = "") -> None:
+        """How the last run went, under 运行 (``RunRow.set_status``)."""
+        self._run_row.set_status(state, text, detail)
+
+    def run_state(self) -> str:
+        return self._run_row.state
 
     def warn(self, title: str, text: str) -> None:
         QMessageBox.warning(self, title, text)

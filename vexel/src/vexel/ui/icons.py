@@ -4,7 +4,7 @@ style, in the theme's text colour, and in the accent colour when the tool is cho
 ``icon(name)`` -> QIcon (normal and checked states, 1x and 2x). Names: the measuring tools
 (``pan``, ``outline``, ``line``, ``point``, ``polyline``, ``polygon``, ``freehand``, ``brush``,
 ``wand``, ``angle``, ``circle``, ``ellipse``, ``profile``) and ``open``, ``more``, ``undo``,
-``clear``, ``live``.
+``clear``, ``live``, ``eye`` (shown; a struck-through eye while unchecked).
 """
 
 from __future__ import annotations
@@ -173,6 +173,12 @@ def _split(p: QPainter, c: QColor) -> None:
     p.drawEllipse(QPointF(12, 12), 2.2, 2.2)
 
 
+def _tiles(p: QPainter, c: QColor) -> None:
+    """Side by side (fluorescence 并排): four tiles."""
+    for x, y in ((3.5, 4.5), (12.5, 4.5), (3.5, 12.5), (12.5, 12.5)):
+        p.drawRect(QRectF(x, y, 8, 7))
+
+
 def _flag(p: QPainter, c: QColor) -> None:
     """标记帧: a flag on a pole."""
     p.drawLine(QPointF(6.5, 3.5), QPointF(6.5, 20.5))
@@ -182,13 +188,33 @@ def _flag(p: QPainter, c: QColor) -> None:
     p.drawPath(path)
 
 
+def _eye(p: QPainter, c: QColor) -> None:
+    """Shown: an eye."""
+    path = QPainterPath(QPointF(3, 12))
+    path.quadTo(QPointF(12, 3.5), QPointF(21, 12))
+    path.quadTo(QPointF(12, 20.5), QPointF(3, 12))
+    p.drawPath(path)
+    p.setBrush(c)
+    p.drawEllipse(QPointF(12, 12), 2.6, 2.6)
+
+
+def _eye_off(p: QPainter, c: QColor) -> None:
+    """Hidden: the eye struck through."""
+    path = QPainterPath(QPointF(3, 12))
+    path.quadTo(QPointF(12, 3.5), QPointF(21, 12))
+    path.quadTo(QPointF(12, 20.5), QPointF(3, 12))
+    p.drawPath(path)
+    p.drawLine(QPointF(4.5, 19.5), QPointF(19.5, 4.5))
+
+
 PAINTERS: dict[str, Callable[[QPainter, QColor], None]] = {
     "open": _open, "pan": _pan, "outline": _outline, "line": _line, "point": _point, "more": _more, "undo": _undo,
     "redo": _redo, "fit": _fit,
     "clear": _clear, "live": _live, "polyline": _polyline, "polygon": _polygon, "freehand": _freehand, "brush": _brush,
     "wand": _wand, "angle": _angle, "circle": _circle, "ellipse": _ellipse, "profile": _profile, "split": _split,
-    "flag": _flag,
+    "flag": _flag, "eye": _eye, "eye_off": _eye_off, "tiles": _tiles,
 }  # fmt: skip
+OFF_SHAPES = {"eye": "eye_off"}  # icons drawn differently while unchecked
 
 
 def _pix(name: str, colour: str, scale: int) -> QPixmap:
@@ -213,6 +239,9 @@ class _ThemeIconEngine(QIconEngine):
         super().__init__()
         self.name = name
 
+    def _name(self, state: Any) -> str:
+        return OFF_SHAPES.get(self.name, self.name) if state == QIcon.State.Off else self.name
+
     def _colour(self, mode: Any, state: Any) -> str:
         from vexel.ui.theme import colors
 
@@ -223,15 +252,15 @@ class _ThemeIconEngine(QIconEngine):
 
     def pixmap(self, size: Any, mode: Any, state: Any) -> QPixmap:  # noqa: D102 - Qt
         scale = max(1, round(max(size.width(), size.height()) / 24))
-        pm = _pix(self.name, self._colour(mode, state), scale)
+        pm = _pix(self._name(state), self._colour(mode, state), scale)
         return pm
 
     def scaledPixmap(self, size: Any, mode: Any, state: Any, scale: float) -> QPixmap:  # noqa: N802 - Qt
-        return _pix(self.name, self._colour(mode, state), max(1, round(scale * max(size.width(), size.height()) / 24)))
+        return _pix(self._name(state), self._colour(mode, state), max(1, round(scale * max(size.width(), size.height()) / 24)))
 
     def paint(self, painter: QPainter, rect: Any, mode: Any, state: Any) -> None:  # noqa: D102 - Qt
         dpr = painter.device().devicePixelRatioF() if painter.device() is not None else 1.0
-        pm = _pix(self.name, self._colour(mode, state), max(1, round(dpr * max(rect.width(), rect.height()) / 24)))
+        pm = _pix(self._name(state), self._colour(mode, state), max(1, round(dpr * max(rect.width(), rect.height()) / 24)))
         painter.drawPixmap(rect, pm)
 
     def clone(self) -> QIconEngine:  # noqa: D102 - Qt

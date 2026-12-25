@@ -208,10 +208,12 @@ class ShellMixin(ChartsMixin):
         return bool(self.open_path(path))
 
     def _ask_load_earlier(self, text: str) -> bool:
-        """加载上次结果 or 从零开始 (tests replace it). Esc and closing the box load."""
-        box = QMessageBox(QMessageBox.Icon.Question, tr("加载上次的处理结果"), text, parent=self)
-        load = box.addButton(tr("加载上次结果"), QMessageBox.ButtonRole.AcceptRole)
-        fresh = box.addButton(tr("从零开始"), QMessageBox.ButtonRole.DestructiveRole)
+        """An image opened that was processed before, fully or in part (each module finds its own
+        record): 载入上次分析结果 (True) or 从头开始 (False), the same box in every module (tests
+        replace it). Esc and closing the box load: nothing is lost by that."""
+        box = QMessageBox(QMessageBox.Icon.Question, tr("这张图以前处理过"), text, parent=self)
+        load = box.addButton(tr("载入上次分析结果"), QMessageBox.ButtonRole.AcceptRole)
+        fresh = box.addButton(tr("从头开始"), QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(load)
         box.setEscapeButton(load)
         box.exec()
@@ -299,6 +301,19 @@ class ShellMixin(ChartsMixin):
                 self.annotate_button = button
                 return
 
+    def _shell_overlay_control(self, view: Any, act: QAction, set_opacity: Any, opacity: float = 1.0) -> Any:
+        """叠加层 on the image (``vexel.ui.shared.overlay_control``), the same in every module: its eye
+        is the toolbar's 标注 (``act``, H) and its slider calls ``set_opacity(0.1 … 1.0)``."""
+        from vexel.ui.shared.overlay_control import OverlayControl
+
+        ctl = self.overlay_control = OverlayControl(view, opacity=opacity)
+        ctl.set_overlays_on(act.isChecked())
+        ctl.visibility_changed.connect(act.setChecked)
+        act.toggled.connect(ctl.set_overlays_on)
+        ctl.opacity_changed.connect(set_opacity)
+        view.overlay_control = ctl  # a view with its own buttons in that corner keeps them clear of it
+        return ctl
+
     def _shell_pointer(self, view: Any) -> QLabel:
         """Bottom right of the status bar: x, y · value · zoom under the pointer (plan §3.1, UI7), the
         same in every module; messages stay on the left. The module calls ``show_pointer`` from its
@@ -342,7 +357,7 @@ class ShellMixin(ChartsMixin):
             act = m.addAction(p.name, lambda p=p: self.open_dropped(p))
             act.setToolTip(str(p))
         if not paths:
-            m.addAction(tr("（还没有）")).setEnabled(False)
+            m.addAction(tr("还没有")).setEnabled(False)
             return
         m.addSeparator()
         m.addAction(tr("清除列表"), lambda: (recent.clear(self.SHELL_MODULE), self._fill_recent()))
@@ -395,13 +410,13 @@ class ShellMixin(ChartsMixin):
                                 else "下次打开窗口时将使用中文界面。")  # fmt: skip
 
     def _bugreport(self) -> None:
-        note, ok = QInputDialog.getMultiLineText(self, tr("诊断包"), tr("发生了什么？（可以不填）"))
+        note, ok = QInputDialog.getMultiLineText(self, tr("诊断包"), tr("发生了什么？可以不填"))
         if not ok:
             return
         path, _ = QFileDialog.getSaveFileName(self, tr("保存诊断包"), tr("诊断包.zip"), "Zip (*.zip)")
         if path:
             out = self.bugreport(path, note)
-            self.statusBar().showMessage(tr(f"已保存诊断包：{out.name}（发送前可以解压查看）"), 10000)
+            self.statusBar().showMessage(tr(f"已保存诊断包：{out.name} · 发送前可以解压查看"), 10000)
 
     def bugreport(self, path: str | Path, note: str = "") -> Path:
         from vexel.bugreport import write_bundle

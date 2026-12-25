@@ -39,7 +39,7 @@ WORKFLOWS: list[tuple[str, str, tuple[bool, bool], str]] = [
     ("size", "液滴尺寸", (False, False), "每个液滴的直径、体积、圆度，生成频率和粒径 CV"),
     ("cells", "包裹计数", (True, False), "另数每个液滴里的细胞：空滴、单包裹、多包裹比例，并与泊松分布比较"),
     ("fluo", "阴阳性判读", (False, True), "测每个液滴的荧光，判为阳性或阴性，给出阳性比例、每滴平均拷贝数和浓度（预览）"),
-    ("fluo_cells", "包裹 + 荧光", (True, True), "包裹计数和阴阳性判读一起做（预览）"),
+    ("fluo_cells", "包裹 + 荧光", (True, True), "包裹计数和阴阳性判读一起做 · 预览"),
 ]
 FLAG_SHORT = {
     "low_circularity": "形状不圆",

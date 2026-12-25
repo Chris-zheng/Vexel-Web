@@ -17,8 +17,8 @@ from vexel.ui.shell.annotate import ANALYZE, ANNOTATE, AnnotatePage, PageSwitch,
 from vexel.ui.widgets import heading, muted
 
 BRUSH_TOOLS = [
-    ("object", "液滴画笔", "在液滴内部画几笔（蓝）"),
-    ("background", "背景画笔", "在背景、流道壁、液滴之间的空隙画几笔（橙）"),
+    ("object", "液滴画笔", "在液滴内部画几笔：蓝"),
+    ("background", "背景画笔", "在背景、流道壁、液滴之间的空隙画几笔：橙"),
     ("erase", "橡皮", "擦掉画错的笔画"),
 ]
 TOOL_CLASS = {"object": OBJECT, "background": BACKGROUND, "erase": ERASE}

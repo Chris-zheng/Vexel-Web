@@ -89,7 +89,7 @@ def test_segment_page_steps_in_order(sem, app):
     # a particle workflow: its steps on one line, ② offers the classical method or a model
     w.recipe_tile["particles"].click()
     app.processEvents()
-    assert w.model_step.isVisible() and w.seg_model.itemText(0) == "经典方法（工作流自带）" and w.seg_model.currentData() == ""
+    assert w.model_step.isVisible() and w.seg_model.itemText(0) == "经典方法" and w.seg_model.currentData() == ""
     assert w.workflow_label.text().startswith("工作流：") and "→" in w.workflow_label.text()
     assert not w.auto_box.isVisible()  # settings: expert mode only
     # a workflow that cannot use a model: no ② step
@@ -118,7 +118,7 @@ def test_describe_the_workflow_in_words(sem, app):
     assert w.ai_box.isVisible()
     # no sentence: nothing generated, the suggestions from the image instead (sem/suggest_panel)
     assert w.generate_workflow("", wait=True) is None and not w.suggest_card.isHidden()
-    assert w.ai_status.text() in (w.suggestion.question.text if w.suggestion.question else "", "按这张图给出的建议：点一个填入设置（不运行），或写一句话再点“生成”")
+    assert w.ai_status.text() in (w.suggestion.question.text if w.suggestion.question else "", "按这张图给出的建议：点一个填入设置，不会运行；或写一句话再点“生成”")
     plan = w.generate_workflow("统计颗粒的粒径分布", wait=True)
     app.processEvents()
     assert plan is not None and plan.recipe == "particles"

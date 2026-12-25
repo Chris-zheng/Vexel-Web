@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qtpy.QtWidgets import QPushButton, QWidget
+from qtpy.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from vexel.i18n import tr
 from vexel.packs.fluo import analysis as an
@@ -25,7 +25,12 @@ class FluoChartsMixin:
         from vexel.ui.sem_charts import DistributionChart
 
         self.cell_chart = DistributionChart(wide=True, volume=False)
-        return self._shell_pages(image, self.cell_chart, empty="先在 ③ 分析 运行一次",
+        box = QWidget()  # with tracks (所有时间点), intensity over time above the distribution
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self._build_track_chart(), 3)
+        v.addWidget(self.cell_chart, 2)
+        return self._shell_pages(image, box, empty="先在 ③ 分析 运行一次",
                                  image_tip="通道图像和细胞轮廓", chart_tip="细胞的分布：直方图或两个量的散点图")  # fmt: skip
 
     def _build_charts_link(self) -> QPushButton:

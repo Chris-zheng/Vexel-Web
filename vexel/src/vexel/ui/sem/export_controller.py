@@ -184,7 +184,7 @@ class SemExportMixin:
             return
         lines = []
         if cal is None or not cal.ok:
-            lines.append(tr("⚠ 未标定（已跳过标定）：长度以像素为单位"))
+            lines.append(tr("⚠ 未标定：长度以像素为单位"))
         elif cal.needs_confirmation:
             lines.append(tr("⚠ 标定待确认"))
         if cal is not None and not cal.crop_confirmed:
@@ -195,12 +195,12 @@ class SemExportMixin:
         if ms.items:
             included.append(tr(f"手动测量 {len(ms.items)} 项"))
         elif self.workflow.is_skipped(WorkflowStep.MEASURE):
-            lines.append(tr("↷ 已跳过手动测量（报告自动省略该章节）"))
+            lines.append(tr("↷ 已跳过手动测量，报告省略该章节"))
         if ms.analyses:
             included.append(tr(f"分割结果 {len(ms.analyses)} 项"))
         elif self.workflow.is_skipped(WorkflowStep.SEGMENT):
-            lines.append(tr("↷ 已跳过分割（报告自动省略该章节）"))
-        lines.append(tr("报告包含：") + (" · ".join(included) if included else tr("暂无测量或分割结果（可跳过报告）")))
+            lines.append(tr("↷ 已跳过分割，报告省略该章节"))
+        lines.append(tr("报告包含：") + (" · ".join(included) if included else tr("暂无测量或分割结果，可跳过报告")))
         self.report_info.setText("\n".join(lines))
         has = bool(ms.items or ms.analyses)
         for b in (self.report_preview_btn, self.report_html_btn, self.report_xlsx_btn, self.report_png_btn):
@@ -280,13 +280,13 @@ class SemExportMixin:
 
         if self.path is None:
             return
-        note, ok = QInputDialog.getMultiLineText(self, tr("诊断包"), tr("发生了什么？（可以不填）"))
+        note, ok = QInputDialog.getMultiLineText(self, tr("诊断包"), tr("发生了什么？可以不填"))
         if not ok:
             return
         path, _ = QFileDialog.getSaveFileName(self, tr("保存诊断包"), str(self.path.with_name(self.path.stem + tr("_诊断包.zip"))), "Zip (*.zip)")
         if path:
             out = self.bugreport(path, note)
-            self.say(tr(f"已保存诊断包：{out.name}（发送前可以解压查看）"))
+            self.say(tr(f"已保存诊断包：{out.name} · 发送前可以解压查看"))
 
     def bugreport(self, path: str | Path, note: str = "") -> Path:
         from vexel.bugreport import write_bundle

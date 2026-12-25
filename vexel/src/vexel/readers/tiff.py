@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import dask.array as da
+import numpy as np
 import tifffile
 import zarr
 
@@ -110,6 +111,44 @@ def list_series(path: str | Path) -> list[dict[str, Any]]:
     return out
 
 
+def _page_reader(tif: tifffile.TiffFile, series: int, level: int | None, shape: tuple[int, ...], raw_axes: str) -> Any:
+    """``(t, z slice) -> CZYX ndarray`` reading only the pages of that time point (and planes)
+    with tifffile, which decodes them in parallel straight into one array; None when the
+    series' pages do not map onto its leading axes (then the generic lazy path reads it)."""
+    ser = tif.series[series]
+    pages = ser.levels[level].pages if level is not None else ser.pages
+    n_pages = len(pages)
+    k = next((i for i in range(len(shape) + 1) if int(np.prod(shape[:i], dtype=np.int64)) == n_pages), None)
+    if k is None or not set(raw_axes[k:]) <= {"Y", "X", "S"} or not {"Y", "X"} <= set(raw_axes[k:]):
+        return None
+    lead_axes = "".join(_AXIS_MAP[a] for a in raw_axes[:k])
+    page_axes = "".join(_AXIS_MAP[a] for a in raw_axes[k:])
+    lead_shape, page_shape = tuple(shape[:k]), tuple(shape[k:])
+    index = np.arange(n_pages).reshape(lead_shape) if k else np.arange(1).reshape(())
+
+    def read(t: int, z: slice) -> np.ndarray:
+        sel = tuple(slice(t, t + 1) if a == "T" else z if a == "Z" else slice(None) for a in lead_axes)
+        keys = index[sel]
+        sub = keys.shape
+        keys = [int(i) for i in keys.ravel()]
+        if not keys:
+            raise ValueError("no pages selected")
+        arr = tif.asarray(key=keys, series=series, level=level).reshape(sub + page_shape)
+        axes = lead_axes + page_axes
+        for ax in "TCZ":  # missing axes: length 1, then T and Z selected as the lazy path does
+            if ax not in axes:
+                arr = arr[np.newaxis]
+                axes = ax + axes
+                if ax == "T" and t != 0:
+                    raise IndexError(t)
+                if ax == "Z":
+                    arr = arr[z]  # the new length-1 Z is axis 0: sliced as data[t, :, z] would be
+        arr = np.transpose(arr, [axes.index(a) for a in "TCZYX"])[0]
+        return np.ascontiguousarray(arr)
+
+    return read
+
+
 class TiffReader(Reader):
     name = "tiff"
 
@@ -117,7 +156,8 @@ class TiffReader(Reader):
         return path.is_file() and path.suffix.lower() in {".tif", ".tiff"}
 
     def open(self, path: Path, *, series: int = 0, level: int = 0) -> SpatialVolume:
-        with tifffile.TiffFile(path) as tif:
+        tif = tifffile.TiffFile(path)  # kept open for the fast per-time-point read; close() releases it
+        try:
             n_series = len(tif.series)
             if not 0 <= series < n_series:
                 raise IndexError(f"{path}: series {series} out of range (file has {n_series} series)")
@@ -125,15 +165,23 @@ class TiffReader(Reader):
             n_levels = len(getattr(ser, "levels", [ser]))
             lvl = min(max(0, int(level)), n_levels - 1)
             raw_axes = ser.levels[lvl].axes if n_levels > 1 else ser.axes
+            raw_shape = tuple(int(s) for s in (ser.levels[lvl].shape if n_levels > 1 else ser.shape))
             if tif.is_ome and tif.ome_metadata:
                 calib = _ome_calibration(tif.ome_metadata, series=series)
             elif tif.is_imagej:
                 calib = _imagej_calibration(tif)
             else:
                 calib = {}
-        axes = "".join(_AXIS_MAP.get(a, "?") for a in raw_axes)
-        if "?" in axes or len(set(axes)) != len(axes):
-            raise ValueError(f"{path}: cannot map TIFF axes {raw_axes!r} onto TCZYX")
+            axes = "".join(_AXIS_MAP.get(a, "?") for a in raw_axes)
+            if "?" in axes or len(set(axes)) != len(axes):
+                raise ValueError(f"{path}: cannot map TIFF axes {raw_axes!r} onto TCZYX")
+            try:
+                fast = _page_reader(tif, series, lvl if n_levels > 1 else None, raw_shape, raw_axes)
+            except Exception:  # noqa: BLE001 - an unusual layout: the lazy path reads it
+                fast = None
+        except BaseException:
+            tif.close()
+            raise
         store = tifffile.imread(path, aszarr=True, series=series, level=lvl if n_levels > 1 else None, chunkmode="page")
         opened = zarr.open(store, mode="r")
         if isinstance(opened, zarr.Group):
@@ -159,6 +207,8 @@ class TiffReader(Reader):
             },
         )
         vol._closers.append(store.close)  # the zarr store keeps the TIFF open
+        vol._closers.append(tif.close)
+        vol._fast_read = fast
         return vol
 
 

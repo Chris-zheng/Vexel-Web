@@ -9,7 +9,7 @@ from qtpy.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFor
 
 from vexel.agent import models
 from vexel.i18n import tr
-from vexel.ui.widgets import heading, muted
+from vexel.ui.widgets import add_choice, heading, muted
 
 PRIVACY = {
     "rules": "完全离线，不发出任何网络请求。",
@@ -35,7 +35,7 @@ class ModelSettingsDialog(QDialog):
         form = QFormLayout()
         self.provider = QComboBox()
         for name in models.PROVIDERS:
-            self.provider.addItem(tr(models.LABELS[name]), name)
+            add_choice(self.provider, tr(models.LABELS[name]), name)
         from vexel.policy import load_policy
 
         self.policy = load_policy()
@@ -55,7 +55,7 @@ class ModelSettingsDialog(QDialog):
         self.key_label = QLabel()
         for edit in (self.model_edit, self.url_edit):
             edit.setMinimumWidth(400)
-        self.images_check = QCheckBox(tr("同时发送降采样的四宫格诊断图（默认只发数字）"))
+        self.images_check = QCheckBox(tr("同时发送降采样的四宫格诊断图"))
         form.addRow(tr("模型来源"), self.provider)
         form.addRow(tr("模型名"), self.model_edit)
         form.addRow(tr("服务地址"), self.url_edit)
@@ -95,7 +95,7 @@ class ModelSettingsDialog(QDialog):
         env = tier.get("api_key_env") or ("ANTHROPIC_API_KEY" if name == "claude" else "")
         if env:
             state = tr("已设置") if os.environ.get(env) else tr("未设置")
-            extra = tr("（或已用 ant auth login 登录）") if name == "claude" else ""
+            extra = tr("；或已用 ant auth login 登录") if name == "claude" else ""
             self.key_label.setText(tr(f"环境变量 {env}：{state}{extra}"))
         else:
             self.key_label.setText(tr("不需要") if name in ("rules", "local") else tr("按服务要求设置环境变量，并在配置文件里写 api_key_env"))

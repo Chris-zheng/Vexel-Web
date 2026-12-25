@@ -272,7 +272,7 @@ def build_report(
     cols = [] if droplet else [m for m in a.metrics][:4]
     head = ["#", "文件", "组", "重复", "状态", *(["直径", "CV %", "λ", "阳性比例"] if droplet else [m.zh for m in cols]), "质控", "报告"]
     rows = []
-    status_zh = {"completed": "完成", "resumed": "完成（沿用）", "failed": "失败", "missing": "找不到文件", "stopped_by_qc": "质控中止"}
+    status_zh = {"completed": "完成", "resumed": "完成 · 沿用", "failed": "失败", "missing": "找不到文件", "stopped_by_qc": "质控中止"}
     res = pd.read_csv(out / "results.csv") if (out / "results.csv").exists() else pd.DataFrame()
     by_id = {r["id"]: r for r in res.to_dict("records")} if not res.empty else {}
     for f in files:

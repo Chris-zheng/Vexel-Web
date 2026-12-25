@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
 from vexel.i18n import tr
 from vexel.ui.info import with_info
 from vexel.ui.sem_canvas import TOOL_HINTS
-from vexel.ui.widgets import muted
+from vexel.ui.widgets import add_choice, muted
 from vexel.ui.workflow import TAB_3D, TAB_AUTO, TAB_MEASURE, TAB_PROCESSING
 
 
@@ -278,10 +278,10 @@ class SemTrainMixin:
         self.train_local_btn, self.train_online_btn, self._train_where = train.local_btn, train.online_btn, train.where
         self._train_where.buttonToggled.connect(lambda *_: self._update_train_section())
         self.train_quality = QComboBox()
-        self.train_quality.addItem(tr("快速（几分钟）"), "quick")
-        self.train_quality.addItem(tr("标准（更准，时间约三倍）"), "standard")
+        add_choice(self.train_quality, tr("快速（几分钟）"), "quick")
+        add_choice(self.train_quality, tr("标准（更准，时间约三倍）"), "standard")
         if online:
-            self.train_quality.addItem(tr("云端 GPU（更大的训练，图像上传到训练服务器）"), "cloud")
+            add_choice(self.train_quality, tr("云端 GPU（更大的训练，图像上传到训练服务器）"), "cloud")
         self.train_quality.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.train_quality.setMinimumContentsLength(6)
         self.train_quality.setVisible(self._advanced())  # how long to train: expert mode
@@ -397,7 +397,7 @@ class SemTrainMixin:
         """A new class (named in a dialog unless ``name``); it becomes the current one."""
         names = self._class_names()
         if name is None:
-            text, ok = QInputDialog.getText(self, tr("添加类别"), tr("新类别的名字（例如 团聚体、杂质、棒状颗粒）："))
+            text, ok = QInputDialog.getText(self, tr("添加类别"), tr("新类别的名字，例如 团聚体、杂质、棒状颗粒："))
             if not ok or not text.strip():
                 return None
             name = text.strip()
@@ -435,7 +435,7 @@ class SemTrainMixin:
         names = self._class_names()
         k = k or self.current_class()
         if k <= 1 or k > len(names):
-            self.say(tr("第一个类别不能删除（可以重命名）"))
+            self.say(tr("第一个类别不能删除，可以重命名"))
             return False
         if ask and QMessageBox.question(self, tr("删除类别"), tr(f"删除类别“{names[k - 1]}”？属于它的颗粒改为“{names[0]}”（可撤销）")) != QMessageBox.StandardButton.Yes:
             return False
@@ -452,7 +452,7 @@ class SemTrainMixin:
             self.set_seg_page("train")
         self._train_hint = True
         self.set_tool("train_roi")
-        self.say(tr("框选一个训练区域（约 10–30 个颗粒）：在图上点两个对角"))
+        self.say(tr("框选一个有 10–30 个颗粒的训练区域：在图上点两个对角"))
 
     def add_training_roi(self, box: list[float]) -> Any:
         """A training region: a particle measurement of the box, pre-filled by the current particle
@@ -599,7 +599,7 @@ class SemTrainMixin:
         self.add_particle_edit({"kind": "confirm", "polygon": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]})
         if self.view.tool == "fix_confirm":
             self.show_unreviewed()
-        self.say(tr(f"已确认 {len(pts)} 个颗粒（可撤销）"))
+        self.say(tr(f"已确认 {len(pts)} 个颗粒"))
         return len(pts)
 
     def _roi_done_toggled(self, on: bool) -> None:
@@ -632,7 +632,7 @@ class SemTrainMixin:
             n = int(an.value("particles") or 0) + int(an.value("at_border") or 0) if an is not None and not an.error else 0
             miss = self._roi_missing.get(r.id)
             u = usable(r)
-            state = tr("已标完 ✓") if u == "complete" else tr("部分标注（只训练）") if u == "partial" else tr("未完成")
+            state = tr("已标完 ✓") if u == "complete" else tr("部分标注 · 只训练") if u == "partial" else tr("未完成")
             seen = ""
             for key, (nn, rv, _p) in self._review_cache.items():
                 if key[0] == r.id and nn and rv < nn:
@@ -838,7 +838,7 @@ class SemTrainMixin:
         except (OSError, ValueError) as e:
             self.say(tr(f"没有加入训练集：{e}"))
             return None
-        where = tr("测试图（只用来检验）") if added["split"] == "test" else tr("训练图")
+        where = tr("测试图 · 只用来检验") if added["split"] == "test" else tr("训练图")
         self.say(tr(f"已加入训练集：{added['added']} 个区域，这张图是{where}"))
         self._update_train_section()
         return added

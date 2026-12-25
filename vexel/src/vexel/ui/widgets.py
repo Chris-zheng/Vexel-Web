@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from qtpy.QtCore import QPointF, QRectF, QSize, Qt, QUrl
@@ -32,6 +33,28 @@ def muted(text: str = "") -> QLabel:
     label.setObjectName("muted")
     label.setWordWrap(True)
     return label
+
+
+_NOTE = re.compile(r"^(.+?)\s*[（(]([^（）()]+)[）)]\s*$")
+_KEEP = re.compile(r"^([A-Z0-9][A-Za-z0-9/₀²³σ.+× -]{0,7}|[a-zµ]{1,3}[²³]?(/[a-zµ]{1,3})?)$")  # abbreviations and units stay: "二次电子像（SE）"
+
+
+def short_choice(text: str) -> tuple[str, str]:
+    """An option's name without its explanation in brackets, and the whole text for hovering:
+    "快速（几分钟）" gives ("快速", "快速（几分钟）"); "Quick (minutes)" ("Quick", …). Names whose
+    brackets hold an abbreviation or a unit come back whole, with no hover text."""
+    m = _NOTE.match(text)
+    if m is None or _KEEP.match(m.group(2).strip()):
+        return text, ""
+    return m.group(1), text
+
+
+def add_choice(combo: Any, text: str, data: Any = None) -> None:
+    """``combo.addItem`` with the short name shown and the explanation on hover (``short_choice``)."""
+    short, full = short_choice(text)
+    combo.addItem(short, data)
+    if full:
+        combo.setItemData(combo.count() - 1, full, Qt.ItemDataRole.ToolTipRole)
 
 
 def heading(text: str) -> QLabel:

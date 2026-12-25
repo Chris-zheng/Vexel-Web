@@ -7,6 +7,8 @@ import json
 import platform
 import re
 import sys
+import threading
+from concurrent.futures import Future
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,44 @@ def sha256_path(path: Path) -> tuple[str, int]:
 
 
 _CONTENT_CACHE: dict[tuple[str, int, int], str] = {}
+_IN_FLIGHT: dict[tuple[str, int, int], Future[str]] = {}  # digests being worked out (content_sha256_async)
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def _content_key(p: Path) -> tuple[str, int, int]:
+    st = p.stat()
+    return (str(p.resolve()), st.st_size, st.st_mtime_ns)
+
+
+def content_sha256_async(path: str | Path) -> Future[str]:
+    """Start working out ``content_sha256(path)`` on a background thread and return its future
+    (already done when the digest is known). A ``content_sha256`` call for the same file while
+    it runs waits for it instead of reading the file again. The thread is a daemon: quitting
+    Vexel does not wait for a big file's digest."""
+    p = Path(path)
+    key = _content_key(p)
+    with _IN_FLIGHT_LOCK:
+        done: Future[str] = Future()
+        if key in _CONTENT_CACHE:
+            done.set_result(_CONTENT_CACHE[key])
+            return done
+        if key in _IN_FLIGHT:
+            return _IN_FLIGHT[key]
+        _IN_FLIGHT[key] = fut = done
+
+    def work() -> None:
+        try:
+            digest = sha256_path(p)[0]
+            _CONTENT_CACHE[key] = digest
+            fut.set_result(digest)
+        except BaseException as e:  # noqa: BLE001 - handed to whoever waits for it
+            fut.set_exception(e)
+        finally:
+            with _IN_FLIGHT_LOCK:
+                _IN_FLIGHT.pop(key, None)
+
+    threading.Thread(target=work, name="vexel-sha256", daemon=True).start()
+    return fut
 
 
 def content_sha256(path: str | Path | None = None, array: Any = None) -> str | None:
@@ -51,9 +91,15 @@ def content_sha256(path: str | Path | None = None, array: Any = None) -> str | N
     if path is not None:
         p = Path(path)
         if p.exists():
-            st = p.stat()
-            key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+            key = _content_key(p)
             if key not in _CONTENT_CACHE:
+                with _IN_FLIGHT_LOCK:
+                    running = _IN_FLIGHT.get(key)
+                if running is not None:
+                    try:
+                        return running.result()  # being worked out already: wait for the rest of it
+                    except Exception:  # noqa: BLE001 - read it here, which raises what went wrong
+                        pass
                 _CONTENT_CACHE[key] = sha256_path(p)[0]
             return _CONTENT_CACHE[key]
     if array is not None:

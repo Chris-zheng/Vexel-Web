@@ -83,7 +83,7 @@ class SemProcessMixin:
         names = [tr(OPS[st.op].label) for st in self.ms.processing.active() if st.op in OPS]
         self.task_bar.begin("process", tr("正在处理图像：") + " + ".join(names))
         self.sat_info.setText(tr("图像处理中…"))
-        self.say(tr("图像处理中…（完成后数值和图像自动更新）"))
+        self.say(tr("图像处理中…"))
 
     _auto_thread: QThread | None = None
     _auto_job: _AutoJob | None = None
@@ -99,7 +99,7 @@ class SemProcessMixin:
         self._auto_job.step.connect(self._auto_step)
         self.task_bar.begin("auto", tr(f"正在分割：{len(todo)} 项"), len(todo))
         self._auto_thread.start()
-        self.say(tr("自动测量计算中…（大图需要一些时间，窗口可以继续使用）"))
+        self.say(tr("自动测量计算中…"))
 
     def _auto_step(self, i: int, n: int, name: str) -> None:
         self.task_bar.progress("auto", i, n, tr("正在分割：") + name)
@@ -193,6 +193,8 @@ class SemProcessMixin:
         if show:
             self.sat_badge.setText(f"<a href='show' style='color: {colors()['warn']}; text-decoration: none; font-weight: 600;'>⚠ {tr('过曝')} {frac:.2%}</a>")
         self.sat_badge.setVisible(show)
+        if hasattr(self, "sat_row"):
+            self.sat_row.setVisible(show)
 
     def _show_mask(self) -> None:
         res = self.result
@@ -234,7 +236,7 @@ class SemProcessMixin:
         self.steps.clear()
         for i, st in enumerate(self.ms.processing.steps, start=1):
             op = OPS.get(st.op)
-            label = f"{i}. {tr(op.label) if op else st.op}" + (tr("（仅显示）") if op and op.role == "display" else "")
+            label = f"{i}. {tr(op.label) if op else st.op}" + (" · " + tr("仅显示") if op and op.role == "display" else "")
             it = QListWidgetItem(label)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if st.enabled else Qt.CheckState.Unchecked)
@@ -270,6 +272,33 @@ class SemProcessMixin:
         elif existing is not None and self.ms.processing.steps[existing].enabled:
             self._edit_processing(lambda p, idx=existing: setattr(p.steps[idx], "enabled", False), select=existing)
 
+    def _quick_prep_values(self, op: str) -> dict[str, Any]:
+        """The settings of the chain's ``op`` step (for the short form under its button)."""
+        from vexel.packs.sem.process import OPS
+
+        st = next((st for st in self.ms.processing.steps if st.op == op), None) if self.ms is not None else None
+        return OPS[op].resolve(st.params) if st is not None and op in OPS else {}
+
+    def _quick_prep_params(self, op: str, params: dict[str, Any]) -> None:
+        """The short form under a button was edited: the step's settings (after a short pause)."""
+        self._quick_pending = (op, params)
+        timer = getattr(self, "_quick_timer", None)
+        if timer is None:
+            timer = self._quick_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(250)
+            timer.timeout.connect(self._apply_quick_params)
+        timer.start()
+
+    def _apply_quick_params(self) -> None:
+        pending, self._quick_pending = getattr(self, "_quick_pending", None), None
+        if pending is None or self.ms is None:
+            return
+        op, params = pending
+        index = next((i for i, st in enumerate(self.ms.processing.steps) if st.op == op), None)
+        if index is not None:
+            self.set_step_params(index, **params)
+
     def _update_prep_summary(self) -> None:
         """Update the one-line calibration + preprocessing summary bar in Segmentation."""
         if not hasattr(self, "prep_summary"):
@@ -286,7 +315,7 @@ class SemProcessMixin:
             parts.append(tr("已裁信息栏") if self.cal.crop_confirmed else tr("信息栏待确认"))
         if self.ms is not None:
             active = [tr(OPS[s.op].label) if s.op in OPS else s.op for s in self.ms.processing.active()]
-            parts.append(tr("全图：") + (" + ".join(active) if active else tr("原图（无增强）")))
+            parts.append(tr("全图：") + (" + ".join(active) if active else tr("原图")))
         self.prep_summary.set_summary(tr("预处理：") + " · ".join(parts))
 
     def _sync_live_toggle(self, on: bool) -> None:
@@ -311,7 +340,7 @@ class SemProcessMixin:
             return
         on = (not self.compare_on.isChecked()) if checked is None else bool(checked)
         self.compare_on.setChecked(on)
-        self.view.hud.flash(tr("左右对比卷帘：开启（拖动黄线调节）") if on else tr("左右对比卷帘：关闭"))
+        self.view.hud.flash(tr("卷帘对比：开启 · 拖动黄线") if on else tr("左右对比卷帘：关闭"))
 
     def _on_split_moved(self, pos: float) -> None:
         val = int(round(pos * 100))
@@ -334,7 +363,7 @@ class SemProcessMixin:
             self.wheel_mode_act.blockSignals(True)
             self.wheel_mode_act.setChecked(on)
             self.wheel_mode_act.blockSignals(False)
-        self.view.hud.flash(tr("滚轮模式：增减阈值（Ctrl+滚轮缩放，T 切回）") if on else tr("滚轮模式：画布缩放（Alt+滚轮调阈值）"))
+        self.view.hud.flash(tr("滚轮：调阈值 · Ctrl+滚轮缩放 · T 切回") if on else tr("滚轮：缩放 · Alt+滚轮调阈值"))
         return on
 
     def adjust_overlay_opacity(self, steps: int) -> float:
@@ -581,7 +610,7 @@ class SemProcessMixin:
         except ValueError:
             return {}
         if ad.changes:
-            self.say(tr("已按这张图调整：") + "；".join(tr(c.text()) for c in ad.changes))
+            self.say(tr("已按这张图调整：") + tr("；").join(tr(c.text()) for c in ad.changes))
         return dict(ad.preset.prep[0]["params"])
 
     def remove_step(self, index: int) -> None:

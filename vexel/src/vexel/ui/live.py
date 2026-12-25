@@ -212,7 +212,7 @@ class LiveWindow(QMainWindow):
         cards = QGridLayout()
         cards.setSpacing(10)
         self.card_fps, self.card_drop = Card(tr("处理速度")), Card(tr("丢帧"))
-        self.card_n, self.card_d = Card(tr("液滴数（窗口内）")), Card(tr("平均粒径"))
+        self.card_n, self.card_d = Card(tr("窗口内液滴数")), Card(tr("平均粒径"))
         self.card_f, self.card_extra = Card(tr("生成频率")), Card(tr("λ / 阳性比例"))
         for i, c in enumerate((self.card_fps, self.card_drop, self.card_n, self.card_d, self.card_f, self.card_extra)):
             cards.addWidget(c, i // 2, i % 2)
@@ -396,7 +396,7 @@ class LiveWindow(QMainWindow):
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         self._set_running(True)
-        self.status.setText(tr("正在建立背景（缓存开头若干帧）…") if self.mode == "replay" else tr("等待图像…"))
+        self.status.setText(tr("正在建立背景…") if self.mode == "replay" else tr("等待图像…"))
         self._thread.start()
         return True
 
@@ -437,7 +437,7 @@ class LiveWindow(QMainWindow):
         pix = QPixmap.fromImage(image).scaled(self.frame_view.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                                Qt.TransformationMode.SmoothTransformation)  # fmt: skip
         self.frame_view.setPixmap(pix)
-        self.frame_caption.setText(tr(f"第 {index} 帧（红线为液滴轮廓）"))
+        self.frame_caption.setText(tr(f"第 {index} 帧 · 红线：液滴轮廓"))
 
     def _on_update(self, snap: dict[str, Any]) -> None:
         self._show_alarms(snap.pop("alarms", []))

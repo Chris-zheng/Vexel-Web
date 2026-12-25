@@ -23,7 +23,7 @@ class SuggestionCard(QFrame):
     """Facts, up to three clickable suggestions with reasons, and at most one question."""
 
     picked = Signal(str)  # a workflow key
-    other = Signal()  # 其他（写一句）: back to the sentence
+    other = Signal()  # 其他…: back to the sentence
 
     # the question when nothing can be suggested (each module says what to do instead)
     EMPTY = "这张图的通道不够任何工作流程：请在“通道”里指定用途，或直接点一个图标"
@@ -52,7 +52,7 @@ class SuggestionCard(QFrame):
         self.buttons: dict[str, QPushButton] = {}
         row = QHBoxLayout()
         row.addStretch(1)
-        self.other_btn = QPushButton(tr("其他（写一句）"))
+        self.other_btn = QPushButton(tr("其他…"))
         self.other_btn.setFlat(True)
         self.other_btn.clicked.connect(self.other.emit)
         row.addWidget(self.other_btn)
@@ -90,7 +90,7 @@ class SuggestionCard(QFrame):
         for e in s.excluded:
             why.setdefault(e.missing, []).append(tr(e.name))
         lines = ["· " + tr(f"{tr('、').join(names)}：{tr(missing)}") for missing, names in why.items()]
-        self.excluded.setText("\n".join([tr("不推荐（仍可点上面的图标）")] + lines) if lines else "")
+        self.excluded.setText("\n".join([tr("不推荐")] + lines) if lines else "")
         self.excluded.setVisible(bool(lines))
         if not s.items:
             self.question.setText(tr(self.empty))

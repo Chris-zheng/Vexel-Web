@@ -53,8 +53,9 @@ def test_segmentation_waits_for_a_method_and_training_for_its_end(app, tmp_path)
     assert not w.next_btn.isEnabled() and w.skip_btn.isEnabled()  # no method chosen: only 跳过此步
     assert "分割方法" in w.next_btn.toolTip()
     w.recipe_tile["particles"].click()
-    assert w.next_btn.isEnabled()
+    assert not w.next_btn.isEnabled() and "运行" in w.next_btn.toolTip() and w.next_btn.text() == "下一步 ›"
     w.run_analysis()
+    assert w.next_btn.isEnabled() and w.run_row.state == "ok"
     w.improve_btn.click()  # 标注与训练
     assert not w.next_btn.isEnabled() and not w.skip_btn.isEnabled()
     assert "训练" in w.next_btn.toolTip()
@@ -82,7 +83,8 @@ def test_a_running_training_locks_the_other_steps(app, tmp_path):
     w._choose()  # 打开: refused before any dialog
     assert w.tabs.currentIndex() == TAB_AUTO and "训练还在进行" in w.statusBar().currentMessage()
     w.task_bar.end("train")
-    assert not w.busy() and w.prev_btn.isEnabled() and w.next_btn.isEnabled()
+    assert not w.busy() and w.prev_btn.isEnabled() and w.skip_btn.isEnabled()
+    assert not w.next_btn.isEnabled() and "运行" in w.next_btn.toolTip()  # nothing run yet: 运行 first
     assert all(b.isEnabled() for b in w.workflow_bar.buttons.values()) and w.train_page_btn.isEnabled()
     w.jump_workflow(WorkflowStep.REPORT)
     assert w.tabs.currentIndex() != TAB_AUTO

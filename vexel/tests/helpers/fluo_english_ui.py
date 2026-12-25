@@ -35,6 +35,22 @@ def main(folder: str) -> int:
     seen = texts(w) + [w.statusBar().currentMessage()]
     w.open_path(path)
     seen += texts(w) + [w.statusBar().currentMessage()] + [w.page_bar.buttons["charts"].toolTip()]
+    w.open_step("prep")  # ② 预处理: every step's button, its short form and the preview line
+    flat = Path(folder) / "flat.tif"
+    tifffile.imwrite(flat, img[:1].astype("float32") * 0 + 1)
+    w.choose_flat(str(flat))
+    for name, btn in w.prep_strip.buttons.items():
+        if not btn.isChecked():
+            btn.click()  # on, and its settings
+        w.prep_strip.select(name)
+        w.wait_prep_preview()
+        seen += texts(w) + [w.preview_note.text(), w.prep_strip.detail_title.text()]
+    w.toggle_compare_split(True)
+    seen += texts(w) + [w.statusBar().currentMessage()]
+    w._prep_on.clear()
+    w._prep_sync()
+    seen += [w.steps.button("prep").toolTip()] + texts(w)
+    w.toggle_compare_split(False)
     w._ask = lambda title, text: seen.extend([title, text]) or True  # type: ignore[method-assign]
     w.workflow_tiles.describe.click()  # suggestions from the channels, before any sentence
     seen += texts(w) + [w.describe_box.status.text()] + [b.toolTip() for b in w.suggest_card.buttons.values()]
@@ -63,6 +79,37 @@ def main(folder: str) -> int:
     from vexel.packs.fluo.io import from_array
     from vexel.ui.preferences import PreferencesDialog, load_prefs
 
+    from vexel.synthetic.fluo import dividing_series
+
+    series, _ = dividing_series(frames=5, n_cells=4, divide={0: 2})  # 所有时间点: tracks, counts, lineages
+    ts_path = Path(folder) / "series.ome.tif"
+    tifffile.imwrite(ts_path, series, ome=True, metadata={"axes": "TCYX", "Channel": {"Name": ["DAPI", "Actin"]}})
+    w.open_path(ts_path, offer=False)
+    w.choose_workflow("cells")
+    w.open_step("analyze")
+    seen += texts(w)
+    w.track_box.setChecked(True)
+    w.run(wait=True)
+    seen += texts(w) + [w.statusBar().currentMessage(), w.task_bar.toolTip()]
+    w.t_slider.setValue(3)
+    seen += texts(w) + [w.statusBar().currentMessage()]
+    seen += [w.lineage_tree.headerItem().text(c) for c in range(3)] + [w.track_note.text(), w.counts_table.toolTip()]
+    w.show_page("charts")  # intensity over time
+    seen += texts(w) + [w.track_plot.ylabel, w.track_plot.xlabel, w.chart_page.info.text(), w.chart_page.heading.text()]
+    w.select_track(None)
+    seen += [w.track_pick_note.text()]
+    for key, b in w.link_buttons.items():  # 修改连接: each tool's hint, a refusal, a change
+        b.click()
+        seen += [w.link_hint.text(), b.toolTip()]
+    tl = w.timelapse
+    kid = int(tl.tracks().query("parent_id >= 0")["track_id"].iloc[0])
+    w._correct_links("join", first=kid, second=kid)
+    seen += [w.link_hint.text()]
+    w._correct_links("break", track=kid, frame=int(tl.tracks().set_index("track_id").loc[kid, "first_frame"]))
+    seen += [w.link_hint.text(), w.statusBar().currentMessage()]
+    w.set_link_tool(None)
+    seen += [w.link_hint.text()]
+    w.show_page("image")
     w.set_image(from_array(img[:2], ["C1", "C2"], pixel_size=0.325))  # generic names: one question
     w.workflow_tiles.describe.click()
     seen += texts(w) + [w.describe_box.status.text()]

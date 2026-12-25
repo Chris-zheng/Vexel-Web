@@ -152,7 +152,7 @@ class SemAutoMeasureMixin:
         """Particles found by the newest imported particle model (the particles recipe, kind "model")."""
         ref = self._particle_model()
         if ref is None or self.ms is None:
-            self.say(tr("还没有导入颗粒模型（文件 → 模型）"))
+            self.say(tr("还没有导入颗粒模型：文件 → 模型"))
             return None
         i = self.recipe.findData("particles")
         if i >= 0:
@@ -236,7 +236,7 @@ class SemAutoMeasureMixin:
             self._update_nav()  # 下一步 waits for training on 标注与训练
         if train and self.ms is not None and not self._rois() and self.view.tool != "train_roi":
             self.set_tool("train_roi")
-            self.say(tr("框选一个训练区域（约 10–30 个颗粒）：在图上点两个对角"))
+            self.say(tr("框选一个有 10–30 个颗粒的训练区域：在图上点两个对角"))
 
     def _adopt_shared_classes(self) -> None:
         """A record without its own classes starts from the list last used on this computer (so
@@ -323,7 +323,7 @@ class SemAutoMeasureMixin:
         self.seg_model.clear()
         for i in range(w.count()):
             data = w.itemData(i)
-            self.seg_model.addItem(tr("经典方法（工作流自带）") if not data else w.itemText(i), data)
+            self.seg_model.addItem(tr("经典方法") if not data else w.itemText(i), data)
         self.seg_model.setCurrentIndex(w.currentIndex())
         self.seg_model.setToolTip(w.toolTip())
         self.seg_model.blockSignals(False)
@@ -375,7 +375,7 @@ class SemAutoMeasureMixin:
         self._decide_plan("adjust")
         self._picked = True
         self._suggestion_followed(self.recipe.currentData(), via="words")  # the suggestion log (sem/suggest_panel)
-        self.ai_status.setText(tr(f"已生成：{tr(RECIPES[plan.recipe].label)}（{who}）"))
+        self.ai_status.setText(tr("已生成：") + tr(RECIPES[plan.recipe].label) + " · " + tr(who))
         self.ai_info.set_text("\n".join(tr(r) for r in plan.reasons))
         return plan
 
@@ -477,7 +477,7 @@ class SemAutoMeasureMixin:
     def _suggest_add_btn_update(self) -> None:
         if hasattr(self, "roi_suggest_add_btn"):
             self.roi_suggest_add_btn.setVisible(bool(self.suggestions))
-            self.roi_suggest_add_btn.setText(tr(f"加为训练区域（{len(self.suggestions)}）"))
+            self.roi_suggest_add_btn.setText(tr("加为训练区域") + f" · {len(self.suggestions)}")
 
     def keep_trained_model(self) -> str | None:
         """保存模型: the newest trained model becomes 我的模型 (even when it did not beat the classical
@@ -545,6 +545,8 @@ class SemAutoMeasureMixin:
             self.train_quality.setVisible(adv)
         if hasattr(self, "proc_expert"):
             self.proc_expert.setVisible(adv)
+        if hasattr(self, "quick_prep"):
+            self.quick_prep.set_form_enabled(not adv)  # 专家模式: the step's full form in the list below instead
         if getattr(self, "_auto_widgets", None) is not None and hasattr(self, "advanced_btn"):
             self._mark_params()
 
@@ -673,7 +675,7 @@ class SemAutoMeasureMixin:
                 what = ([tr("图上的实时预览")] if preview else []) + ([tr(f"{len(done)} 项已运行的分割")] if done else [])
                 name_old = tr(PRESETS[old].label) if old in PRESETS else old
                 name_new = tr(PRESETS[key].label) if key in PRESETS else key
-                if not self._ask(tr("切换工作流"), tr(f"切换到“{name_new}”会移除“{name_old}”的结果：") + tr("、").join(what) + tr("。继续吗？（可撤销）")):
+                if not self._ask(tr("切换工作流"), tr(f"切换到“{name_new}”会移除“{name_old}”的结果：") + tr("、").join(what) + tr("。继续吗？可以撤销。")):
                     if old in self.recipe_tile:
                         self.recipe_tile[old].setChecked(True)
                     return False
@@ -684,7 +686,7 @@ class SemAutoMeasureMixin:
                     self.ms.analyses = [a for a in self.ms.analyses if a.id not in ids]
                     self._shown_spec = None
                     self._changed()
-                self.say(tr(f"已移除“{name_old}”的结果（可撤销）"))
+                self.say(tr(f"已移除“{name_old}”的结果，可以撤销"))
         self._picked = True
         self._method_chosen = True
         i = self.recipe.findData(key)
@@ -885,7 +887,7 @@ class SemAutoMeasureMixin:
     def _default_text(self, prm: Any, value: Any = None) -> str:
         v = prm.default if value is None else value
         if prm.kind == "model":
-            return tr("阈值（不用模型）")
+            return tr("阈值")
         if prm.kind == "choice":
             return tr(dict(prm.choices).get(v, str(v)))
         if prm.kind == "bool":
@@ -899,7 +901,7 @@ class SemAutoMeasureMixin:
         pr = self._preset() if self._auto_widgets else None
         changed = {name for name, (prm, w) in self._auto_widgets.items() if _param_value(prm, w) != pr.params.get(name, prm.default)}
         prep_changed = pr is not None and self._prep_key(self._prep_steps()) != self._prep_key(pr.steps())
-        self.prep_title.setText(tr("预处理") + (tr("（已改）") if prep_changed else ""))
+        self.prep_title.setText(tr("预处理") + (" · " + tr("已改") if prep_changed else ""))
         from vexel.ui.theme import colors
 
         self.prep_title.setStyleSheet("font-weight: 600;")
@@ -918,7 +920,7 @@ class SemAutoMeasureMixin:
         self.auto_box.setVisible(opened)
         self._params_changed = n
         self._show_workflow(pr)
-        self.advanced_btn.setText(("▾ " if opened else "▸ ") + tr("参数") + (tr(f"（{n} 项已改）") if n else tr("（默认值，可修改）")))
+        self.advanced_btn.setText(("▾ " if opened else "▸ ") + tr("参数") + (" · " + tr(f"{n} 项已改") if n else ""))
         self.reset_params_btn.setEnabled(bool(n))
         self._update_prep_summary()  # the 分割 page's summary names this method's own preprocessing
 
@@ -929,11 +931,13 @@ class SemAutoMeasureMixin:
         if not getattr(self, "_loading_params", False):
             self._live_timer.start()
 
-    def _previewing(self) -> bool:
+    def _previewing(self, anywhere: bool = False) -> bool:
         """Previews run on the preset side of the segmentation step, with 实时预览 on, and no
-        recorded measurement selected (changes to that one recompute it instead)."""
-        return (self.ms is not None and self.image is not None and self.live_on.isChecked() and self.seg_preset.isVisibleTo(self)
-                and self.tabs.currentIndex() == TAB_AUTO and not getattr(self, "_loading_params", False) and self._method_chosen)  # fmt: skip
+        recorded measurement selected (changes to that one recompute it instead). ``anywhere``:
+        on any step (a preview made on ③ stays on the picture after it, see ``pause_live_preview``)."""
+        here = anywhere or (self.seg_preset.isVisibleTo(self) and self.tabs.currentIndex() == TAB_AUTO)
+        return (self.ms is not None and self.image is not None and self.live_on.isChecked() and here
+                and not getattr(self, "_loading_params", False) and self._method_chosen)  # fmt: skip
 
     def _want_preview(self) -> None:
         if hasattr(self, "live_on") and self._previewing():
@@ -991,8 +995,8 @@ class SemAutoMeasureMixin:
             return None
         if rev is not None and rev != self._preview_rev:
             return None  # stale superseded preview: discard
-        if not self._previewing():
-            self.clear_live_preview()
+        if not self._previewing() and not (self.tabs.currentIndex() != TAB_AUTO and self._previewing(anywhere=True)):
+            self.clear_live_preview()  # (one finished after leaving ③ is still this method's: it is shown)
             return None
         if isinstance(res, Exception):
             self._show_preview(None, str(res))
@@ -1015,6 +1019,14 @@ class SemAutoMeasureMixin:
             nums = " · ".join(f"{tr(lab)} {self._fmt(v, kind, unit, f)}" for lab, v, kind in picked)
             self.preview_info.setText(tr("预览（未加入记录，点“运行”加入）：") + (nums or tr("没有结果")))
         self.preview_info.setVisible(bool(self.preview_info.text()))
+
+    def pause_live_preview(self) -> None:
+        """Leaving ③ 分析 (2026-12-24): the segmentation preview stays on the picture, under the
+        叠加层 switch, until 运行, another method, another image or 标注与训练 takes it away; it is
+        not computed again while another step is open."""
+        self._preview_again = False
+        if hasattr(self, "_live_timer"):
+            self._live_timer.stop()
 
     def clear_live_preview(self) -> None:
         """Take the preview off the picture (after 运行, or when leaving the preset side)."""
@@ -1065,7 +1077,7 @@ class SemAutoMeasureMixin:
                 target = recipe
             if target and target != self.recipe.currentData():
                 if self.recipe.findData(target) < 0 and target in RECIPES:  # a preview method in a record made with it
-                    self.recipe.addItem(tr(RECIPES[target].label) + tr("（预览）"), target)
+                    self.recipe.addItem(tr(RECIPES[target].label) + " · " + tr("预览"), target)
                 self.recipe.setCurrentIndex(self.recipe.findData(target))
             for name, (prm, w) in self._auto_widgets.items():
                 v = params.get(name, prm.default)
@@ -1096,7 +1108,7 @@ class SemAutoMeasureMixin:
             x0, y0, x1, y1 = region
             self.region_label.setText(tr(f"区域：x {x0:.0f}–{x1:.0f}，y {y0:.0f}–{y1:.0f}（{x1 - x0:.0f}×{y1 - y0:.0f} 像素）"))
         else:
-            self.region_label.setText(tr("区域：整张图（信息栏以上）"))
+            self.region_label.setText(tr("区域：信息栏以上的整张图"))
 
     def run_analysis(self, recipe: str | None = None, region: list[float] | None | str = "pending", **params: Any) -> Any:
         """Add an automatic measurement (the panel's recipe, region and settings unless given) and run it."""
@@ -1113,13 +1125,21 @@ class SemAutoMeasureMixin:
                                         **params)  # type: ignore[arg-type]
         except ValueError as e:
             self._pop_undo()
+            if hasattr(self, "run_row"):
+                self.run_row.set_status("refused", tr("无法测量：") + str(e))
             QMessageBox.warning(self, tr("无法测量"), str(e))
             return None
         self.tabs.setCurrentIndex(TAB_AUTO)
         self._auto_select = spec.id
         self.set_region(None)
         self._changed()
-        return next((a for a in self.analyses if a.spec.id == spec.id), None)
+        done = next((a for a in self.analyses if a.spec.id == spec.id), None)
+        if done is not None and hasattr(self, "run_row"):  # under 运行: how it went
+            if done.error:
+                self.run_row.set_status("failed", tr("失败：") + f"{tr(done.error).splitlines()[0][:160]}", tr(done.error))
+            else:
+                self.run_row.set_status("ok", tr("完成") + " · " + tr(f"{len(done.objects)} 个对象"))
+        return done
 
     def auto_plan(self, goal: str | None = None, *, accept: bool | None = None, wait: bool | None = None) -> Any:
         """Recognise the image and plan its measurement (tried first). The plan is shown with its
@@ -1533,7 +1553,7 @@ class SemAutoMeasureMixin:
                 text = f"{val:.4g}" if isinstance(val, float) else str(val)
                 self.auto_table.setItem(i, j, QTableWidgetItem(text))
             if deletable:
-                self.auto_table.setCellWidget(i, len(df.columns), self._row_delete(lambda _c=False, k=i: self.delete_object(k), tr("删除这个颗粒（记为人工修正）")))
+                self.auto_table.setCellWidget(i, len(df.columns), self._row_delete(lambda _c=False, k=i: self.delete_object(k), tr("删除这个颗粒")))
         if deletable:
             self.auto_table.horizontalHeader().setSectionResizeMode(len(df.columns), QHeaderView.ResizeMode.Fixed)
             self.auto_table.horizontalHeader().resizeSection(len(df.columns), 28)

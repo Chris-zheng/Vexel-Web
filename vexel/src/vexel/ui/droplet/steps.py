@@ -32,14 +32,12 @@ class DropletStepsMixin:
     def _build_steps(self) -> tuple[Any, dict[str, Any]]:
         """The side panel: the shared step panel with a page per step and 上一步 / 跳过此步 / 下一步
         under it, at the width every module uses. Returns the panel and each page's layout."""
-        from qtpy.QtCore import Qt
-        from qtpy.QtWidgets import QFrame, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+        from qtpy.QtWidgets import QStackedWidget, QVBoxLayout
 
-        from vexel.i18n import language
+        from vexel.ui.shared.side_panel import page_scroll, side_panel
         from vexel.ui.shell.steps import NavBar, StepPanel
 
-        side = QWidget()
-        side.setFixedWidth(390 if language() == "zh" else 450)
+        side = side_panel()  # one surface, one border where it meets the image (UI1, alignment pass)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(0)
@@ -48,15 +46,7 @@ class DropletStepsMixin:
         self.step_pages = QStackedWidget()
         pages: dict[str, Any] = {}
         for key in PAGES:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            page = QFrame()
-            page.setObjectName("sidebar")
-            lay = QVBoxLayout(page)
-            lay.setSpacing(6)
-            scroll.setWidget(page)
+            scroll, _page, lay = page_scroll()  # the shared inset; never wider than the panel
             self.step_pages.addWidget(scroll)
             pages[key] = lay
         self.steps.set_body(self.step_pages)
@@ -147,17 +137,16 @@ class DropletStepsMixin:
         if self.busy():
             return tr(f"{self.busy()}还在进行：完成或取消后再继续")
         if self._pending_here() == "choose":
-            return tr("先选择要测什么（点一个图标）")
+            return tr("先点一个图标，选择要测什么")
         cur = self.steps.current()
         if cur in PAGES and PAGES.index(cur) + 1 < len(PAGES):
             nxt = PAGES[PAGES.index(cur) + 1]
-            if self.steps.is_locked(nxt) and self._pending_here() != "run":
-                return self.steps.button(nxt).toolTip()
+            if self.steps.is_locked(nxt):
+                return tr("先点“运行”") if self._pending_here() == "run" else self.steps.button(nxt).toolTip()
         return ""
 
     def go_step(self, delta: int) -> None:
-        """上一步 (-1) or 下一步 (+1). On ③ 分析 with something chosen and not yet run over every
-        frame, 下一步 runs it (④ 结果 opens when it is done)."""
+        """上一步 (-1) or 下一步 (+1). 下一步 never runs: 运行 and 预览 are the panel's buttons."""
         cur = self.steps.current()
         if cur not in PAGES or self._refuse_while_busy():
             return
@@ -165,9 +154,6 @@ class DropletStepsMixin:
             why = self._next_blocked()
             if why:
                 self.statusBar().showMessage(why)
-                return
-            if self._pending_here() == "run":
-                self.start(preview=False)
                 return
         i = PAGES.index(cur) + delta
         if 0 <= i < len(PAGES) and not self.steps.is_locked(PAGES[i]):
@@ -208,7 +194,7 @@ class DropletStepsMixin:
         self.prev_btn.setToolTip(wait)
         self.next_btn.setEnabled(0 <= i < len(PAGES) - 1 and not why)
         self.next_btn.setToolTip(why)
-        self.next_btn.setText(tr("运行 ›") if self._pending_here() == "run" else tr("下一步 ›"))
+        self.next_btn.setText(tr("下一步 ›"))
         self.skip_btn.setVisible(cur in SKIPPABLE)
         nxt_locked = cur in SKIPPABLE and self.steps.is_locked(PAGES[i + 1])
         self.skip_btn.setEnabled(not busy and not nxt_locked)

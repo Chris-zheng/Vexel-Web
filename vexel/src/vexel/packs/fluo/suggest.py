@@ -30,14 +30,14 @@ _PRIOR = {"cells": 0.50, "nuclei": 0.45, "positivity": 0.42, "translocation": 0.
 # modality names as ``io.read_optics`` and the readers keep them
 MODALITY = {"confocal": "共聚焦", "widefield": "宽场", "multiphoton": "双光子", "spinning_disk": "转盘共聚焦", "lightsheet": "光片"}
 NOT_IN_3D = {"spots", "coloc", "viability"}  # analysis.run_3d refuses these (NOT_IN_3D, VIABILITY_NOT_IN_3D)
-NOT_IN_3D_TEXT = "三维分析暂不支持（请在“分析用”里选投影或单层）"
+NOT_IN_3D_TEXT = "三维分析暂不支持：在“分析用”里选投影或单层"
 
 # the question's options, in the user's words
 QUESTION_TEXT = "这张图你想测什么？"
 _OPTION_TEXT = {
     "nuclei": "数细胞核", "cells": "每个细胞的强度或形态", "positivity": "每个细胞是否阳性",
-    "translocation": "标记是否入核（核/质比）", "spots": "斑点数量", "viability": "活细胞和死细胞比例",
-    "coloc": "两种蛋白是否在一起（共定位）",
+    "translocation": "核/质比：标记是否入核", "spots": "斑点数量", "viability": "活细胞和死细胞比例",
+    "coloc": "共定位：两种蛋白是否在一起",
 }  # fmt: skip
 
 

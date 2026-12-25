@@ -54,7 +54,7 @@ class ModelsDialog(QDialog):
             set_tone(warn, "warn")
             v.addWidget(warn)
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels([tr("模型"), tr("找什么"), tr("训练数据（许可证）"), tr("商用"), tr("状态")])
+        self.table.setHorizontalHeaderLabels([tr("模型"), tr("找什么"), tr("训练数据许可证"), tr("商用"), tr("状态")])
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(2, self.table.horizontalHeader().ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -154,7 +154,7 @@ class ModelsDialog(QDialog):
         from vexel.runtime.model_store import ImportError_, import_model
 
         if path is None:
-            path, _ = QFileDialog.getOpenFileName(self, tr("导入模型（.zip，或模型文件夹里的 card.json）"), "",
+            path, _ = QFileDialog.getOpenFileName(self, tr("导入模型：.zip 或模型文件夹里的 card.json"), "",
                                                   tr("Vexel 模型 (*.zip card.json)"))  # fmt: skip
             if not path:
                 return False

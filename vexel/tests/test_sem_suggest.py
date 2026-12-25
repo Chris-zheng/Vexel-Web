@@ -99,7 +99,7 @@ def test_only_offered_workflows_are_suggested():
 def test_facts_from_the_metadata():
     s = suggest(_fp("holes", {"holes": 1.0}), cal=_Cal())
     text = " · ".join(s.facts)
-    assert "500×400 像素" in text and "2 nm/像素（仪器元数据，已确认）" in text and "二次电子像（SE）" in text and "5 kV" in text
+    assert "500×400 像素" in text and "2 nm/像素 · 仪器元数据 · 已确认" in text and "二次电子像（SE）" in text and "5 kV" in text
     assert "Thermo Fisher" in text and "倾转" not in text
     assert "未标定" in " ".join(suggest(_fp("holes", {"holes": 1.0})).facts)
 

@@ -73,6 +73,7 @@ class FrameView(ImageCanvas):
         self.show_cells = True
         self.show_positive = True
         self.show_channel = False
+        self.overlay_opacity = 1.0  # 叠加层 on the image: everything a run drew
         self.layers: Any = None  # ui.droplet.run_layers.RunLayers of the shown run
         self.tool = "select"  # 选择 (drag to move) or measure (量液滴: drag across a droplet)
         self.marked: set[int] = set()  # 标记帧: frames the person marked
@@ -251,6 +252,11 @@ class FrameView(ImageCanvas):
         return int((self.rows["frame"] == self.frame).sum())
 
     def _draw_marks(self) -> None:
+        self._draw_marks_items()
+        for m in self._marks:
+            m.setOpacity(self.overlay_opacity)
+
+    def _draw_marks_items(self) -> None:
         for m in self._marks:
             self.scene().removeItem(m)
         self._marks = []
@@ -314,6 +320,12 @@ class FrameView(ImageCanvas):
             pen.setCosmetic(True)
             d = float(r.diameter_px)
             self._marks.append(self.scene().addEllipse(r.centroid_x_px - d / 2, r.centroid_y_px - d / 2, d, d, pen))
+
+    def set_overlay_opacity(self, alpha: float) -> None:
+        """How opaque what the run drew over the frame is (0.1 … 1.0; the 叠加层 slider)."""
+        self.overlay_opacity = max(0.1, min(1.0, float(alpha)))
+        for m in self._marks:
+            m.setOpacity(self.overlay_opacity)
 
     def set_layers(self, outlines: bool | None = None, flagged: bool | None = None, line: bool | None = None,
                    cells: bool | None = None, positive: bool | None = None, channel: bool | None = None) -> None:  # fmt: skip

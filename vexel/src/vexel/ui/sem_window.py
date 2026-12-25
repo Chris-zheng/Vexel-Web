@@ -189,6 +189,7 @@ class SemWindow(
         central = QWidget()
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)  # the image meets the step panel's border: no strip of window between them
         from vexel.ui.task_bar import TaskBar
 
         canvas = QWidget()  # the image (what is being computed is shown in the panel, under the current step)
@@ -213,11 +214,10 @@ class SemWindow(
         self.task_bar.changed.connect(lambda: self._update_steps() if hasattr(self, "workflow_bar") else None)  # lock / unlock the steps
         root.addWidget(canvas, 1)
         self.tabs = QTabWidget()
-        from vexel.i18n import language
         from vexel.ui.sem_cards import CalibrationBanner
+        from vexel.ui.shared.side_panel import INSET, page_layout, side_panel
 
-        side = QWidget()
-        side.setFixedWidth(390 if language() == "zh" else 450)  # English tab names are longer
+        side = side_panel()  # one surface, one border where it meets the image (the width every module uses)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(0)
@@ -230,17 +230,23 @@ class SemWindow(
         self.sat_badge.setToolTip(tr("过曝（饱和）像素的比例：那里的信息已经丢失，魔棒和线剖面不使用这些像素。点击在图上用红色显示"))
         self.sat_badge.linkActivated.connect(lambda _l: self.sat_show.setChecked(True))
         self.sat_badge.hide()
-        sv.addWidget(self.sat_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        self.sat_row = QWidget()  # the badge starts where the text under it starts (shown with it)
+        badge_row = QHBoxLayout(self.sat_row)
+        badge_row.setContentsMargins(INSET, 6, INSET, 6)
+        badge_row.addWidget(self.sat_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        self.sat_row.hide()
+        sv.addWidget(self.sat_row)
         self.step_bar = self._build_steps()  # the accordion: one row per step, the current step's page under its row
         sv.addWidget(self.step_bar, 1)
         for title, build in ((tr("标定"), self._build_calibration), (tr("信息栏"), self._build_databar), (tr("图像增强"), self._build_processing),
                              (tr("结果"), self._build_measurements), (tr("分析"), self._build_auto), (tr("报告"), self._build_report),
                              (tr("三维"), self._build_3d)):  # fmt: skip
             scroll = _PanelScroll(side)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
             panel = QFrame()
             panel.setObjectName("sidebar")
             scroll.setWidget(panel)
-            v = QVBoxLayout(panel)
+            v = page_layout(panel)  # the inset every module's pages use
             build(v)
             v.addStretch(1)
             self.tabs.addTab(scroll, title)
@@ -265,6 +271,7 @@ class SemWindow(
         self.main_toolbar.insertAction(self.split_act, self.overlay_act)  # 适应窗口 · 标注 (H) · 卷帘, as in every module
         self.view_menu.insertAction(self.processing_act, self.overlay_act)  # each kind of annotation: the 图层 panel
         self.addAction(self.overlay_act)
+        self._shell_overlay_control(self.view, self.overlay_act, self._set_overlay_opacity, self.view.overlay_opacity)  # 叠加层 on the image
         self._build_layer_dock()
         self.view_menu.addSeparator()
         self.view_menu.addAction(self.live_toolbar_act)  # 实时预览 (the 分割 panel has the same switch)
@@ -281,7 +288,7 @@ class SemWindow(
         self.inline_help_act.setChecked(info.inline())
         self.inline_help_act.setToolTip(tr("把每个 ⓘ 的说明直接显示在界面里（学习时用）；关掉后只在鼠标移到 ⓘ 上时显示"))
         self.inline_help_act.toggled.connect(lambda on: info.set_inline(on))
-        self.advanced_act = self.view_menu.addAction(tr("专家模式（显示全部参数）"))
+        self.advanced_act = self.view_menu.addAction(tr("专家模式"))
         self.advanced_act.setCheckable(True)
         self.advanced_act.setChecked(self._advanced())
         self.advanced_act.setToolTip(tr("显示每一步预处理和分割的全部参数，可以逐项修改；关掉时用训练好的模型或按图像自动调整的工作流，再手动修正结果"))
@@ -393,6 +400,8 @@ class SemWindow(
 
         alpha = round(max(0.1, min(1.0, float(alpha))), 2)
         self.view.set_overlay_opacity(alpha)
+        if getattr(self, "overlay_control", None) is not None:
+            self.overlay_control.set_opacity(alpha)
         s = getattr(self, "layer_opacity", None)
         if s is not None and s.value() != int(round(alpha * 100)):
             s.blockSignals(True)
@@ -457,9 +466,11 @@ class SemWindow(
         if self.busy():
             return tr(f"{self.busy()}还在进行：完成或取消后再继续")
         if self.tabs.currentIndex() == TAB_AUTO and getattr(self, "seg_page_name", "") == "train":
-            return tr("先完成训练（训练完会回到“分割”看新模型的结果）；不训练就点“分割”回去")
+            return tr("先完成训练，训练完会回到“分割”看新模型的结果；不训练就点“分割”回去")
         if self._pending_here() == "choose":
             return tr("先选择一种分割方法；不需要分割时点“跳过此步”")
+        if self._pending_here() == "segment":
+            return tr("先点“运行”；不需要分割时点“跳过此步”")
         return ""
 
     def jump_workflow(self, step: WorkflowStep) -> None:
@@ -571,13 +582,6 @@ class SemWindow(
             if pending == "choose":
                 self.say(tr("先选择一种分割方法；不需要分割时点“跳过此步”"))
                 return
-            if pending == "segment":
-                if "auto" in self.task_bar.running():
-                    self.say(tr("分割还在进行，完成后再点下一步"))
-                    return
-                self.run_analysis()
-                self._update_nav()
-                return  # stay on the page: the result is checked before going on
             if pending == "calibration":
                 self._confirm()
             elif pending == "databar":
@@ -599,7 +603,7 @@ class SemWindow(
         self.next_btn.setEnabled(0 <= i < len(order) - 1 and not why)
         self.next_btn.setToolTip(why)
         pending = self._pending_here()
-        self.next_btn.setText(tr("运行分析 ›") if pending == "segment" else tr("确认，下一步 ›") if pending in ("calibration", "databar") else tr("下一步 ›"))
+        self.next_btn.setText(tr("确认，下一步 ›") if pending in ("calibration", "databar") else tr("下一步 ›"))
         cur = tab_to_workflow(tab)
         training_page = tab == TAB_AUTO and getattr(self, "seg_page_name", "") == "train"
         self.skip_btn.setVisible(self.path is not None and cur in SKIPPABLE_STEPS)
@@ -634,7 +638,7 @@ class SemWindow(
         else:
             if self._prefs.get("wheel_mode") == "threshold":
                 self.view.set_wheel_threshold_mode(False)
-            self.clear_live_preview()
+            self.pause_live_preview()  # the preview stays on the picture after ③ (not recomputed)
     def _update_steps(self) -> None:
         """Refresh the 5-step workflow bar (done / auto-ready / skipped) and Preprocess sub-bar."""
         cal, ms = self.cal, self.ms
@@ -765,7 +769,7 @@ class SemWindow(
         if raw is None:
             return None
         dlg = QDialog(self)
-        dlg.setWindowTitle(tr("并排同步对比（原图 / 处理后）"))
+        dlg.setWindowTitle(tr("并排对比"))
         dlg.resize(900, 480)
         lay = QHBoxLayout(dlg)
         v_raw, v_proc = QGraphicsView(dlg), QGraphicsView(dlg)

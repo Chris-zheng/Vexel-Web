@@ -140,7 +140,7 @@ class FluoWorkflowMixin:
         self.settings = s
         self._settings_to_widgets(s)
         w = an.WORKFLOWS[self.workflow]
-        self.workflow_label.setText(tr(f"工作流程：{w.name}") + ("" if not self.changes else tr("（已按图像调整）")))
+        self.workflow_label.setText(tr(f"工作流程：{w.name}") + ("" if not self.changes else " · " + tr("已按图像调整")))
         info = tr(w.description)
         if self.changes:
             info += "\n\n" + tr("按这张图调整：") + "\n" + "\n".join("· " + tr(c.text()) for c in self.changes)
@@ -160,7 +160,6 @@ class FluoWorkflowMixin:
         self.method_combo.setCurrentIndex(max(0, [m[0] for m in METHODS].index(s.method)))
         self.diameter_spin.setValue(s.diameter or 0)
         self.expand_spin.setValue(s.expand)
-        self.bg_spin.setValue(s.background_radius or 0)
         self.offset_box.setChecked(s.offset_auto)
         self.gate_edit.setText(", ".join(k if v == "otsu" else f"{k}={v}" for k, v in s.gates.items()))
         for combo in (self.coloc_a, self.coloc_b, self.spot_combo, self.live_combo, self.dead_combo):
@@ -206,7 +205,6 @@ class FluoWorkflowMixin:
         s.method = self.method_combo.currentData()
         s.diameter = self.diameter_spin.value() or None
         s.expand = self.expand_spin.value()
-        s.background_radius = self.bg_spin.value() or None
         s.offset_auto = self.offset_box.isChecked()
         if self.workflow == "positivity":
             gates: dict[str, Any] = {}
@@ -304,28 +302,31 @@ class FluoWorkflowMixin:
         if d.exec():
             d.apply()
         self._show_models()
+    def _refuse_run(self, why: str) -> bool:
+        """运行 did not start: why, under 运行 and in the status bar."""
+        self.run_status("refused", why)
+        self._tell(why)
+        return False
     def run(self, wait: bool = False) -> bool:
         if self.img is None or not self._method_chosen or self.workflow is None:
-            return False
+            return self._refuse_run(tr("先选择一个工作流程") if self.img is not None else tr("先打开一张图像"))
         if self._thread is not None:
-            return False
+            return self._refuse_run(tr("上一次运行还没结束"))
         try:
             s = self.current_settings()
         except (KeyError, IndexError, ValueError) as e:
-            self._tell(tr("参数") + f": {e}")
-            return False
+            return self._refuse_run(tr("参数") + f": {e}")
         if s.coloc and s.coloc[0][0] == s.coloc[0][1]:
-            self._tell(tr("共定位需要两个不同的通道"))
-            return False
+            return self._refuse_run(tr("共定位需要两个不同的通道"))
         in_3d = self._analyse_3d()
         if in_3d and (s.spots or s.coloc):
-            self._tell(tr(an.NOT_IN_3D))
-            return False
+            return self._refuse_run(tr(an.NOT_IN_3D))
         runner = an.run_3d if in_3d else an.run
         name = tr(an.WORKFLOWS[self.workflow].name)
         step = lambda t: self.task_bar.progress("analyze", 0, text=tr(t) if tr(t).startswith(name) else f"{name} · {tr(t)}")  # noqa: E731
         self.task_bar.begin("analyze", f"{name} · {tr('开始')}", repaint=wait)
         self.run_button.setEnabled(False)
+        self.run_status("running", tr("运行中…"))
         if wait:
             try:
                 res = runner(self._analysis_image(), s, adapt_to_image=False, progress=step)
@@ -366,6 +367,7 @@ class FluoWorkflowMixin:
     def _failed(self, message: str) -> None:
         self.task_bar.end("analyze")
         self.run_button.setEnabled(self._method_chosen)
+        self.run_status("failed", tr("失败：") + f"{message.splitlines()[0][:160]}", message)
         self._tell(tr("分析失败") + f": {message}")
     def _done(self, res: an.Result) -> None:
         self.task_bar.end("analyze")
@@ -388,13 +390,15 @@ class FluoWorkflowMixin:
             reason=str(self.workflow or "custom"),
             after={"cells": res.summary.get("cells"), "dims": res.dims, "segmentation": seg.used},
         )
-        self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞（{self._method_name(seg.used)}）"))
+        self.statusBar().showMessage(tr(f"{res.summary['cells']} 个细胞") + " · " + self._method_name(seg.used))
+        self.run_status("ok", tr("完成") + " · " + tr(f"{res.summary['cells']} 个细胞"))
         if self.edit_btn.isChecked():
             self.edit_btn.setChecked(False)
         self.edit_box.setVisible(res.dims == 2)
         self._edit_scope()
         self._update_step_summaries()
         self.open_step("results")
+        self._keep_last_result()  # offered when this image is opened again (载入上次分析结果)
     def _method_name(self, used: str) -> str:
         parts = []
         for p in used.split("+"):
@@ -419,9 +423,9 @@ class FluoWorkflowMixin:
             rows.append((tr("存活率"), f"{via['viability']:.1%}" if via["viability"] == via["viability"] else "—"))
             rows += [(tr("活细胞"), f"{via['live']:.0f}"), (tr("死细胞"), f"{via['dead']:.0f}")]
             if via["double"]:
-                rows.append((tr("两种染料都有（濒死，算死）"), f"{via['double']:.0f}"))
+                rows.append((tr("两种染料都有 · 算死"), f"{via['double']:.0f}"))
             if via["unstained"]:
-                rows.append((tr("两种染料都没有（不计入）"), f"{via['unstained']:.0f}"))
+                rows.append((tr("两种染料都没有 · 不计入"), f"{via['unstained']:.0f}"))
         pos = res.summary.get("positivity", {})
         for k, v in pos.items():
             if k.endswith("fraction"):
@@ -446,7 +450,7 @@ class FluoWorkflowMixin:
             notes.append(tr(f"{res.summary['saturated_cells']} 个细胞含饱和像素：它们的强度偏低"))
         if res.segmentation.note and res.segmentation.used == "classical":
             reasons = "\n".join(tr(r) for r in res.segmentation.note.split("；") if r)
-            notes.append(tr("用经典方法分割：没有可用的分割模型（把鼠标放在这里查看原因）。"))
+            notes.append(tr("用经典方法分割：没有可用的分割模型 ⓘ"))
             model_reasons = reasons
         self.chart_page.set_cards(self._summary_cards(res, rows))
         self.summary_table.setRowCount(len(rows))
@@ -547,24 +551,66 @@ class FluoWorkflowMixin:
             self._mark_reported()
         return out
 
-    def _offer_earlier(self, path: Path) -> None:
-        """An exported result of this very image (``x.cells.summary.json`` beside it, same file
-        contents): 加载上次结果 runs its record again (settings and edited outlines as saved), or
-        从零开始. The record is the person's export: it stays where it is either way."""
+    def _image_sha(self, path: str | Path | None = None) -> str | None:
+        """The contents digest of the open image (worked out once per file)."""
         from vexel.engine.provenance import content_sha256
+
+        p = str(path or self.path or "")
+        if not p:
+            return None
+        cached = getattr(self, "_sha_cache", None)
+        if cached is None or cached[0] != p:
+            try:
+                self._sha_cache = cached = (p, content_sha256(Path(p)))
+            except OSError:
+                return None
+        return cached[1]
+
+    @staticmethod
+    def _last_record_path(sha: str) -> Path:
+        """Where every result of an image is kept, exported or not: ``~/.vexel/fluo/last/``."""
+        from vexel.core.config import vexel_home
+
+        return vexel_home() / "fluo" / "last" / f"{sha[:16]}.cells.summary.json"
+
+    def _keep_last_result(self) -> None:
+        """Keep this result's record (2026-12-24): opening the image again offers it even when
+        nothing was exported (an image analysed only in part, or not exported yet)."""
         from vexel.packs.fluo import record
 
-        rec_path = path.with_suffix(".cells.csv").with_suffix(".summary.json")
+        sha = self._image_sha() if self.result is not None else None
+        if sha is None:
+            return
+        rp = self._last_record_path(sha)
         try:
-            rec = record.load(rec_path) if rec_path.is_file() else None
-            same = rec is not None and rec["inputs"][0].get("sha256") == content_sha256(path)
-        except (OSError, ValueError, KeyError, IndexError):
+            rp.parent.mkdir(parents=True, exist_ok=True)
+            record.save(self.result, rp.with_suffix("").with_suffix(".csv"), image_path=self.path, workflow=self.workflow or "",
+                        changes=[c.text() for c in self.changes])  # fmt: skip
+        except (OSError, ValueError):
+            pass  # keeping it is a convenience: the result on screen is not affected
+
+    def _offer_earlier(self, path: Path) -> None:
+        """A result of this very image (same file contents): exported beside it
+        (``x.cells.summary.json``) or kept from the last analysis (``_keep_last_result``), the newer
+        of the two. 载入上次分析结果 runs its record again (settings and edited outlines as saved),
+        从头开始 leaves it. The records stay where they are either way."""
+        from vexel.packs.fluo import record
+
+        sha = self._image_sha(path)
+        found = []
+        for rec_path in (path.with_suffix(".cells.csv").with_suffix(".summary.json"), self._last_record_path(sha) if sha else None):
+            try:
+                rec = record.load(rec_path) if rec_path is not None and rec_path.is_file() else None
+                if rec is not None and rec["inputs"][0].get("sha256") == sha:
+                    found.append((str(rec.get("created") or ""), rec_path, rec))
+            except (OSError, ValueError, KeyError, IndexError):
+                continue
+        if not found:
             return
-        if not same:
-            return
+        _, rec_path, rec = max(found, key=lambda f: f[0])
         n = (rec.get("summary") or {}).get("cells")
         when = str(rec.get("created") or "")[:16].replace("T", " ")
-        text = tr(f"这张图以前分析过（{when}，{n} 个细胞）。加载上次结果，还是从零开始？") if n is not None else tr("这张图以前分析过。加载上次结果，还是从零开始？")
+        text = tr(f"这张图以前分析过（{when}，{n} 个细胞）。载入上次分析结果，还是从头开始？") if n is not None else tr("这张图以前分析过。载入上次分析结果，还是从头开始？")
         if not self._ask_load_earlier(text):
             return
         self._replay_record(rec_path, path, rec)
@@ -634,7 +680,7 @@ class FluoWorkflowMixin:
 
     def load_record(self, rec_path: str | Path) -> bool:
         """文件 → 载入记录…: open the record's image and run the record again (settings and edited
-        outlines as saved), as 加载上次结果 does when the image itself is opened."""
+        outlines as saved), as 载入上次分析结果 does when the image itself is opened."""
         from vexel.packs.fluo import record
 
         rp = Path(rec_path)
@@ -661,7 +707,7 @@ class FluoWorkflowMixin:
 
         def png(p: Path) -> None:
             ok = self.view.render_png(str(p))
-            self.statusBar().showMessage(tr(f"已保存 {p.name}") if ok else tr("保存失败"))
+            self.statusBar().showMessage(self.view.saved_note(p.name) if ok else tr("保存失败"))
 
         self._shell_export(default, [
             ("每个细胞的结果 CSV", ".csv", self.export_csv),
@@ -705,7 +751,7 @@ class FluoWorkflowMixin:
             return None
         s = self.suggest_workflows(text)
         if not text:
-            box.say(tr(s.question.text) if s and s.question else tr("按通道给出的建议：点一个填入设置（不运行），或写一句话"))
+            box.say(tr(s.question.text) if s and s.question else tr("按通道给出的建议：点一个填入设置，不会运行；或写一句话"))
             return None
         names = list(self.img.names)
         c = workflow_from_words(text, names)
@@ -721,7 +767,7 @@ class FluoWorkflowMixin:
         if not self._choose_via(c.workflow, "words"):  # suggest_panel: logged as chosen from the sentence
             box.say(tr("选不了这个工作流程：见状态栏"), why)
             return None
-        box.say(tr(f"已选择：{tr(an.WORKFLOWS[c.workflow].name)}（离线规则）"), why)
+        box.say(tr("已选择：") + tr(an.WORKFLOWS[c.workflow].name) + " · " + tr("离线规则"), why)
         return c.workflow
 
     def _mark_reported(self) -> None:

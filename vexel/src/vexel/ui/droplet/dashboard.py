@@ -153,7 +153,9 @@ class DashboardMixin:
         flow = (provenance.get("recipe") or {}).get("flow_axis")
         self._show_run_on_frames(run_dir, flow)
         self._shell_show_image(True)  # results without a recording open (打开已有结果…) still show
-        self.show_page("charts")
+        # the outlines stay in sight on the frames after a run, as in every module (2026-12-24); the
+        # cards and charts are one click away (图表). Without the recording there are no frames: 图表.
+        self.show_page("image" if self.frame_view.has_picture() else "charts")
         self.report_step.set_ready(not preview, tr("预览的结果不保存，没有报告：先运行全部帧") if preview else self._report_line(s, unit))
         self.open_step("results")
         self._update_steps()
@@ -203,7 +205,7 @@ class DashboardMixin:
         n = (summary or {}).get("n_flagged", 0) or 0
         total = (summary or {}).get("n_droplets", 0) or 0
         shown = tr(f"，显示前 {len(items)} 个") if len(items) < n else ""
-        self.flag_heading.setText(tr(f"可疑液滴（{n} / {total}{shown}）· 点击查看"))
+        self.flag_heading.setText(tr(f"可疑液滴 {n} / {total}{shown} · 点击查看"))
         self.flag_box.setVisible(bool(items))
 
     def _show_flag(self, item: Any) -> None:

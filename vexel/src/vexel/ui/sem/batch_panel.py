@@ -38,9 +38,9 @@ class SemBatchMixin:
         keep = select or self.method_box.currentData()
         self.method_box.blockSignals(True)
         self.method_box.clear()
-        self.method_box.addItem(tr("（方案）"), None)
+        self.method_box.addItem(tr("方案"), None)
         for m in methods.list_methods():
-            self.method_box.addItem(m.name + (tr("（自动套用）") if auto and auto.name == m.name else ""), m.name)
+            self.method_box.addItem(m.name + (" · " + tr("自动套用") if auto and auto.name == m.name else ""), m.name)
         i = self.method_box.findData(keep)
         self.method_box.setCurrentIndex(max(i, 0))
         self.method_box.blockSignals(False)

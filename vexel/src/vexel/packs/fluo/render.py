@@ -75,13 +75,17 @@ def montage(tiles: list[np.ndarray], gap: int = TILE_GAP) -> tuple[np.ndarray, l
     cols = tile_layout(len(tiles))
     rows = (len(tiles) + cols - 1) // cols
     out = np.zeros((rows * h + (rows - 1) * gap, cols * w + (cols - 1) * gap, 3), np.uint8)
-    corners = []
-    for k, t in enumerate(tiles):
-        r, c = divmod(k, cols)
-        y, x = r * (h + gap), c * (w + gap)
+    corners = montage_corners(len(tiles), (h, w), gap)
+    for (x, y), t in zip(corners, tiles):
         out[y : y + h, x : x + w] = t[..., :3]
-        corners.append((x, y))
     return out, corners
 
 
-__all__ = ["TILE_GAP", "auto_range", "composite", "hex_rgb", "montage", "outline_rgba", "tile_layout"]
+def montage_corners(n: int, shape: tuple[int, int], gap: int = TILE_GAP) -> list[tuple[int, int]]:
+    """Where ``montage`` puts each of ``n`` tiles of ``shape`` (h, w): top-left corners ``(x, y)``."""
+    h, w = shape
+    cols = tile_layout(n)
+    return [((k % cols) * (w + gap), (k // cols) * (h + gap)) for k in range(n)]
+
+
+__all__ = ["TILE_GAP", "auto_range", "composite", "hex_rgb", "montage", "montage_corners", "outline_rgba", "tile_layout"]

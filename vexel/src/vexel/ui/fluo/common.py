@@ -31,7 +31,7 @@ _COLUMN_LABELS = {
     "sphericity": "球度", "surface_um2": "表面积（µm²）", "surface_px2": "表面积（像素²）", "nucleus_volume_um3": "核体积（µm³）",
     "nucleus_volume_vox": "核体积（体素）", "state": "活/死", "live_stain": "活细胞染料", "dead_stain": "死细胞染料",
 }
-STATE_LABELS = {"live": "活", "dead": "死", "double": "濒死（两种都有）", "unstained": "未染色"}
+STATE_LABELS = {"live": "活", "dead": "死", "double": "濒死", "unstained": "未染色"}
 _CHANNEL_SUFFIXES = (
     ("_cytoplasm_mean", "胞质平均"), ("_nucleus_mean", "核平均"), ("_saturated_px", "饱和像素"), ("_integrated", "积分强度"),
     ("_positive_fraction", "阳性像素比例"), ("_mean_corrected", "扣背景平均"), ("_nuc_ring_ratio", "核 / 核周环"),

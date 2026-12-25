@@ -16,7 +16,7 @@ STATUS_TEXT = {
     "ready": "可以运行：试运行通过全部质控规则",
     "check": "可以运行，但试运行有质控提示（见下）",
     "needs_user": "需要你处理：没有得到可用的识别结果",
-    "draft": "草案（未试运行）",
+    "draft": "草案 · 未试运行",
 }
 
 
@@ -56,7 +56,7 @@ class PlanDialog(QDialog):
         self.setWindowTitle(tr("自动规划"))
         self.resize(640, 460)
         v = QVBoxLayout(self)
-        who = tr("规则引擎（离线）") if plan.planner == "rules" else f"{plan.model or plan.planner}"
+        who = tr("离线规则引擎") if plan.planner == "rules" else f"{plan.model or plan.planner}"
         v.addWidget(heading(tr(STATUS_TEXT.get(plan.status, plan.status))))
         v.addWidget(muted(tr(f"方案由 {who} 起草，在前几百帧上试运行过。") + tr("采用后会填入 ③ 分析 的设置，仍可修改。")))
         reasons = QListWidget()

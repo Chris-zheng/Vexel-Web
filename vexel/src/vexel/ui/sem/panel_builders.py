@@ -113,7 +113,7 @@ class SemPanelBuildersMixin:
 
         dock = self.layer_dock = LayerDock(self, "sem")  # open by default, as in every module (12-21); folding is remembered
         img_ctl, iv = controls_box()
-        iv.addWidget(QLabel(tr("直方图与窗宽窗位（仅影响显示）")))
+        iv.addWidget(QLabel(tr("直方图与窗宽窗位")))
         self.hist_lut = HistogramLutWidget(img_ctl)
         self.hist_lut.lut_changed.connect(self._apply_display_lut)
         iv.addWidget(self.hist_lut)
@@ -126,7 +126,7 @@ class SemPanelBuildersMixin:
                 controls, v = controls_box()
                 v.addWidget(QLabel(tr("显示方式")))
                 style = self.layer_style = QComboBox()
-                for k, name in (("outline", tr("轮廓")), ("fill", tr("填充")), ("pseudocolor", tr("伪彩（相邻不同色）"))):
+                for k, name in (("outline", tr("轮廓")), ("fill", tr("填充")), ("pseudocolor", tr("伪彩"))):
                     style.addItem(name, k)
                 style.setCurrentIndex(max(0, style.findData(self.view.auto_style)))
                 style.currentIndexChanged.connect(lambda _i: self._set_auto_style(self.layer_style.currentData()))
@@ -225,15 +225,13 @@ class SemPanelBuildersMixin:
         self.clear_seg_act.triggered.connect(self.clear_analyses)
         self.merge_sel_act = QAction(tr("合并多选分割个体"), self)
         self.merge_sel_act.triggered.connect(self.merge_selected_objects)
-        self.split_act = QAction(icon("split"), tr("左右对比卷帘"), self)
-        self.split_act.setIconText(tr("卷帘"))
-        self.split_act.setToolTip(tr("左右对比卷帘：黄线左侧显示原图，右侧显示处理后的图；在每个步骤都可以开关，切换步骤时保持"))
-        self.split_act.setCheckable(True)
-        self.split_act.triggered.connect(self.toggle_compare_split)
+        from vexel.ui.shared.compare import compare_action
+
+        self.split_act = compare_action(self, self.toggle_compare_split)  # 卷帘: the same switch in every module
         self.main_toolbar = bar  # 标注 (H) goes between 适应窗口 and 卷帘 once it exists (sem_window)
         bar.addAction(self.fit_act)
         bar.addAction(self.split_act)  # 卷帘: one switch for every step (预处理, 分析, ...)
-        self.style_act = QAction(tr("切换分割显示样式（轮廓/填充/伪彩）"), self)
+        self.style_act = QAction(tr("切换分割显示样式：轮廓 / 填充 / 伪彩"), self)
         self.style_act.triggered.connect(self.cycle_segmentation_style)
         self.wheel_mode_act = QAction(tr("滚轮调阈值模式"), self)
         self.wheel_mode_act.setCheckable(True)
@@ -265,9 +263,9 @@ class SemPanelBuildersMixin:
         self._shell_recent_menu(m)
         m.addAction(self.load_act)
         m.addSeparator()
-        self.training_act = m.addAction(tr("导出训练包（修正过的颗粒）…"))
+        self.training_act = m.addAction(tr("导出训练包…"))
         self.training_act.triggered.connect(self._export_training_dialog)
-        self.outlines_in_act = m.addAction(tr("导入颗粒轮廓（标注图）…"))
+        self.outlines_in_act = m.addAction(tr("导入颗粒轮廓…"))
         self.outlines_in_act.setToolTip(tr("从一张标注图（0 为背景，每个颗粒一个编号）开始核对颗粒，例如机器草稿；修正照常记录"))
         self.outlines_in_act.triggered.connect(lambda: self.import_outlines())
         self.outlines_out_act = m.addAction(tr("保存颗粒轮廓为标准答案…"))
@@ -289,10 +287,10 @@ class SemPanelBuildersMixin:
         )
         m.addSeparator()
         m.addAction(self.export_act)  # 导出… · 模型… at the end, as in every module (UI7)
-        self.batch_act = m.addAction(tr("批量分析（多张图、分组统计）…"))
+        self.batch_act = m.addAction(tr("批量分析…"))
         self.batch_act.setToolTip(tr("用所选方案或当前自动测量批量分析一批图片，并做分组统计与批量报告"))
         self.batch_act.triggered.connect(self.open_batch)
-        self.models_act = m.addAction(tr("模型（导入、删除）…"))
+        self.models_act = m.addAction(tr("模型…"))
         self.models_act.triggered.connect(self.open_models)
         m.addSeparator()
         m.addAction(tr("关闭窗口")).triggered.connect(self.close)
@@ -314,7 +312,7 @@ class SemPanelBuildersMixin:
 
         self.scale_bar_act = add_scale_bar_action(m, self, lambda: [self.view])
         m.addAction(self.split_act)
-        self.sync_compare_act = m.addAction(tr("并排同步对比（原图 / 处理后）…"))
+        self.sync_compare_act = m.addAction(tr("并排对比…"))
         self.sync_compare_act.triggered.connect(lambda: self.open_sync_compare(show=True))
         m.addAction(self.style_act)
         m.addAction(self.wheel_mode_act)
@@ -618,8 +616,9 @@ class SemPanelBuildersMixin:
                                                            "校正（去条纹、均一化、降噪）作用于整张图，手动测量和所有分割都用校正后的图；多尺度融合、反卷积只用于分割（改变灰度值，手动测量不用）。"
                                                            "分割总是在这里处理后的图上进行，再加上所选方法自己的预处理。\n"
                                                            "荷电最有效的办法在采集端（降低电压、缩短驻留时间、交错扫描、镀膜）；软件处理只是补救。")[0])  # fmt: skip
-        self.quick_prep = QuickPrepStrip(SEM_QUICK_PREP_OPS, self)
+        self.quick_prep = QuickPrepStrip(SEM_QUICK_PREP_OPS, describe=OPS.get, values=self._quick_prep_values, parent=self)  # ui/shared/prep_panel.py
         self.quick_prep.toggled_op.connect(self._toggle_quick_prep)
+        self.quick_prep.params_changed.connect(self._quick_prep_params)
         self.quick_prep.compare_toggled.connect(self.toggle_compare_split)
         v.addWidget(self.quick_prep)
         # the full step list and each step's settings: advanced mode only (视图 → 专家模式)
@@ -630,7 +629,7 @@ class SemPanelBuildersMixin:
         row = QHBoxLayout()
         self.op_choice = QComboBox()
         for name, op in OPS.items():
-            self.op_choice.addItem(tr(op.label) + (tr("（仅显示）") if op.role == "display" else tr("（用于分割）") if op.role == "prep" else ""), name)
+            self.op_choice.addItem(tr(op.label) + (" · " + tr("仅显示") if op.role == "display" else " · " + tr("用于分割") if op.role == "prep" else ""), name)
             self.op_choice.setItemData(self.op_choice.count() - 1, tr(op.help), Qt.ItemDataRole.ToolTipRole)
         self.add_step_btn = QPushButton(tr("添加"))
         self.add_step_btn.clicked.connect(lambda: self.add_step(self.op_choice.currentData()))
@@ -661,11 +660,11 @@ class SemPanelBuildersMixin:
         v = outer_v
 
         v.addWidget(with_info(heading(tr("饱和区")), "严重荷电或探测器削顶的像素（过曝）只标记、不修复：那里的信息已经丢失。魔棒、线剖面和分割都不使用这些像素。")[0])  # fmt: skip
-        self.sat_on = QCheckBox(tr("标记饱和区（魔棒和线剖面不使用）"))
+        self.sat_on = QCheckBox(tr("标记饱和区"))
         self.sat_on.setToolTip(tr("严重荷电或探测器饱和处的信息已经丢失，只能标记，不能“修复”"))
         self.sat_on.toggled.connect(lambda on: self.set_saturation(enabled=on))
         v.addWidget(self.sat_on)
-        self.sat_show = QCheckBox(tr("在图上显示（红色）"))
+        self.sat_show = QCheckBox(tr("在图上显示"))
         self.sat_show.setChecked(False)  # a warning above the panel offers to show it
         self.sat_show.toggled.connect(lambda _on: (self._show_mask(), self._show_sat_badge()))
         self.sat_show.setParent(self)
@@ -906,7 +905,7 @@ class SemPanelBuildersMixin:
         rrow.addWidget(self.whole_btn)
         rrow.addWidget(self.region_btn)
         v.addLayout(rrow)
-        self.region_label = muted(tr("区域：整张图（信息栏以上）"))
+        self.region_label = muted(tr("区域：信息栏以上的整张图"))
         v.addWidget(self.region_label)
 
         # ③ 运行 ----------------------------------------------------------------------------------------
@@ -1101,7 +1100,7 @@ class SemPanelBuildersMixin:
         self._show_recipe()
 
     def _build_3d(self, v: QVBoxLayout) -> None:
-        v.addWidget(with_info(heading(tr("倾转三维（2.5D 高度图）")), "同一位置在不同样品台倾角下拍的图：本图为参考图（高度图画在它上面），再添加其他倾角的图。")[0])
+        v.addWidget(with_info(heading(tr("倾转三维 · 2.5D 高度图")), "同一位置在不同样品台倾角下拍的图：本图为参考图（高度图画在它上面），再添加其他倾角的图。")[0])
         self.tilt_table = QTableWidget(0, 2)
         self.tilt_table.setHorizontalHeaderLabels([tr("图像"), tr("倾角 (°)")])
         self.tilt_table.verticalHeader().setVisible(False)
@@ -1142,7 +1141,7 @@ class SemPanelBuildersMixin:
         self.tilt_cutoff = QDoubleSpinBox()
         self.tilt_cutoff.setRange(0, 1e7)
         self.tilt_cutoff.setDecimals(1)
-        self.tilt_cutoff.setSpecialValueText(tr("自动（剖面长度的 1/5）"))
+        self.tilt_cutoff.setSpecialValueText(tr("自动"))
         self.tilt_cutoff.setToolTip(tr("剖面粗糙度（ISO 21920）的截止波长 λc：比它长的起伏算作波纹度，从粗糙度中扣除"))
         self.tilt_cutoff.valueChanged.connect(self._tilt_cutoff_edited)
         form.addRow(tr("剖面 λc"), self.tilt_cutoff)
@@ -1154,8 +1153,8 @@ class SemPanelBuildersMixin:
         srow = QHBoxLayout()
         srow.addWidget(QLabel(tr("显示")))
         self.tilt_show = QComboBox()
-        for k, label in (("image", tr("原图")), ("height", tr("高度图（彩色）")), ("confidence", tr("置信度")), ("surface", tr("三维（拖动转动）")),
-                         ("stereo_height", tr("红青立体（高度图）")), ("stereo_tilt", tr("红青立体（倾转图）"))):  # fmt: skip
+        for k, label in (("image", tr("原图")), ("height", tr("彩色高度图")), ("confidence", tr("置信度")), ("surface", tr("三维")),
+                         ("stereo_height", tr("红青立体 · 高度图")), ("stereo_tilt", tr("红青立体 · 倾转图"))):  # fmt: skip
             self.tilt_show.addItem(label, k)
         self.tilt_show.setToolTip(tr("三维和红青立体画在图像区：拖动转动，滚轮调高度放大。红青立体要戴红青眼镜（红色镜片在左眼）；"
                                      "倾转图立体直接用两张倾转图，不经过重建"))  # fmt: skip

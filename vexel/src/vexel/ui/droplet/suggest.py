@@ -158,7 +158,7 @@ class DropletSuggestMixin:
             self.suggest_workflows(plan.goal.text)
 
     def _say_suggested(self, s: Any) -> None:
-        self.describe_box.say(tr(s.question.text) if s.question else tr("按这段录像给出的建议：点一个填入设置（不运行），或写一句话再点“生成”"))
+        self.describe_box.say(tr(s.question.text) if s.question else tr("按这段录像给出的建议：点一个填入设置，不会运行；或写一句话再点“生成”"))
 
     def _describe_toggled(self, on: bool) -> None:
         """The 用文字描述 tile: the sentence box and, for an open recording, its suggestions at once."""

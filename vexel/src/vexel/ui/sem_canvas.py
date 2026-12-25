@@ -56,7 +56,7 @@ DRAW_TOOLS = ("freehand", "fix_draw", "fix_erase")  # press, draw along the outl
 BRUSH_TOOLS = ("brush", "fix_brush", "fix_brush_erase", "fix_background")  # paint the area (Alt or right button: erase); the wheel sizes the brush; Enter confirms
 # the kinds of annotation that can be hidden one by one (the button on the image, 视图 → 标注)
 LAYERS = [("measure", "手动测量"), ("auto", "分割结果"), ("train", "训练区域"), ("suggest", "建议标哪里"), ("saturation", "过曝"),
-          ("calibration", "标定线（信息栏、比例尺）"), ("marks", "区域与示例")]  # fmt: skip
+          ("calibration", "标定线"), ("marks", "区域与示例")]  # fmt: skip
 TRAIN_GROUP = "train"  # the group of the training regions' frames among the automatic shapes
 TOOL_HINTS = {
     "pan": tr("拖动平移，滚轮缩放；点击测量可选中，拖动小圆点修改"),
@@ -212,7 +212,7 @@ class ImageView(ImageCanvas):
     delete_pressed = Signal()
     peek_original_changed = Signal(bool)
     split_moved = Signal(float)  # dragged before/after divider position 0..1
-    overlay_state = Signal(str)  # ◉ 标注 / ◐ 标注（部分隐藏） / ○ 标注已隐藏 (shown in the toolbar's 标注 ▾ tooltip)
+    overlay_state = Signal(str)  # ◉ 标注 / ◐ 标注部分隐藏 / ○ 标注已隐藏 (shown in the toolbar's 标注 ▾ tooltip)
 
     def __init__(self) -> None:
         super().__init__()
@@ -225,11 +225,10 @@ class ImageView(ImageCanvas):
         self._handles: list[Handle] = []
         self.overlay: list[Any] = []  # calibration overlay (data bar, scale bar)
         self._pix: Any = None  # the picture
-        self._before: Any = None  # the unprocessed picture, left of the split
-        self._divider: Any = None
         self._mask_item: Any = None
-        self._original: QImage | None = None
-        self.split: float | None = None  # 0..1 of the width, or None: no comparison
+        from vexel.ui.shared.compare import CompareCurtain
+
+        self.curtain = CompareCurtain(self, z=-9, on_moved=self.split_moved.emit)  # 卷帘, shared with the fluorescence view
         self._auto: list[Any] = []  # automatic-measurement drawings (not selectable)
         self._auto_shapes: list[Any] = []
         self._auto_groups: list[str] = []  # per shape: which run it belongs to ("A1" ...; TRAIN_GROUP; "" = none)
@@ -265,7 +264,6 @@ class ImageView(ImageCanvas):
         self.wheel_threshold_mode = False
         self._peek_original = False
         self._saved_overlays_on: bool | None = None
-        self._dragging_split = False
         self.overlay_btn = QToolButton(self)
         self.overlay_btn.setObjectName("overlayToggle")
         self.overlay_btn.setCheckable(True)
@@ -315,7 +313,8 @@ class ImageView(ImageCanvas):
     def set_image(self, img: np.ndarray) -> None:
         self.scene().clear()
         self.overlay, self._preview, self._handles, self._drawn, self.points = [], [], [], {}, []
-        self._before = self._divider = self._mask_item = self._original = None
+        self._mask_item = None
+        self.curtain.forget()
         self._auto, self._region_item, self._region_extras, self._examples = [], None, [], []
         self._suggested = []
         self._brush_item = self._brush_cursor = self._crop_line = self._bar_line = None
@@ -324,7 +323,6 @@ class ImageView(ImageCanvas):
         self._hover_items = []
         self._spotlight_active = False
         self._prompt_items = []
-        self.split = None
         self.crop_rows = None
         self._full = to_qimage(img)
         self._pix = self.scene().addPixmap(QPixmap.fromImage(self._full))
@@ -348,7 +346,7 @@ class ImageView(ImageCanvas):
         self.scene().setSceneRect(QRectF(0, 0, self._full.width(), rows or self._full.height()))
         for it in self.overlay:
             it.setVisible(rows is None)
-        self.set_split(self.split)
+        self.curtain.set_height(rows)
         self.fit()
         self._apply_overlays()
 
@@ -359,27 +357,22 @@ class ImageView(ImageCanvas):
             return
         self._full = to_qimage(display, stretch=False)
         self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._full)))
-        self._original = to_qimage(original, stretch=False) if original is not None else None
-        self.set_split(self.split)
+        self.curtain.height = self.crop_rows
+        self.curtain.set_before(to_qimage(original, stretch=False) if original is not None else None)
+
+    @property
+    def split(self) -> float | None:
+        """Where the 卷帘 line is (0..1 of the width), or None: no comparison."""
+        return self.curtain.split
+
+    @property
+    def _original(self) -> QImage | None:
+        return self.curtain.before
 
     def set_split(self, split: float | None) -> None:
         """Before/after view: the unprocessed picture left of ``split`` (0..1 of the width)."""
-        self.split = split
-        for it in (self._before, self._divider):
-            if it is not None:
-                self.scene().removeItem(it)
-        self._before = self._divider = None
-        if split is None or self._original is None:
-            return
-        w, h = self._original.width(), self.crop_rows or self._original.height()
-        x = int(round(min(max(split, 0.0), 1.0) * w))
-        if x > 0:
-            self._before = self.scene().addPixmap(QPixmap.fromImage(self._original.copy(0, 0, x, h)))
-            self._before.setZValue(-9)
-        pen = _pen("#facc15", 2)
-        pen.setCosmetic(True)
-        self._divider = self.scene().addLine(x, 0, x, h, pen)
-        self._divider.setZValue(-7)
+        self.curtain.height = self.crop_rows
+        self.curtain.set_split(split)
 
     def set_mask(self, mask: np.ndarray | None, visible: bool = True) -> None:
         """Tint ``mask`` pixels (saturated) red."""
@@ -411,7 +404,7 @@ class ImageView(ImageCanvas):
             pen = QPen(colour, 2, Qt.PenStyle.SolidLine if confirmed else Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
             line = self.scene().addLine(0, cal.crop_rows, w, cal.crop_rows, pen)
-            label = QGraphicsSimpleTextItem(tr("信息栏") if confirmed else tr("信息栏（待确认）"))
+            label = QGraphicsSimpleTextItem(tr("信息栏") if confirmed else tr("信息栏 · 待确认"))
             label.setBrush(QBrush(colour))
             label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
             label.setPos(4, cal.crop_rows)
@@ -461,7 +454,7 @@ class ImageView(ImageCanvas):
 
     def _overlay_text(self) -> None:
         some = not all(self.layers.values())
-        text = tr("○ 标注已隐藏") if not self.overlays_on else tr("◐ 标注（部分隐藏）") if some else tr("◉ 标注")
+        text = tr("○ 标注已隐藏") if not self.overlays_on else tr("◐ 标注部分隐藏") if some else tr("◉ 标注")
         self.overlay_btn.setText(text)
         self.overlay_btn.setToolTip(tr("显示或隐藏图上的全部标注（测量、分割结果、标定线）（H）") + "\n" + tr("点右边的小箭头可以分别显示或隐藏各类标注"))
         self.overlay_btn.adjustSize()
@@ -473,7 +466,9 @@ class ImageView(ImageCanvas):
         self.overlay_btn.move(vp.right() - self.overlay_btn.width() - 10, vp.top() + 10)
         if hasattr(self, "wheel_mode_btn"):
             self.wheel_mode_btn.adjustSize()
-            right = self.overlay_btn.x() - 8 if self.overlay_btn.isVisible() else vp.right() - 10
+            ctl = getattr(self, "overlay_control", None)  # 叠加层 (the window's, top right)
+            right = (self.overlay_btn.x() - 8 if self.overlay_btn.isVisible() else ctl.x() - 8 if ctl is not None and ctl.isVisible()
+                     else vp.right() - 10)  # fmt: skip
             self.wheel_mode_btn.move(right - self.wheel_mode_btn.width(), vp.top() + 10)
         if hasattr(self, "hud"):
             self.hud.reposition()
@@ -522,20 +517,14 @@ class ImageView(ImageCanvas):
             self._saved_overlays_on = self.overlays_on
             if self._pix is not None and self._original is not None:
                 self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._original)))
-            if self._before is not None:
-                self._before.setVisible(False)
-            if self._divider is not None:
-                self._divider.setVisible(False)
+            self.curtain.set_hidden(True)
             self.overlays_on = False
             self._apply_overlays()
-            self.hud.flash(tr("纯原图对照中（松开 \\ 恢复）"), duration_ms=0)
+            self.hud.flash(tr("纯原图 · 松开 \\ 恢复"), duration_ms=0)
         else:
             if self._pix is not None and self._full is not None:
                 self._pix.setPixmap(QPixmap.fromImage(self._cropped(self._full)))
-            if self._before is not None:
-                self._before.setVisible(True)
-            if self._divider is not None:
-                self._divider.setVisible(True)
+            self.curtain.set_hidden(False)
             if self._saved_overlays_on is not None:
                 self.overlays_on = self._saved_overlays_on
                 self._saved_overlays_on = None
@@ -1157,18 +1146,8 @@ class ImageView(ImageCanvas):
     def _scene_pos(self, event: Any) -> QPointF:
         return self.mapToScene(event.position().toPoint())
 
-    def _near_split_divider(self, scene_x: float) -> bool:
-        if self.split is None or self._original is None:
-            return False
-        w = max(self._original.width(), 1)
-        div_x = self.split * w
-        tol = 10.0 / max(self.transform().m11(), 1e-6)
-        return abs(scene_x - div_x) <= tol
-
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        if event.button() == Qt.MouseButton.LeftButton and self._near_split_divider(self._scene_pos(event).x()):
-            self._dragging_split = True
-            self.viewport().setCursor(Qt.CursorShape.SplitHCursor)
+        if self.curtain.press(event):  # the 卷帘 line grabbed
             return
         if self.tool in PROMPT_TOOLS and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             p = self._scene_pos(event)
@@ -1216,16 +1195,8 @@ class ImageView(ImageCanvas):
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         p = self._scene_pos(event)
-        if self._dragging_split and self._original is not None:
-            pos = min(max(p.x() / max(self._original.width(), 1), 0.0), 1.0)
-            self.set_split(pos)
-            self.split_moved.emit(pos)
+        if (self.tool == "pan" or self.curtain._dragging) and self.curtain.move(event):
             return
-        if self.tool == "pan" and self.split is not None and not event.buttons():
-            if self._near_split_divider(p.x()):
-                self.viewport().setCursor(Qt.CursorShape.SplitHCursor)
-            else:
-                self.viewport().unsetCursor()
         self.hovered.emit(p.x(), p.y())
         if self.tool in BRUSH_TOOLS:
             self._show_brush_cursor(p)
@@ -1247,9 +1218,7 @@ class ImageView(ImageCanvas):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        if self._dragging_split:
-            self._dragging_split = False
-            self.viewport().unsetCursor()
+        if self.curtain.release(event):
             return
         if self._painting:
             self._painting = False

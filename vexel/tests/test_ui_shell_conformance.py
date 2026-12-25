@@ -169,6 +169,8 @@ def test_pointer_position_value_and_zoom_bottom_right(window, app):
     view = window._pointer_view
     view.fit()
     p = view.mapFromScene(view.sceneRect().center())
+    # Qt drops a move to where the pointer already is, and the same spot in the previous module's window counts
+    QTest.mouseMove(view.viewport(), QPoint(p.x() + 1, p.y() + 1))
     QTest.mouseMove(view.viewport(), QPoint(p.x(), p.y()))
     app.processEvents()
     text = window.pointer_label.text()
@@ -358,7 +360,7 @@ def test_recent_files(window, tmp_path):
     from vexel.ui.shell import recent
 
     window._fill_recent()
-    assert [a.text() for a in window.recent_menu.actions()] == ["（还没有）"]
+    assert [a.text() for a in window.recent_menu.actions()] == ["还没有"]
     a, b = tmp_path / "a.tif", tmp_path / "b.tif"
     a.write_bytes(b"x")
     b.write_bytes(b"x")

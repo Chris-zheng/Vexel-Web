@@ -82,7 +82,7 @@ class Param(_catalog.Param):
         """Kind "model": no model first, then the imported models with the right output."""
         from vexel.runtime.model_store import supported, with_head
 
-        out = [("", "阈值（不用模型）")]
+        out = [("", "阈值")]
         if supported() is None:
             out += [(c.ref, f"模型 {c.id}（{c.version}）") for c in with_head(self.head)]
         return out

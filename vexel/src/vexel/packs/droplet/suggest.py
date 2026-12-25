@@ -39,7 +39,7 @@ CLOSE = 0.15  # top two closer than this (no sentence): ask one question
 
 QUESTION_TEXT = "这段录像你想测什么？"
 _OPTION_TEXT = {
-    "size": "只测液滴的尺寸和生成频率", "cells": "数每个液滴里的细胞（包裹率）",
+    "size": "只测液滴的尺寸和生成频率", "cells": "包裹率：数每个液滴里的细胞",
     "fluo": "判读每个液滴的荧光阴阳性", "fluo_cells": "既数细胞，也判读荧光",
 }  # fmt: skip
 

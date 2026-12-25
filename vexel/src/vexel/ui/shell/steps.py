@@ -26,6 +26,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from vexel.i18n import tr
+from vexel.ui.shared.side_panel import INSET
 
 STEP_KEYS: tuple[str, ...] = ("import", "prep", "analysis", "results", "report")
 STEP_NAMES: dict[str, str] = {"import": "导入", "prep": "预处理", "analysis": "分析", "results": "结果", "report": "报告"}
@@ -87,7 +88,7 @@ class StepPanel(QFrame):
             rv.setContentsMargins(0, 0, 0, 0)
             rv.setSpacing(0)
             head = QHBoxLayout()
-            head.setContentsMargins(8, 2, 8, 2)
+            head.setContentsMargins(INSET - 2, 2, INSET, 2)  # the names' 2 px padding: text at INSET, as on the pages
             head.setSpacing(6)
             if key == "import":
                 head.addWidget(self.import_link)
@@ -117,7 +118,7 @@ class StepPanel(QFrame):
             sub = QFrame()
             sub.setObjectName("prepSubbar")
             sl = QHBoxLayout(sub)
-            sl.setContentsMargins(22, 0, 8, 4)
+            sl.setContentsMargins(INSET + 12, 0, INSET, 4)
             sl.setSpacing(4)
             links = QLabel()
             links.setObjectName("prepLinks")
@@ -260,7 +261,7 @@ class StepPanel(QFrame):
         lab = self._summaries[key]
         text = lab.property("full") or ""
         head = self.import_link if key == "import" else self._buttons[key]
-        used = head.sizeHint().width() + 16 + 12  # margins and spacing of the row
+        used = head.sizeHint().width() + 2 * INSET + 10  # margins and spacing of the row
         extra = self._extras[key]
         for i in range(extra.count()):
             w = extra.itemAt(i).widget()
@@ -283,7 +284,7 @@ class NavBar(QWidget):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setContentsMargins(INSET, 6, INSET, 8)  # the buttons line up with the pages' buttons
         lay.setSpacing(6)
         self.prev_btn = QPushButton(tr("‹ 上一步"))
         self.skip_btn = QPushButton(tr("跳过此步 ↷"))

@@ -121,7 +121,7 @@ def test_full_run_matches_cli_and_is_saved_next_to_data(window, droplet_dataset)
     assert window.card_d.value.text().endswith("µm")
     assert window.hist.values.size == summary["n_droplets"]
     assert len(window.viewer.paths) == 4
-    assert window.stack.currentIndex() == 1 and not window.notes.isVisible()
+    assert window.stack.currentIndex() == 0 and not window.notes.isVisible()  # the frames with the outlines; 图表 a click away
 
 
 def test_preview_is_partial_temporary_and_cleaned_up(app, droplet_dataset):
@@ -150,7 +150,7 @@ def test_cancel_removes_partial_output(window, droplet_dataset):
     out_dir = window._worker.out_dir
     window.cancel()
     wait_until_idle(window)
-    assert window.status.text() == "已取消。"
+    assert window.run_state() == "stopped" and "已取消" in window._run_row.status.text()
     assert not out_dir.exists()
     assert window.run_btn.isEnabled()
 
@@ -180,6 +180,8 @@ def test_cell_counting_switches_recipe_and_shows_encapsulation(window, cells_dat
     provenance = json.loads((window.run_dir / "provenance.json").read_text(encoding="utf-8"))
     assert provenance["recipe"]["sha256"] == Recipe.load("droplet_encapsulation").resolve().digest()
     summary = json.loads((window.run_dir / "summary.json").read_text(encoding="utf-8"))["encapsulation.summary"]
+    assert window.stack.currentIndex() == 0  # a run keeps the image with its outlines in view
+    window.show_page("charts")
     assert window.enc_cards.isVisibleTo(window) and window.count_box.isVisibleTo(window)
     assert window.card_empty.value.text() == f"{100 * summary['frac_empty']:.1f} %"
     assert window.count_chart.k.size >= 3
@@ -187,6 +189,7 @@ def test_cell_counting_switches_recipe_and_shows_encapsulation(window, cells_dat
 
     window.cells_check.setChecked(False)
     window.load_results(window.run_dir)  # still shows encapsulation for a run that has it
+    window.show_page("charts")
     assert window.enc_cards.isVisibleTo(window)
 
 
@@ -208,6 +211,7 @@ def test_fluorescence_option_channels_and_results(window, fluo_dataset):
     wait_until_idle(window)
     assert window.warnings == []
     summary = json.loads((window.run_dir / "summary.json").read_text(encoding="utf-8"))["positivity.summary"]
+    window.show_page("charts")
     assert window.fluo_cards.isVisibleTo(window) and window.scatter_box.isVisibleTo(window)
     assert not window.enc_cards.isVisibleTo(window)
     assert window.card_pos.detail.text().startswith(f"{summary['n_positive']} / {summary['n_droplets']}")
@@ -219,6 +223,7 @@ def test_flags_volume_and_report_in_results(window, hard_run, monkeypatch):
     opened = []
     monkeypatch.setattr("vexel.ui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url.toLocalFile()))
     assert window.load_results(hard_run)
+    window.show_page("charts")
     assert window.flag_box.isVisibleTo(window) and window.flag_strip.count() > 0
     window._show_flag(window.flag_strip.item(0))
     assert "轨迹" in window.viewer.caption.text() and window.viewer._extra is not None
@@ -592,7 +597,7 @@ def test_main_window_uses_brush_training(window, droplet_dataset, tmp_path):
 
 def test_steps_lead_a_new_user_through_an_analysis(app, tmp_path, monkeypatch):
     """UI4: the guide bar is gone; the five steps lead instead. Empty window → 示例数据 → ② 预处理 →
-    ③ 分析 (下一步 waits for a tile, then runs every frame) → ④ 结果 → ⑤ 报告."""
+    ③ 分析 (下一步 waits for a tile and a run; 运行 runs every frame) → ④ 结果 → ⑤ 报告."""
     from vexel.ui.main_window import MainWindow
 
     monkeypatch.setenv("VEXEL_HOME", str(tmp_path / "home"))
@@ -609,13 +614,15 @@ def test_steps_lead_a_new_user_through_an_analysis(app, tmp_path, monkeypatch):
     assert w.steps.current() == "analysis"
     assert not w.next_btn.isEnabled() and "图标" in w.next_btn.toolTip()  # nothing chosen yet
     w.workflow_tiles.tiles["size"].click()
-    assert w.next_btn.isEnabled() and w.next_btn.text() == "运行 ›"
+    assert not w.next_btn.isEnabled() and w.next_btn.text() == "下一步 ›" and "运行" in w.next_btn.toolTip()
     assert w.steps.is_locked("results") and w.steps.is_locked("report")
-    w.go_step(1)  # runs every frame
+    w.go_step(1)  # 下一步 does not run: the panel's 运行 does
+    assert not w.is_running() and w.steps.current() == "analysis"
+    w.run_btn.click()  # every frame
     assert w.is_running() and w.steps.is_locked("prep")
     wait_until_idle(w)
     assert w.steps.current() == "results" and w.run_dir is not None and not w._preview
-    assert not w.steps.is_locked("report") and w.stack.currentIndex() == 1  # 图表
+    assert not w.steps.is_locked("report") and w.stack.currentIndex() == 0  # the frames, outlines on them (图表: a click)
     assert w.frame_view.outlines_in_frame() >= 0
     w.go_step(1)
     assert w.steps.current() == "report" and w.report_step.preview_btn.isEnabled()
@@ -906,9 +913,9 @@ def test_sem_window_processes_compares_averages_and_restores(app, tmp_path, monk
 
     # the before/after view and the saturation mask
     w.set_compare(True, 0.3)
-    assert w.view._before is not None and w.view._before.pixmap().width() == 120
+    assert w.view.curtain.active() and w.view.curtain._items[0].pixmap().width() == 120  # the original left of 0.3
     w.set_compare(False)
-    assert w.view._before is None
+    assert not w.view.curtain.active() and not w.view.curtain._items
     w.set_saturation(enabled=False)
     assert w.result.mask is None and "未标记" in w.sat_info.text()
     w.set_saturation(enabled=True)
@@ -1455,7 +1462,7 @@ def test_language_setting(tmp_path, monkeypatch):
     assert i18n.tr("标定") == "Calibration"
     assert i18n.tr("找到的完整线条少于 2 条") == "Fewer than 2 complete lines found"
     assert i18n.tr("图像识别为“线条与间隔”（把握 0.97）") == 'Image recognised as "lines and spaces" (confidence 0.97)'
-    assert i18n.tr("2.5 nm/像素（仪器元数据，已确认）") == "2.5 nm/px (instrument metadata, confirmed)"
+    assert i18n.tr("2.5 nm/像素 · 仪器元数据 · 已确认") == "2.5 nm/px · instrument metadata · confirmed"
     assert i18n.tr("Plain English") == "Plain English"
     with pytest.raises(ValueError):
         i18n.set_language("fr")
@@ -1505,8 +1512,9 @@ def test_sem_window_shows_what_the_step_needs(app, tmp_path, monkeypatch):
     assert not w.empty_state.isVisible() and w.tabs.isVisible()
     # was 26 before 0.8 (gate 1: at least half fewer); 14 since the five workflow steps replaced the three tabs,
     # 16 with 上一步 / 下一步, 17 with the show/hide-annotations button on the image (asked for in the on-screen trial, 2026-11-30)
-    assert _visible_controls(w) <= 21  # 19 with 重做 and 适应窗口 on the toolbar (UI2, 12-22); 20 with 标注 (H), as in every module (UI6);
-    # 19 without the 标注 button on the image (UI7); 21 with 图像 | 图表 above the image, as in every module (UI8, decision 2)
+    assert _visible_controls(w) <= 23  # 19 with 重做 and 适应窗口 on the toolbar (UI2, 12-22); 20 with 标注 (H), as in every module (UI6);
+    # 19 without the 标注 button on the image (UI7); 21 with 图像 | 图表 above the image, as in every module (UI8, decision 2);
+    # 23 with the overlay eye and opacity slider on the image, as in every module (12-24)
     # every image opens on ② 预处理 → 标定 (2026-12-07); the data bar is the next page to check
     assert w.tabs.currentIndex() == TAB_CALIBRATION
     w.tabs.setCurrentIndex(TAB_DATABAR)
@@ -1914,13 +1922,13 @@ def test_sem_live_preview_overlay_toggle_and_panel_width(app, tmp_path, monkeypa
         else:
             assert side.width() == grown
     wide.setParent(None)
-    # leaving the page takes a preview away
+    # leaving the page keeps the preview on the picture (2026-12-24), not computed again
     w.auto_list.setCurrentRow(-1)
     w.recipe_tile["pores"].click()
     w.live_preview()
     assert w._preview_shapes
     w.tabs.setCurrentIndex(TAB_MEASURE)
-    assert not w._preview_shapes
+    assert w._preview_shapes and not w._live_timer.isActive()
     # one switch (H, the button on the image) hides every annotation, and new ones stay hidden
     w.add_measurement("line", [[10, 10], [100, 10]])
     assert w.overlay_act.isChecked() and not w.view.overlay_btn.isVisible()  # 标注 ▾ in the toolbar (UI7)
@@ -2547,10 +2555,11 @@ def test_sem_next_goes_one_page_at_a_time_and_segments_before_the_report(app, tm
     w.next_btn.click()  # no method chosen: stays
     assert w.tabs.currentIndex() == TAB_AUTO and not w.ms.analyses
     w.choose_method("particles")
-    assert w.next_btn.text() == "运行分析 ›"
+    assert w.next_btn.text() == "下一步 ›" and not w.next_btn.isEnabled()  # one 运行: the panel's
     pause()
-    w.next_btn.click()  # runs the method, stays to check the result
-    assert w.tabs.currentIndex() == TAB_AUTO and w._results_of("particles") and w.next_btn.text() == "下一步 ›"
+    w.run_btn.click()  # runs the method, stays to check the result
+    assert w.tabs.currentIndex() == TAB_AUTO and w._results_of("particles") and w.next_btn.isEnabled()
+    assert w.run_row.state == "ok"
     pause()
     w.next_btn.click()  # the 3D page (a preview) comes between when it is shown, then ④ 结果
     assert w.tabs.currentIndex() == (TAB_3D if w.tabs.isTabVisible(TAB_3D) else TAB_MEASURE)

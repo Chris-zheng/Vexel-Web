@@ -98,7 +98,7 @@ class SemSuggestMixin:
             self.suggest_card.hide()
 
     def _say_suggested(self, s: Any) -> None:
-        self.ai_status.setText(tr(s.question.text) if s.question else tr("按这张图给出的建议：点一个填入设置（不运行），或写一句话再点“生成”"))
+        self.ai_status.setText(tr(s.question.text) if s.question else tr("按这张图给出的建议：点一个填入设置，不会运行；或写一句话再点“生成”"))
         self.ai_status_row.show()
 
     def _choose_via(self, key: str, via: str) -> bool:

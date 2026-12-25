@@ -81,9 +81,9 @@ class Calibration:
             return f"未标定：{self.reason}"
         src = {"metadata": "仪器元数据", "databar": "信息栏比例尺识别", "manual": "手动"}.get(self.source, self.source)
         if self.source == "databar" and self.basis == "field width":
-            src = "信息栏视场宽度（比例尺核对）"
+            src = "信息栏视场宽度"
         state = "已确认" if self.confirmed else "待确认"
-        return f"{format_length(self.pixel_size)}/像素（{src}，{state}）"
+        return f"{format_length(self.pixel_size)}/像素 · {src} · {state}"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

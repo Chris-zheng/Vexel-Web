@@ -19,6 +19,9 @@ from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtGui import QIcon
 from qtpy.QtWidgets import (
     QButtonGroup,
+    QStyle,
+    QStyleOptionToolButton,
+    QStylePainter,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -45,8 +48,34 @@ def _muted(text: str = "") -> QLabel:
     return lab
 
 
+class _Tile(QToolButton):
+    """A workflow tile that never makes the panel wider: in a narrow panel (or with long English
+    names) its name is cut with … (the whole name and what it measures are on hover)."""
+
+    TEXT_PAD = 8  # the tile's border and padding around its name
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt
+        s = super().minimumSizeHint()
+        return QSize(min(s.width(), 56), s.height())
+
+    def text_width(self) -> int:
+        fm = self.fontMetrics()
+        return max((fm.horizontalAdvance(line) for line in self.text().split("\n")), default=0) + self.TEXT_PAD
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        p = QStylePainter(self)
+        opt = QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        room = max(8, self.width() - self.TEXT_PAD)
+        fm = self.fontMetrics()
+        opt.text = "\n".join(fm.elidedText(line, Qt.TextElideMode.ElideRight, room) for line in opt.text.split("\n"))
+        p.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, opt)
+
+
 class RecipeTiles(QWidget):
-    """Workflow tiles in a grid (``columns`` wide); exclusive, with the 用文字描述 tile last.
+    """Workflow tiles in a grid (``columns`` wide at most); exclusive, with the 用文字描述 tile last.
+    When the panel is too narrow for the names (English), the grid has fewer columns (two at
+    least), so the tiles stay inside the panel.
 
     ``chosen(key)`` when a tile is clicked; ``describe_toggled(on)`` for the last tile."""
 
@@ -57,6 +86,7 @@ class RecipeTiles(QWidget):
         super().__init__(parent)
         self.setObjectName("recipeTiles")
         self.columns = columns
+        self._cols = columns  # in use now (``_fit_columns``)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(4)
@@ -68,11 +98,37 @@ class RecipeTiles(QWidget):
 
     def _place(self, b: QToolButton) -> None:
         n = len(self.tiles) + (1 if self.describe is not None else 0)
-        self.grid.addWidget(b, n // self.columns, n % self.columns)
+        self.grid.addWidget(b, n // self._cols, n % self._cols)
+
+    def _ordered(self) -> list[QToolButton]:
+        return [*self.tiles.values(), *([self.describe] if self.describe is not None else [])]
+
+    def _fit_columns(self) -> None:
+        """As many columns as fit the longest shown name (``columns`` at most, 2 at least)."""
+        shown = [b for b in self._ordered() if not b.isHidden()]
+        if self.width() <= 0 or not shown:
+            return
+        need = max(b.text_width() for b in shown if isinstance(b, _Tile))
+        cols = self.columns
+        while cols > 2 and (self.width() - (cols - 1) * self.grid.horizontalSpacing()) / cols < need:
+            cols -= 1
+        if cols == self._cols:
+            return
+        self._cols = cols
+        for b in self._ordered():
+            self.grid.removeWidget(b)
+        for i, b in enumerate(self._ordered()):
+            self.grid.addWidget(b, i // cols, i % cols)
+        for c in range(self.columns):
+            self.grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().resizeEvent(event)
+        self._fit_columns()
 
     def add(self, key: str, text: str, icon: QIcon | None = None, tip: str = "") -> QToolButton:
         """A tile: ``icon`` over its short ``text``; the tooltip says what the workflow measures."""
-        b = QToolButton()
+        b = _Tile()
         b.setObjectName("recipeTile")
         b.setCheckable(True)
         b.setText(text)
@@ -94,7 +150,7 @@ class RecipeTiles(QWidget):
 
     def add_describe(self, tip: str) -> QToolButton:
         """The last tile: describe the measurement in a sentence and a workflow is made from it."""
-        b = QToolButton()
+        b = _Tile()
         b.setObjectName("recipeTile")
         b.setCheckable(True)
         b.setText(DESCRIBE + "\n" + tr("用文字描述"))
@@ -208,14 +264,31 @@ class ModelRow(QWidget):
         self.note.setVisible(bool(text))
 
 
+RUN_MARK = {"running": "⏳", "ok": "✓", "failed": "✗", "stopped": "■", "refused": "!"}
+RUN_TONE = {"running": "muted", "ok": "good", "failed": "bad", "stopped": "warn", "refused": "warn"}
+
+
 class RunRow(QWidget):
-    """运行 (primary, the widest), then 实时预览 when ``preview`` names it, then ``add``-ed extras."""
+    """运行 (primary, the widest), then 实时预览 when ``preview`` names it, then ``add``-ed extras;
+    under them one line with how the last run went (``set_status``): running, done with what it
+    found and when, failed and why, stopped, or not started and why."""
 
     def __init__(self, preview: str | None = None, preview_tip: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("runRow")
-        self.row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+        self.row = QHBoxLayout()
         self.row.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(self.row)
+        self.status = QLabel("")
+        self.status.setObjectName("runStatus")
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.status.hide()
+        outer.addWidget(self.status)
+        self.state = ""
         self.run_btn = QPushButton(tr("运行"))
         self.run_btn.setObjectName("primary")
         self.row.addWidget(self.run_btn, 1)
@@ -227,12 +300,79 @@ class RunRow(QWidget):
         for w in self._tail:
             self.row.addWidget(w)
 
+    def set_status(self, state: str, text: str = "", detail: str = "") -> None:
+        """``state``: running, ok, failed, stopped, refused, or "" (no line). Done runs carry the
+        time, so a run that found the same as the last one still shows it ran; ``detail`` (the
+        whole error) on hover."""
+        from vexel.ui.theme import set_tone
+
+        self.state = state
+        if not state:
+            self.status.hide()
+            return
+        if state == "ok":
+            import time
+
+            text = f"{text} · {time.strftime('%H:%M:%S')}" if text else time.strftime("%H:%M:%S")
+        self.status.setText(f"{RUN_MARK[state]} {text}")
+        self.status.setToolTip(detail)
+        set_tone(self.status, RUN_TONE[state])
+        self.status.show()
+
     def add(self, w: QWidget, before_preview: bool = False) -> QWidget:
         if before_preview and self.preview is not None:
             self.row.insertWidget(self.row.indexOf(self.preview), w)
         else:
             self.row.addWidget(w)
         return w
+
+
+class FlowRow(QWidget):
+    """Buttons side by side while they fit the panel, otherwise in rows of fewer (one at least):
+    a row of buttons never runs past the panel's right edge (long English names)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(6)
+        self.items: list[QWidget] = []
+        self._cols = 0
+
+    def add(self, w: QWidget) -> QWidget:
+        self.items.append(w)
+        self._cols = 0
+        self._reflow()
+        return w
+
+    def _fits(self, cols: int) -> bool:
+        widths = [max(w.sizeHint().width() for w in self.items[c::cols]) for c in range(cols)]
+        return sum(widths) + (cols - 1) * self.grid.horizontalSpacing() <= max(1, self.width())
+
+    def _reflow(self) -> None:
+        if not self.items:
+            return
+        cols = len(self.items)
+        while cols > 1 and not self._fits(cols):
+            cols -= 1
+        if cols == self._cols:
+            return
+        self._cols = cols
+        for w in self.items:
+            self.grid.removeWidget(w)
+        for i, w in enumerate(self.items):
+            self.grid.addWidget(w, i // cols, i % cols)
+        for c in range(len(self.items)):
+            self.grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt: as narrow as the widest button
+        if not self.items:
+            return QSize(0, 0)
+        return QSize(max(w.minimumSizeHint().width() for w in self.items), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
+        super().resizeEvent(event)
+        self._reflow()
 
 
 class ExportStep(QWidget):
@@ -257,15 +397,15 @@ class ExportStep(QWidget):
         self.preview_btn.setObjectName("primary")
         self.preview_btn.setToolTip(tr("把报告写到临时文件，在浏览器里打开"))
         v.addWidget(self.preview_btn)
-        self.row = QHBoxLayout()
-        v.addLayout(self.row)
+        self.row = FlowRow()  # side by side, in rows when the names are long
+        v.addWidget(self.row)
         self.exports: list[QPushButton] = []
 
     def add_export(self, text: str, slot: Callable[[], Any], tip: str = "") -> QPushButton:
         b = QPushButton(tr(text))
         b.setToolTip(tip)
         b.clicked.connect(lambda: slot())
-        self.row.addWidget(b)
+        self.row.add(b)
         self.exports.append(b)
         return b
 
@@ -278,4 +418,4 @@ class ExportStep(QWidget):
         self.ready_changed.emit(bool(ready))
 
 
-__all__ = ["DESCRIBE", "DescribeBox", "ExportStep", "ModelRow", "RecipeTiles", "RunRow"]
+__all__ = ["DESCRIBE", "DescribeBox", "ExportStep", "FlowRow", "ModelRow", "RecipeTiles", "RunRow"]

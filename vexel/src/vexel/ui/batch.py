@@ -33,7 +33,7 @@ from vexel.i18n import tr
 from vexel.ui.widgets import heading, muted
 
 COLUMNS = ["文件", "组", "重复", "像素尺寸 (µm)", "帧间隔 (ms)", "状态"]
-STATUS = {"completed": "完成", "resumed": "完成（沿用）", "failed": "失败", "missing": "找不到文件", "stopped_by_qc": "质控中止"}
+STATUS = {"completed": "完成", "resumed": "完成 · 沿用", "failed": "失败", "missing": "找不到文件", "stopped_by_qc": "质控中止"}
 
 
 class BatchWorker(QObject):

@@ -75,22 +75,33 @@ def test_fluo_entries_are_the_analysis_settings():
     from vexel.packs.fluo import restore as rs
 
     ops = catalog.ops_for("fluo")
-    assert [o.name for o in ops] == ["fluo_denoise", "fluo_deconvolve"] == [o.name for o in catalog.ops_for("fluo", 3)]
-    assert all(o.role == "prep" and o.modules == ("fluo",) and o.func is None for o in ops)
+    names = ["fluo_denoise", "fluo_deconvolve", "fluo_background", "fluo_flat", "fluo_register"]
+    assert [o.name for o in ops] == names and [o.name for o in catalog.ops_for("fluo", 3)] == names[:-1]  # registration: 2D
+    assert all(o.modules == ("fluo",) and o.func is None for o in ops)
+    assert {o.name: o.role for o in ops} == {"fluo_denoise": "prep", "fluo_deconvolve": "prep", "fluo_background": "correct",
+                                            "fluo_flat": "correct", "fluo_register": "correct"}  # fmt: skip
     assert [o.name for o in catalog.ops_for("sem")] == ["background", "denoise", "deconvolve"]  # SEM's list unchanged
     s = an.Settings()
     params = {p.name: p for o in ops for p in o.params}
-    assert set(params) == {"denoise", "denoise_strength", "decon", "decon_iterations", "decon_tv", "psf_source"}
+    assert set(params) == {"denoise", "denoise_strength", "decon", "decon_iterations", "decon_tv", "psf_source",
+                           "background_method", "background_radius"}  # fmt: skip
     for name, p in params.items():
-        assert name in an.Settings.__dataclass_fields__ and p.default == getattr(s, name), name
+        want = 0.0 if name == "background_radius" else getattr(s, name)  # 0 in the form = None (自动) in Settings
+        assert name in an.Settings.__dataclass_fields__ and p.default == want, name
     choices = {n: tuple(c[0] for c in params[n].choices) for n in ("denoise", "decon", "psf_source")}
     assert choices == {"denoise": rs.DENOISE_METHODS, "decon": rs.DECON_METHODS, "psf_source": rs.PSF_SOURCES}
+    assert [c[0] for c in params["background_method"].choices] == ["rolling_ball", "tophat", "gaussian"]
     assert params["decon_tv"].hidden and not any(p.hidden for n, p in params.items() if n != "decon_tv")
     assert params["decon_iterations"].unit == "次"
+    # the steps switched on and off by a setting (their button): off is the "关" value
+    assert catalog.CATALOG["fluo_denoise"].switch == ("denoise", "none", "gaussian")
+    assert catalog.CATALOG["fluo_deconvolve"].switch == ("decon", "none", "rl")
+    assert not catalog.CATALOG["fluo_denoise"].is_on({"denoise": "none"}) and catalog.CATALOG["fluo_denoise"].is_on({"denoise": "nlm"})
     outside = {"flat_path", "register_to", "psf_path", "na", "immersion", "modality", "measure_deconvolved"}
     assert outside <= set(an.Settings.__dataclass_fields__) and not outside & set(params)
     # a recorded settings dict resolves unchanged against the catalog
-    rec = an.Settings(denoise="nlm", denoise_strength=2.5, decon="wiener", decon_iterations=12, decon_tv=0.004, psf_source="file").to_dict()
+    rec = an.Settings(denoise="nlm", denoise_strength=2.5, decon="wiener", decon_iterations=12, decon_tv=0.004, psf_source="file",
+                      background_method="tophat", background_radius=40.0).to_dict()  # fmt: skip
     for o in ops:
         mine = {p.name: rec[p.name] for p in o.params}
         assert o.resolve(mine) == mine
@@ -118,9 +129,51 @@ def test_prep_form_inputs_without_a_layout(app):
     assert list(w) == ["decon", "decon_iterations", "psf_source"]  # decon_tv: hidden
     it = w["decon_iterations"][1]
     assert (it.minimum(), it.maximum(), it.value(), it.suffix()) == (1, 200, 30, tr(" 次"))
-    assert w["psf_source"][1].toolTip() == ""
+    assert "PSF" in w["psf_source"][1].toolTip()
     dec.set_values({"decon": "rl", "decon_iterations": 55, "psf_source": "file", "decon_tv": 0.01, "na": 1.4})
     assert dec.values() == {"decon": "rl", "decon_iterations": 55, "psf_source": "file"}
     den.set_values({"denoise": "unknown", "denoise_strength": 3})
     assert den.values() == {"denoise": "none", "denoise_strength": 3.0}
     assert den.layout is None and den.clear() == {}
+
+
+def test_choice_labels_carry_no_explanations():
+    """Choices name the method only (「效果好」「适合产线」「较慢」 went into the tooltip, 2026-12-25)."""
+    import re
+
+    from vexel.ops.prep.catalog import CATALOG
+    from vexel.packs.sem.process import OPS
+
+    for op in [*CATALOG.values(), *OPS.values()]:
+        for p in op.params:
+            for _v, label in p.choices:
+                assert not re.search(r"效果|产线|较慢|快[）)]|速度|拖尾|按物镜", label), (op.name, label)
+
+
+def test_compact_form_conditions_and_zero_text(app):
+    """The short form under a step's button: no advanced settings; a setting for one method only
+    appears with that method; 0 that means 自动 says so; a switch's "off" value is not offered."""
+    from qtpy.QtWidgets import QFormLayout, QWidget
+
+    from vexel.ops.prep.catalog import CATALOG
+    from vexel.ui.prep_form import PrepForm
+
+    box = QWidget()
+    form = PrepForm(QFormLayout(box))
+    op = CATALOG["deconvolve"]  # SEM
+    w = form.show(op, op.resolve({}), compact=True)
+    assert list(w) == ["method", "sigma", "iterations"]  # psf shape, Wiener regularisation, damping: 专家模式
+    assert w["sigma"][1].specialValueText() == "自动" and w["sigma"][1].value() == 0
+    assert form.layout.isRowVisible(w["iterations"][1])
+    w["method"][1].setCurrentIndex(w["method"][1].findData("wiener"))
+    assert not form.layout.isRowVisible(w["iterations"][1])
+    full = form.show(op, op.resolve({"method": "wiener"}))
+    assert list(full) == ["method", "psf", "sigma", "iterations", "balance", "damping"]
+    assert form.layout.isRowVisible(full["balance"][1]) and not form.layout.isRowVisible(full["iterations"][1])
+    den = CATALOG["fluo_denoise"]
+    w = form.show(den, {**den.defaults(), "denoise": "median"}, compact=True)
+    combo = w["denoise"][1]
+    assert [combo.itemData(i) for i in range(combo.count())] == ["gaussian", "median", "nlm"] and combo.currentData() == "median"
+    bg = CATALOG["background"]  # SEM: the scale only for Gaussian / rolling ball, the order only for the polynomial
+    w = form.show(bg, bg.resolve({}), compact=True)
+    assert list(w) == ["method", "size", "order"] and not form.layout.isRowVisible(w["size"][1]) and form.layout.isRowVisible(w["order"][1])

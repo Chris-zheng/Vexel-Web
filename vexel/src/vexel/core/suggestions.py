@@ -35,7 +35,7 @@ class Excluded:
 @dataclass
 class Question:
     text: str
-    options: list[tuple[str, str]]  # (workflow, option text); the window adds "其他（写一句）"
+    options: list[tuple[str, str]]  # (workflow, option text); the window adds "其他…"
 
 
 @dataclass

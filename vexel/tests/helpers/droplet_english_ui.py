@@ -82,7 +82,7 @@ def main(folder: str) -> int:
     w.workflow_tiles.describe.click()
     w.go_step(1)  # on ④ 结果: nothing pending
     w.open_step("analysis")
-    w.go_step(1)  # 运行 › : every frame
+    w.run_btn.click()  # every frame
     _wait(app, w)
     seen += texts(w) + [w.status.text(), w.statusBar().currentMessage()]
     w.open_step("report")

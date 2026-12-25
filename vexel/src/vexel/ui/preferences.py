@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
 
 from vexel.i18n import _config_path, tr
 from vexel.ui.theme import set_tone
+from vexel.ui.widgets import add_choice
 from vexel.ui.visual_tokens import (
     DEFAULT_MASK_FILL_OPACITY,
     DEFAULT_OVERLAY_OPACITY,
@@ -72,8 +73,8 @@ SHORTCUT_CATALOG: tuple[tuple[str, str, str, str, str], ...] = (
     ("prev_step", "工作流", "上一步", "Alt+Left", "Alt+Left"),
     ("toggle_overlay", "视图与对比", "显示 / 隐藏全部标注", "H", "H"),
     ("toggle_split", "视图与对比", "开启 / 关闭左右对比卷帘", "Shift+B", "Shift+B"),
-    ("cycle_style", "视图与对比", "切换分割样式（轮廓/填充/随机伪彩）", "Shift+C", "Shift+C"),
-    ("toggle_wheel_mode", "视图与对比", "切换滚轮模式（缩放 ↔ 调阈值）", "T", "T"),
+    ("cycle_style", "视图与对比", "切换分割样式：轮廓 / 填充 / 随机伪彩", "Shift+C", "Shift+C"),
+    ("toggle_wheel_mode", "视图与对比", "切换滚轮模式：缩放 ↔ 调阈值", "T", "T"),
     ("fit_window", "视图与对比", "适应窗口大小", "Ctrl+0", "Ctrl+4"),
     ("clear_measurements", "清除与编辑", "一键删除全部手动测量", "Ctrl+Shift+M", "Ctrl+Shift+M"),
     ("clear_analyses", "清除与编辑", "一键清空全部分割结果", "Ctrl+Shift+S", "Ctrl+Shift+S"),
@@ -188,14 +189,14 @@ class PreferencesDialog(QDialog):
         t_inter = QWidget()
         f1 = QFormLayout(t_inter)
         self.wheel_mode = QComboBox()
-        self.wheel_mode.addItem(tr("默认缩放（Alt+滚轮调阈值）"), "zoom")
-        self.wheel_mode.addItem(tr("分割页默认滚轮调阈值（Ctrl+滚轮缩放）"), "threshold")
+        add_choice(self.wheel_mode, tr("滚轮缩放（Alt+滚轮调阈值）"), "zoom")
+        add_choice(self.wheel_mode, tr("分割页滚轮调阈值（Ctrl+滚轮缩放）"), "threshold")
         self.wheel_sens = QComboBox()
-        self.wheel_sens.addItem(tr("粗调（2× 步长）"), "coarse")
-        self.wheel_sens.addItem(tr("标准（1× 步长）"), "medium")
-        self.wheel_sens.addItem(tr("精细（0.35× 步长）"), "fine")
+        self.wheel_sens.addItem(tr("粗调 2×"), "coarse")
+        self.wheel_sens.addItem(tr("标准 1×"), "medium")
+        self.wheel_sens.addItem(tr("精细 0.35×"), "fine")
         self.live_mode = QComboBox()
-        self.live_mode.addItem(tr("实时更新（修改参数自动刷新）"), "realtime")
+        add_choice(self.live_mode, tr("实时更新（修改参数自动刷新）"), "realtime")
         self.live_mode.addItem(tr("松手后更新"), "release")
         self.live_mode.addItem(tr("仅手动运行"), "manual")
         self.debounce = QSpinBox()
@@ -214,7 +215,7 @@ class PreferencesDialog(QDialog):
         self.overlay_style = QComboBox()
         self.overlay_style.addItem(tr("仅轮廓线"), "outline")
         self.overlay_style.addItem(tr("半透明填充 + 轮廓"), "fill")
-        self.overlay_style.addItem(tr("随机实例伪彩（防粘连混淆）"), "pseudocolor")
+        add_choice(self.overlay_style, tr("随机实例伪彩（防粘连混淆）"), "pseudocolor")
         self.overlay_opacity = QDoubleSpinBox()
         self.overlay_opacity.setRange(0.1, 1.0)
         self.overlay_opacity.setSingleStep(0.05)
@@ -224,7 +225,7 @@ class PreferencesDialog(QDialog):
         self.mask_fill_opacity.setSingleStep(0.05)
         self.mask_fill_opacity.setDecimals(2)
         self.open_step = QComboBox()
-        self.open_step.addItem(tr("② 预处理 · 标定（默认）"), "preprocess")
+        self.open_step.addItem(tr("② 预处理 · 标定 · 默认"), "preprocess")
         self.open_step.addItem(tr("跳过预处理，直接进入 ③ 分析"), "segment")
         # the result's drawing style and opacities: 视图 → 图层面板 (kept from there), not a second copy here
         for wdg in (self.overlay_style, self.overlay_opacity, self.mask_fill_opacity):

@@ -31,7 +31,7 @@ from qtpy.QtWidgets import (
 
 from vexel.i18n import _config_path, tr
 
-EYE_ON, EYE_OFF = "◉", "○"
+EYE_ON, EYE_OFF = "◉", "○"  # the eye's accessible name; it shows an eye icon (struck through while hidden)
 
 
 def _config() -> dict[str, Any]:
@@ -69,6 +69,12 @@ class LayerRow(QFrame):
         self.eye.setCheckable(True)
         self.eye.setChecked(visible)
         self.eye.setToolTip(tr("显示或隐藏这一层"))
+        from vexel.ui.icons import icon
+
+        self.eye.setIcon(icon("eye"))  # a button with an eye, not a bare glyph (the left panel's buttons read as buttons)
+        self.eye.setIconSize(QSize(16, 16))
+        self.eye.setFixedSize(26, 24)
+        self.eye.setCursor(Qt.CursorShape.PointingHandCursor)
         self.eye.setVisible(on_visible is not None)  # a layer that is always there (the image) has no eye
         self.eye.toggled.connect(self._toggled)
         h.addWidget(self.eye)
@@ -91,7 +97,7 @@ class LayerRow(QFrame):
         self._eye_text()
 
     def _eye_text(self) -> None:
-        self.eye.setText(EYE_ON if self.eye.isChecked() else EYE_OFF)
+        self.eye.setAccessibleName(EYE_ON if self.eye.isChecked() else EYE_OFF)
         self.name.setEnabled(self.eye.isChecked() or self.eye.isHidden())
 
     def _toggled(self, on: bool) -> None:

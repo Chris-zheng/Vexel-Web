@@ -16,7 +16,7 @@ FLUO_PAGES: tuple[str, ...] = ("prep", "analysis", "results", "report")  # ① �
 FLUO_SKIPPABLE = frozenset({"prep", "results"})
 FLUO_TIPS = {
     "import": "打开一张多通道荧光图像（OME-TIFF、TIFF、CZI、ND2、LIF）",
-    "prep": "通道用途、相机位深、串扰校正，可跳过",
+    "prep": "相机位深、串扰、平场、去背景、降噪、反卷积，可跳过",
     "analysis": "选工作流程和分割模型，然后运行",
     "results": "每个细胞的结果；在图上修改轮廓，可跳过",
     "report": "导出结果表、HTML 报告或现在显示的图",
@@ -38,14 +38,12 @@ class FluoStepsMixin:
         """The side panel: the shared step panel with a page per step (② … ⑤; ① 导入 opens a
         file) and 上一步 / 跳过此步 / 下一步 under it, at the width every module uses. Returns the
         panel and each page's layout for the window to fill."""
-        from qtpy.QtCore import Qt
-        from qtpy.QtWidgets import QFrame, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+        from qtpy.QtWidgets import QStackedWidget, QVBoxLayout
 
-        from vexel.i18n import language
+        from vexel.ui.shared.side_panel import page_scroll, side_panel
         from vexel.ui.shell.steps import NavBar, StepPanel
 
-        side = QWidget()
-        side.setFixedWidth(390 if language() == "zh" else 450)
+        side = side_panel()  # one surface, one border where it meets the image (UI1, alignment pass)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(0)
@@ -54,15 +52,7 @@ class FluoStepsMixin:
         self.step_pages = QStackedWidget()
         pages: dict[str, Any] = {}
         for key in FLUO_PAGES:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            page = QFrame()
-            page.setObjectName("sidebar")
-            lay = QVBoxLayout(page)
-            lay.setSpacing(6)
-            scroll.setWidget(page)
+            scroll, _page, lay = page_scroll()  # the shared inset; never wider than the panel
             self.step_pages.addWidget(scroll)
             pages[key] = lay
         self.steps.set_body(self.step_pages)
@@ -98,6 +88,7 @@ class FluoStepsMixin:
         m = self._mixing()
         if m.size and not np.allclose(m, np.eye(len(m))):
             prep.append(tr("串扰已校正"))
+        prep += self.prep_summary()  # the preprocessing steps on (ui/fluo/prep_panel.py)
         self.steps.set_summary("prep", " · ".join(prep))
         res = self.result
         wf = tr(an.WORKFLOWS[self.workflow].name) if self.workflow else ""
@@ -179,17 +170,19 @@ class FluoStepsMixin:
             return tr(f"{self.busy()}还在进行：完成或取消后再继续")
         if self._pending_here() == "choose":
             return tr("先选择一个工作流程")
+        if self._pending_here() == "run" and self.result is None:
+            return tr("先点“运行”")
         order = FLUO_PAGES
         cur = self.steps.current()
         if cur in order and order.index(cur) + 1 < len(order):
             nxt = order[order.index(cur) + 1]
-            if self.steps.is_locked(nxt) and self._pending_here() != "run":
+            if self.steps.is_locked(nxt):
                 return self.steps.button(nxt).toolTip()
         return ""
 
     def go_step(self, delta: int) -> None:
-        """上一步 (-1) or 下一步 (+1). On ③ 分析 with a workflow chosen and not yet run, 下一步 runs
-        it (the results open when it is done)."""
+        """上一步 (-1) or 下一步 (+1). 下一步 never runs: 运行 is the panel's one button (it waits,
+        greyed out, until a run has finished)."""
         cur = self.steps.current()
         if cur not in FLUO_PAGES or self._refuse_while_busy():
             return
@@ -197,9 +190,6 @@ class FluoStepsMixin:
             why = self._next_blocked()
             if why:
                 self.statusBar().showMessage(why)
-                return
-            if self._pending_here() == "run":
-                self.run()
                 return
         i = FLUO_PAGES.index(cur) + delta
         if 0 <= i < len(FLUO_PAGES) and not self.steps.is_locked(FLUO_PAGES[i]):
@@ -243,7 +233,7 @@ class FluoStepsMixin:
         self.prev_btn.setToolTip(wait)
         self.next_btn.setEnabled(0 <= i < len(FLUO_PAGES) - 1 and not why)
         self.next_btn.setToolTip(why)
-        self.next_btn.setText(tr("运行 ›") if self._pending_here() == "run" else tr("下一步 ›"))
+        self.next_btn.setText(tr("下一步 ›"))
         self.skip_btn.setVisible(cur in FLUO_SKIPPABLE)
         nxt_locked = cur in FLUO_SKIPPABLE and self.steps.is_locked(FLUO_PAGES[i + 1])
         self.skip_btn.setEnabled(not busy and not nxt_locked)

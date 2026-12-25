@@ -148,9 +148,9 @@ class SurfaceView(QWidget):
         p.drawPixmap((area.width() - pm.width()) // 2, (area.height() - pm.height()) // 2, pm)
         p.setPen(QColor(colors()["muted"]))
         if self.mode == "stereo_tilt":
-            hint = tr("红青立体（倾转图）· 戴红青眼镜，红色镜片在左眼 · 凹凸反了就点“左右互换”")
+            hint = tr("红青立体 · 倾转图 · 戴红青眼镜，红色镜片在左眼 · 凹凸反了就点“左右互换”")
         elif self.mode == "stereo_height":
-            hint = tr("红青立体（高度图）· 拖动转动 · 滚轮调高度放大 · 示意，不用于测量")
+            hint = tr("红青立体 · 高度图 · 拖动转动 · 滚轮调高度放大 · 示意，不用于测量")
         else:
             hint = tr("拖动转动 · 滚轮调高度放大 · 双击复位 · 示意，不用于测量")
         p.drawText(self.rect().adjusted(10, 6, -10, -8), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,

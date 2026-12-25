@@ -48,6 +48,7 @@ from vexel.ui.fluo.prep_panel import FluoPrepMixin
 from vexel.ui.fluo.tools import FluoRegionMixin, FluoToolsMixin
 from vexel.ui.fluo.steps import FluoStepsMixin
 from vexel.ui.fluo.suggest_panel import FluoSuggestMixin
+from vexel.ui.fluo.timelapse_panel import FluoTimeLapseMixin
 from vexel.ui.shell.window import REDO_KEYS, ShellMixin
 from vexel.ui.fluo import (
     MAX_TABLE_ROWS,
@@ -64,15 +65,18 @@ from vexel.ui.fluo import (
 )
 from vexel.ui.fluo_canvas import FluoView, auto_range, composite
 from vexel.ui.info import InfoButton
+from vexel.ui.fluo.opening import FluoOpenMixin
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.task_bar import TaskBar
 from vexel.ui.theme import colors, set_tone
-from vexel.ui.widgets import heading, muted
+from vexel.ui.widgets import add_choice, heading, muted
 
 
 @session_properties
 class FluoWindow(
+    FluoOpenMixin,  # a big file's digest on a thread; audit entries wait for it
     AuditQcMixin,
+    FluoTimeLapseMixin,
     FluoPrepMixin,
     FluoChannelMixin,
     FluoZStackMixin,
@@ -112,6 +116,7 @@ class FluoWindow(
         self._shell_keys("run_button")  # Ctrl+Enter 运行, Alt+S 跳过此步, Alt+← / → (as in every module)
         self._shell_pointer(self.view)
         self._shell_annotate_button(self.outline_act)
+        self._shell_overlay_control(self.view, self.outline_act, self.view.set_overlay_opacity)  # 叠加层 on the image
     def _build_menus(self) -> None:
         """The menus and toolbar every module has (``vexel.ui.shell.window``), with the
         fluorescence items in their places."""
@@ -148,7 +153,7 @@ class FluoWindow(
         self.export_any_act = fm.addAction(tr("导出…"), self._export_any)
         self.export_any_act.setEnabled(False)
         self.export_act.changed.connect(lambda: self.export_any_act.setEnabled(self.export_act.isEnabled()))
-        self.batch_act = fm.addAction(tr("批量分析（多张图、分组统计）…"), self.open_batch)
+        self.batch_act = fm.addAction(tr("批量分析…"), self.open_batch)
         self.models_act = fm.addAction(tr("模型…"), lambda: self.cellsam_dialog())
         self.models_act.setToolTip(tr("CellSAM 的访问令牌与许可（③ 分析 → 模型 → 管理… 也是这里）"))
         fm.addSeparator()
@@ -164,7 +169,7 @@ class FluoWindow(
         self.prefs_act = em.addAction(tr("偏好设置与快捷键…"))
         self.prefs_act.triggered.connect(self.open_preferences)
         vm = self.view_menu = mb.addMenu(tr("视图"))
-        self.advanced_act = vm.addAction(tr("专家模式（显示全部参数）"))
+        self.advanced_act = vm.addAction(tr("专家模式"))
         self.advanced_act.setCheckable(True)
         self.advanced_act.setChecked(bool(_config().get("fluo_advanced", False)))
         self.advanced_act.setToolTip(tr("显示分割与测量的全部参数，可以逐项修改；关掉时用按图像自动调整的工作流程"))
@@ -220,9 +225,15 @@ class FluoWindow(
         self.outline_act.setIcon(icon("outline"))  # the same icon as 标注 in every module
         self.outline_act.setToolTip(tr("显示或隐藏细胞与核轮廓（H）；逐层在图层面板"))
         bar.addAction(self.outline_act)
+        from vexel.ui.shared.compare import compare_action
+
+        self.split_act = compare_action(self, self.toggle_compare_split)  # 卷帘, the same switch as SEM's
+        self.split_act.setShortcut("Shift+B")
+        bar.addAction(self.split_act)
+        self.view_menu.insertAction(self.side_by_side_act, self.split_act)
         bar.addAction(self.side_by_side_act)
         self.side_by_side_act.setIconText(tr("并排"))
-        self.side_by_side_act.setIcon(icon("split"))
+        self.side_by_side_act.setIcon(icon("tiles"))
 
     def _snapshot_state(self) -> dict[str, Any]:
         snap: dict[str, Any] = {
@@ -236,7 +247,7 @@ class FluoWindow(
             snap["used"] = seg.used  # "+ edited" or not
             snap["cell_labels"] = None if seg.cells is None else seg.cells.copy()
             snap["nuclear_labels"] = None if seg.nuclei is None else seg.nuclei.copy()
-        return snap
+        return self._snapshot_tracks(snap)  # with tracks: theirs instead of the frame's result (timelapse_panel)
     def push_undo(self, label: str = "") -> None:
         self._cmd_stack.push(self._snapshot_state(), label=label)
     def undo(self) -> bool:
@@ -291,6 +302,7 @@ class FluoWindow(
                 self.result.segmentation.used = state["used"]
         if self.img is not None:
             self._refresh_display()
+        self._restore_tracks(state)
     def _build(self) -> None:
         split = QWidget()  # the picture, then the step panel at its fixed width (as in every module)
         split_lay = QHBoxLayout(split)
@@ -336,8 +348,8 @@ class FluoWindow(
         arow.setContentsMargins(0, 0, 0, 0)
         arow.addWidget(QLabel(tr("分析用")))
         self.analyse_combo = QComboBox()
-        for key, label in (("max", tr("最大强度投影")), ("mean", tr("平均投影")), ("plane", tr("当前层（Z 滑块）")),
-                           ("3d", tr("三维（整个 z-stack）"))):  # fmt: skip
+        for key, label in (("max", tr("最大强度投影")), ("mean", tr("平均投影")), ("plane", tr("当前层")),
+                           ("3d", tr("三维"))):  # fmt: skip
             self.analyse_combo.addItem(label, key)
         self.analyse_combo.setToolTip(tr("z-stack 测什么：所有层的最大值、平均值、运行时 Z 滑块所在的那一层（二维），"
                                          "或整个 z-stack（三维：每个细胞的体积、跨层数、球度和各通道强度；经典方法在三维里分割，"
@@ -449,12 +461,8 @@ class FluoWindow(
         self.expand_spin = QDoubleSpinBox()
         self.expand_spin.setRange(0, 200)
         self.expand_spin.setSuffix(tr(" 像素"))
-        ef.addRow(tr("细胞扩展（无胞质通道时）"), self.expand_spin)
-        self.bg_spin = QDoubleSpinBox()
-        self.bg_spin.setRange(0, 2000)
-        self.bg_spin.setSpecialValueText(tr("不扣除"))
-        self.bg_spin.setSuffix(tr(" 像素"))
-        ef.addRow(tr("背景半径（滚球）"), self.bg_spin)
+        ef.addRow(tr("细胞扩展"), self.expand_spin)
+        # the background radius: ② 预处理 → 均一化/去背景 (ui/fluo/prep_panel.py)
         self.offset_box = QCheckBox(tr("自动扣除相机偏置"))
         ef.addRow("", self.offset_box)
         self.gate_edit = QLineEdit()
@@ -462,7 +470,7 @@ class FluoWindow(
         ef.addRow(tr("阳性判读"), self.gate_edit)
         self.random_spin = QSpinBox()
         self.random_spin.setRange(0, 1000)
-        ef.addRow(tr("随机化次数（Costes 检验）"), self.random_spin)
+        ef.addRow(tr("Costes 随机化次数"), self.random_spin)
         self.spot_spin = QDoubleSpinBox()
         self.spot_spin.setRange(0.5, 10)
         self.spot_spin.setSingleStep(0.25)
@@ -493,14 +501,14 @@ class FluoWindow(
         model_row = ModelRow(self.cellsam_dialog, tr("CellSAM 的访问令牌与许可"))
         self.method_combo, self.model_label, self.cellsam_button = model_row.combo, model_row.note, model_row.manage_btn
         for i, (key, label) in enumerate(METHODS):  # the short name in the box, the whole on hover
-            self.method_combo.addItem(tr(label).split("（")[0].split(" (")[0], key)
-            self.method_combo.setItemData(i, tr(label), Qt.ItemDataRole.ToolTipRole)
+            add_choice(self.method_combo, tr(label), key)
         model_row.note.show()
         pl.addWidget(model_row)
         self._show_models()
 
         pl.addWidget(self._build_region_row())  # 区域: 整张图 or 框选区域 (UI9, fluo/tools.py)
-        run_row = RunRow()
+        pl.addWidget(self._build_track_row())  # 所有时间点 (time series, fluo/timelapse_panel.py)
+        self.run_row = run_row = RunRow()
         pl.addWidget(run_row)
         self.run_button = run_row.run_btn
         self.run_button.setEnabled(False)
@@ -520,6 +528,7 @@ class FluoWindow(
         self.summary_table.verticalHeader().setVisible(False)
         self.summary_table.setMinimumHeight(160)
         pl.addWidget(self.summary_table)
+        pl.addWidget(self._build_track_results())  # counts per frame and lineages, after 所有时间点
         pl.addWidget(self._build_charts_link())  # 分布图 › (UI8, fluo/charts.py)
         self.cell_table = QTableWidget(0, 0)
         self.cell_table.setMinimumHeight(220)
@@ -550,6 +559,9 @@ class FluoWindow(
         self.expert_box.setVisible(self.advanced_act.isChecked())
     def _ask(self, title: str, text: str) -> bool:
         return QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes
+    def run_status(self, state: str, text: str = "", detail: str = "") -> None:
+        """How the last run went, under 运行 (``RunRow.set_status``)."""
+        self.run_row.set_status(state, text, detail)
     def _tell(self, text: str) -> None:
         """A message that needs no answer: under 结果 and in the status bar (no dialog to dismiss)."""
         self.notes_label.setText(text)
@@ -560,6 +572,7 @@ class FluoWindow(
         if path:
             self.open_path(path)
     def open_path(self, path: str | Path, *, wait: bool = True, offer: bool = True) -> bool:  # noqa: ARG002  (same signature as the SEM window)
+        self._digest_ahead(path)  # a big file: its digest is worked out while it is read and shown
         try:
             img = read(path)
         except Exception as e:  # noqa: BLE001
@@ -568,7 +581,7 @@ class FluoWindow(
         self.set_image(img, str(path))
         self._shell_remember(path)
         if offer:
-            self._offer_earlier(Path(path))
+            self._when_digested(lambda: self._offer_earlier(Path(path)))
         return True
 
     def set_image(self, img: FluoImage, path: str = "") -> None:
@@ -589,7 +602,7 @@ class FluoWindow(
         px = f"{img.pixel_size:.4g} µm" if img.pixel_size else tr("未标定")
         self.view.set_pixel_size(img.pixel_size)
         if img.stack is not None:
-            z = tr(f"，{img.z_planes} 层 z-stack") + (tr(f"（z 间距 {img.z_step:.3g} µm）") if img.z_step else tr("（z 间距未知）"))
+            z = tr(f"，{img.z_planes} 层 z-stack") + (tr(f"（z 间距 {img.z_step:.3g} µm）") if img.z_step else " · " + tr("z 间距未知"))
         else:
             z = tr(f"，{img.z_planes} 层 z 最大投影") if img.z_planes > 1 else ""
         self.image_label.setText(tr(f"{img.shape[1]} × {img.shape[0]} 像素，{img.n_channels} 个通道，像素 {px}") + z)
@@ -611,6 +624,7 @@ class FluoWindow(
         self.statusBar().showMessage(tr(f"有饱和像素的通道：{', '.join(sat)}（饱和的细胞会在结果中标出）") if sat else tr("选择工作流程，然后运行"))
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
         self._stop_run()
+        self._settle_digests(wait=True)  # audit entries still waiting for a digest are written
         super().closeEvent(event)
 
 

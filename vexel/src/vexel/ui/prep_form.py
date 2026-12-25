@@ -11,8 +11,13 @@ version) are kept in the step, never shown.
     ...
     params = form.values()
 
-A page that puts several settings on one row (fluorescence ② 预处理: method and strength side
-by side) makes the inputs with :meth:`PrepForm.inputs`, lays them out itself, and writes saved
+``show(..., compact=True)`` is the short form under a step's button (``ui.shared.prep_panel``):
+advanced settings are left out. In both, a setting that applies only to some values of another
+(``Param.when``: iterations only for Richardson–Lucy) is shown only then, and a step switched on
+and off by one of its settings (``Op.switch``: fluorescence 降噪 "关") does not offer the "off"
+value: its button does that.
+
+A page that lays out the inputs itself makes them with :meth:`PrepForm.inputs` and writes saved
 values back with :meth:`PrepForm.set_values`.
 """
 
@@ -24,6 +29,7 @@ from typing import Any, Callable
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox
 
 from vexel.i18n import tr
+from vexel.ui.widgets import add_choice
 
 UNITS = {"像素": " 像素", "px": " px", "行": " 行", "lines": " lines", "倍": " ×", "times": " ×",
          "标准差": " SD", "standard deviations": " SD", "次": " 次", "iterations": " iterations"}  # fmt: skip
@@ -45,13 +51,15 @@ def decimals(prm: Any) -> int:
     return 3 if prm.step < 0.1 else 2 if prm.step < 1 else 1
 
 
-def make_input(prm: Any, value: Any, on_change: Callable[[], None] | None = None) -> Any:
-    """The input for one setting (choice, bool, int or float), set to ``value``."""
+def make_input(prm: Any, value: Any, on_change: Callable[[], None] | None = None, *, skip: Any = None) -> Any:
+    """The input for one setting (choice, bool, int or float), set to ``value``. ``skip``: a
+    choice not offered (a switch's "off" value)."""
     if prm.kind == "choice":
         w: Any = QComboBox()
         for v, label in prm.choices:
-            w.addItem(tr(label), v)
-        w.setCurrentIndex(max(0, [c[0] for c in prm.choices].index(value)))
+            if skip is None or v != skip:
+                add_choice(w, tr(label), v)
+        w.setCurrentIndex(max(0, w.findData(value)))
         signal = w.currentIndexChanged
     elif prm.kind == "bool":
         w = QCheckBox()
@@ -69,6 +77,8 @@ def make_input(prm: Any, value: Any, on_change: Callable[[], None] | None = None
         w.setSingleStep(prm.step)
         w.setValue(float(value))
         signal = w.valueChanged
+    if prm.kind in ("int", "float") and getattr(prm, "zero", ""):
+        w.setSpecialValueText(tr(prm.zero))  # the lowest value means something else ("自动")
     if on_change is not None:
         signal.connect(lambda *_a: on_change())
     unit = param_label(prm)[1]
@@ -111,23 +121,43 @@ class PrepForm:
         self.layout = layout
         self.on_change = on_change
         self.widgets: dict[str, tuple[Any, Any]] = {}
+        self.op: Any = None
 
     def clear(self) -> dict[str, tuple[Any, Any]]:
         while self.layout is not None and self.layout.rowCount():
             self.layout.removeRow(0)
         self.widgets = {}
+        self.op = None
         return self.widgets
 
-    def show(self, op: Any, values: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-        """Rows for ``op``'s visible settings, set to ``values`` (all of them: ``op.resolve``)."""
+    def show(self, op: Any, values: dict[str, Any], *, compact: bool = False) -> dict[str, tuple[Any, Any]]:
+        """Rows for ``op``'s visible settings (``compact``: not the advanced ones), set to
+        ``values`` (all of them: ``op.resolve``)."""
         self.clear()
-        for prm in op.params:
-            if prm.hidden:
-                continue  # kept in the step's settings, not edited here
-            w = make_input(prm, values[prm.name], self.on_change)
+        self.op = op
+        switch = getattr(op, "switch", None)
+        for prm in op.visible(compact=compact):  # hidden settings stay in the step, not edited here
+            skip = switch[1] if switch and switch[0] == prm.name else None
+            w = make_input(prm, values[prm.name], self._edited, skip=skip)
             self.widgets[prm.name] = (prm, w)
             self.layout.addRow(param_label(prm)[0], w)
+        self._apply_when()
         return self.widgets
+
+    def _edited(self) -> None:
+        self._apply_when()
+        if self.on_change is not None:
+            self.on_change()
+
+    def _apply_when(self) -> None:
+        """Rows of settings that apply only to some values of another (``Param.when``) shown or hidden."""
+        if self.layout is None or self.op is None:
+            return
+        now = self.values()
+        for _name, (prm, w) in self.widgets.items():
+            cond = getattr(prm, "when", None)
+            if cond is not None:
+                self.layout.setRowVisible(w, now.get(cond[0], self.op.defaults().get(cond[0])) in cond[1])
 
     def inputs(self, op: Any, values: dict[str, Any] | None = None) -> dict[str, tuple[Any, Any]]:
         """Inputs for ``op``'s visible settings, set to ``values`` (default: ``op.defaults()``),
@@ -143,6 +173,7 @@ class PrepForm:
         for name, v in values.items():
             if name in self.widgets:
                 set_input(*self.widgets[name], v)
+        self._apply_when()
 
     def values(self) -> dict[str, Any]:
         """The settings as the inputs hold them now (hidden ones left out)."""

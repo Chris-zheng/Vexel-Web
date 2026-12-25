@@ -149,7 +149,7 @@ class FluoToolsMixin:
         if self.edit_btn.isEnabled() and not self.edit_box.isHidden():
             return True
         self.select_act.setChecked(True)  # nothing to edit yet: greyed rule, said in the status bar
-        self.statusBar().showMessage(tr("先在 ③ 分析 里运行一次（二维图像）"), 8000)
+        self.statusBar().showMessage(tr("先在 ③ 分析 里运行一次二维分析"), 8000)
         return False
 
     def _tool_select(self: Any) -> None:
@@ -290,7 +290,7 @@ class FluoToolsMixin:
         curves = [(str(name), str(colour), map_coordinates(np.asarray(ch, np.float32), [ys, xs], order=1, mode="nearest"))
                   for ch, name, colour in zip(img.channels, img.names, img.colours)]  # fmt: skip
         self.line_profile.set_profile(np.linspace(0, length, n), unit, curves)
-        self.statusBar().showMessage(tr(f"长度 {label}（{px:.1f} 像素）") if um else tr(f"长度 {px:.1f} 像素（未标定）"))
+        self.statusBar().showMessage(tr(f"长度 {label}（{px:.1f} 像素）") if um else tr(f"长度 {px:.1f} 像素 · 未标定"))
         return length
 
     def _close_profile(self: Any) -> None:

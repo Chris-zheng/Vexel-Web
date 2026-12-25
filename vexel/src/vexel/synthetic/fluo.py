@@ -290,4 +290,49 @@ def cells_volume(size: int = 128, n_cells: int = 12, *, planes: int = 24, z_rati
     return np.stack(out), truth
 
 
-__all__ = ["NAMES", "Truth", "VolumeTruth", "cells_image", "cells_stack", "cells_volume", "single_stain_control"]
+def dividing_series(size: int = 192, frames: int = 8, *, n_cells: int = 6, divide: dict[int, int] | None = None, step: float = 2.0,
+                    nucleus_radius: float = 7.0, seed: int = 0) -> tuple[np.ndarray, list[tuple[int, int, int, float, float]]]:  # fmt: skip
+    """A time series ``(T, 2, Y, X)`` uint16 (DAPI nuclei, Actin cells) of cells drifting by about
+    ``step`` pixels a frame; the cells in ``divide`` (cell index -> frame, default {0: frames // 2})
+    become two daughters at that frame, ±1.8 nucleus radii apart. Truth: ``(frame, track, parent,
+    y, x)`` rows, tracks numbered in order of first appearance, parent -1 for none."""
+    rng = np.random.default_rng(seed)
+    divide = {0: frames // 2} if divide is None else divide
+    grid = int(np.ceil(np.sqrt(n_cells)))
+    pitch = size / grid
+    cells = []  # [track, parent, y, x, vy, vx]
+    for k in range(n_cells):
+        cy, cx = (k // grid + 0.5) * pitch, (k % grid + 0.5) * pitch
+        ang = rng.uniform(0, 2 * np.pi)
+        cells.append([k, -1, cy, cx, step * np.sin(ang), step * np.cos(ang)])
+    origin = {k: k for k in range(n_cells)}  # track -> the starting cell it came from
+    next_id = n_cells
+    out = np.zeros((frames, 2, size, size), np.float32)
+    truth: list[tuple[int, int, int, float, float]] = []
+    yy, xx = np.mgrid[:size, :size]
+    for t in range(frames):
+        nxt = []
+        for c in cells:
+            if divide.get(origin[c[0]]) == t and c[1] == -1:
+                d = 1.8 * nucleus_radius
+                a = rng.uniform(0, np.pi)
+                for sgn in (-1, 1):
+                    origin[next_id] = origin[c[0]]
+                    nxt.append([next_id, c[0], c[2] + sgn * d * np.sin(a), c[3] + sgn * d * np.cos(a), c[4], c[5]])
+                    next_id += 1
+            else:
+                nxt.append(c)
+        cells = nxt
+        for c in cells:
+            c[2], c[3] = c[2] + c[4] + rng.normal(0, 0.3), c[3] + c[5] + rng.normal(0, 0.3)
+            r2 = (yy - c[2]) ** 2 + (xx - c[3]) ** 2
+            out[t, 0][r2 <= nucleus_radius**2] = 1000.0
+            out[t, 1][r2 <= (2.0 * nucleus_radius) ** 2] += 300.0
+            truth.append((t, int(c[0]), int(c[1]), float(c[2]), float(c[3])))
+        cells = [c for c in cells if 0 <= c[2] < size and 0 <= c[3] < size]
+    out = ndi.gaussian_filter(out, (0, 0, 1.0, 1.0)) + 100.0
+    out = rng.poisson(out).astype(np.float32)
+    return np.clip(out, 0, 4095).astype(np.uint16), truth
+
+
+__all__ = ["NAMES", "Truth", "VolumeTruth", "cells_image", "cells_stack", "cells_volume", "dividing_series", "single_stain_control"]

@@ -58,7 +58,7 @@ from vexel.ui.widgets import heading, muted
 class FluoEditMixin:
     EDIT_TOOLS = (
         ("pick", "点选", "在没有轮廓的细胞里点一下，自动勾出它（导入了 Segment Anything 时用它，否则用魔棒）"),
-        ("delete", "删除", "点击一个细胞把它删掉（连同它的核）"),
+        ("delete", "删除", "点击一个细胞，连同它的核删掉"),
         ("merge", "合并", "先点要保留的细胞，再点要并进来的细胞"),
         ("split", "切开", "在细胞上拖一条线，沿这条线切成两个"),
         ("add", "添加", "逐点点击新细胞的轮廓，双击或回车闭合"),
@@ -282,6 +282,7 @@ class FluoEditMixin:
         self.statusBar().showMessage(tr(f"已应用 {n} 处修改：{res.summary['cells']} 个细胞"))
         self._update_step_summaries()
         self.open_step("results")
+        self._keep_last_result()  # the edited outlines too (workflow_panel)
         return True
     def _active_label_plane(self, target: str = "cells") -> tuple[np.ndarray, int | None]:
         if self.result is None:

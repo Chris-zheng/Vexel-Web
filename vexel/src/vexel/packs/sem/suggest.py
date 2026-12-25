@@ -39,7 +39,7 @@ QUESTION_TEXT = "这张图你想测什么？"
 _OPTION_TEXT = {
     "lines": "线宽、间距或线边缘粗糙度", "holes": "孔的直径、圆度和间距", "particles": "颗粒的粒径和数量",
     "layers": "各层的厚度", "profile": "截面的高度、宽度和侧壁角", "tip": "尖端的曲率半径和锥角",
-    "pores": "孔隙率和孔的大小", "fibres": "纤维直径和取向", "traces": "导线或走线的宽度", "nested": "细胞和细胞核（核/质比）",
+    "pores": "孔隙率和孔的大小", "fibres": "纤维直径和取向", "traces": "导线或走线的宽度", "nested": "细胞和细胞核 · 核/质比",
 }  # fmt: skip
 
 # detector names in instrument metadata, to the image type they give
@@ -72,7 +72,7 @@ def facts(fp: SemFingerprint | None, cal: Any = None, meta: dict[str, Any] | Non
     if px:
         state = "已确认" if getattr(cal, "confirmed", False) else "待确认"
         src = {"metadata": "仪器元数据", "databar": "信息栏比例尺", "manual": "手动"}.get(getattr(cal, "source", ""), "")
-        out.append(f"{format_length(px)}/像素（{src}，{state}）" if src else f"{format_length(px)}/像素（{state}）")
+        out.append(f"{format_length(px)}/像素 · {src} · {state}" if src else f"{format_length(px)}/像素 · {state}")
     else:
         out.append("未标定：结果以像素为单位")
     meta = meta or (getattr(cal, "metadata", None) or {})

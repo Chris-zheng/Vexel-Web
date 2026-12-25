@@ -479,7 +479,7 @@ class ReviewWindow(QMainWindow):
         job.failed.connect(self._train_failed, queued)
         self._train_thread.start()
         self._update_train()
-        self.train_info.setText(tr("训练中…") + (tr(f"（从 {ref} 继续）") if ref else tr("（从头训练）")))
+        self.train_info.setText(tr("训练中…") + (" · " + tr(f"从 {ref} 继续") if ref else " · " + tr("从头训练")))
         return None
 
     def cancel_training(self) -> None:

@@ -442,9 +442,11 @@ def test_panel_is_an_accordion_with_one_line_per_folded_step(app, tmp_path):
     w.bit_combo.setCurrentIndex(w.bit_combo.findData(12))
     assert "12 位" in w.steps.summary("prep")
     w.choose_workflow("cells")
-    assert w.steps.current() == "analysis" and w.next_btn.text() == "运行 ›"
+    assert w.steps.current() == "analysis" and w.next_btn.text() == "下一步 ›"
+    assert not w.next_btn.isEnabled() and "运行" in w.next_btn.toolTip()  # one 运行: the panel's
     assert w.run(wait=True)
     app.processEvents()
+    assert w.run_row.state == "ok" and f"{w.result.summary['cells']} 个细胞" in w.run_row.status.text()
     assert w.steps.current() == "results"
     n = w.result.summary["cells"]
     assert w.steps.summary("analysis").startswith("细胞与强度") and f"{n} 个细胞" == w.steps.summary("results").split(" · ")[0]
@@ -516,7 +518,7 @@ def test_live_dead_workflow_in_the_window(app, nuclear):
     assert "存活率" in w.steps.summary("results")
     header = [w.cell_table.horizontalHeaderItem(c).text() for c in range(w.cell_table.columnCount())]
     col = header.index("活/死")
-    assert {w.cell_table.item(r, col).text() for r in range(w.cell_table.rowCount())} <= {"活", "死", "濒死（两种都有）", "未染色"}
+    assert {w.cell_table.item(r, col).text() for r in range(w.cell_table.rowCount())} <= {"活", "死", "濒死", "未染色"}
     w.close()
 
 
@@ -635,25 +637,32 @@ def test_edit_cell_outlines_on_the_picture_then_apply(app, tmp_path):
 
 
 def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window, tmp_path):
-    """② 预处理 (P5): flat field, registration, denoising and deconvolution; the optics from the
-    file (none here: stated as assumed), a PSF made from a bead image, the advanced measurement switch."""
+    """② 预处理: the buttons (flat field, background, denoising, deconvolution, registration) feed
+    the settings and stay when a workflow is chosen; the optics from the file (none here: stated as
+    assumed), a PSF made from a bead image, the advanced measurement switch."""
     from scipy import ndimage as ndi
 
     w = window
-    assert "文件没有记录" in w.psf_label.text() or w.decon_combo.currentData() == "none"
+    w.open_step("prep")
+    strip = w.prep_strip
+    assert w._prep_on == {"fluo_background"}  # as before: the background subtracted, radius from the workflow
     flat = tmp_path / "flat.tif"
     tifffile.imwrite(flat, np.ones((256, 256), np.float32))
     assert w.choose_flat(str(flat)) and w.flat_box.isChecked()
-    w.register_box.setChecked(True)
+    w.register_box.click()  # on, and its reference channel
+    assert w.register_box.isChecked() and strip.is_shown("fluo_register") and w.register_combo.isVisibleTo(w)
     w.register_combo.setCurrentIndex(0)
-    w.denoise_combo.setCurrentIndex(w.denoise_combo.findData("gaussian"))
-    w.decon_combo.setCurrentIndex(w.decon_combo.findData("rl"))
-    w.decon_iter.setValue(10)
-    w.choose_workflow("cells")  # the workflow's defaults leave the prep switches alone
+    strip.buttons["fluo_denoise"].click()  # on: Gaussian, the catalog's first method
+    strip.buttons["fluo_deconvolve"].click()  # on: Richardson–Lucy; its short form shows
+    assert strip.current == "fluo_deconvolve" and list(strip.form.widgets) == ["decon", "decon_iterations", "psf_source"]
+    assert "文件没有记录" in w.psf_label.text()
+    strip.form.widgets["decon_iterations"][1].setValue(10)
+    w.choose_workflow("cells")  # the workflow's defaults leave the prep steps alone
     s = w.current_settings()
     assert s.flat_path == str(flat) and s.register_to == 0 and s.denoise == "gaussian"
     assert s.decon == "rl" and s.decon_iterations == 10 and s.psf_source == "theoretical"
     assert s.na == pytest.approx(w.na_spin.value()) and s.modality == "widefield" and not s.measure_deconvolved
+    assert s.background_radius and s.background_radius > 0  # 自动: the workflow's, from the nucleus size
     assert w.run(wait=True)
     log = w.result.prep_log
     assert any(line.startswith("deconvolution 2D") for line in log) and any(line.startswith("flat field") for line in log)
@@ -666,39 +675,118 @@ def test_prep_switches_feed_the_settings_and_survive_choosing_a_workflow(window,
     bead_path = tmp_path / "beads.tif"
     tifffile.imwrite(bead_path, beads)
     out = w.psf_from_bead_image(str(bead_path), out=str(tmp_path / "beads_psf.tif"))
-    assert out and Path(out).exists() and w.psf_combo.currentData() == "file"
+    assert out and Path(out).exists() and strip.form.values()["psf_source"] == "file"
     w.measure_decon_box.setChecked(True)
     s = w.current_settings()
     assert s.psf_source == "file" and s.psf_path == out and s.measure_deconvolved
     from vexel.packs.fluo import analysis as an
 
     w._prep_from_settings(an.Settings())  # a record without corrections switches them off
-    assert w.decon_combo.currentData() == "none" and not w.flat_box.isChecked() and not w.register_box.isChecked()
+    assert w._prep_on == {"fluo_background"} and not w.flat_box.isChecked() and not w.register_box.isChecked()
+    assert not strip.buttons["fluo_deconvolve"].isChecked() and strip.current is None
 
 
 def test_restoration_inputs_round_trip_through_the_settings(window):
-    """Denoising and deconvolution come from the shared catalog (``PrepForm``): a record's
-    settings go into the inputs and come back unchanged, with the same keys as before."""
+    """Denoising, deconvolution and background come from the shared catalog (the short form under
+    each button): a record's settings go into the steps and come back unchanged, with the same keys."""
     from vexel.packs.fluo import analysis as an
 
     w = window
+    strip = w.prep_strip
     w.choose_workflow("cells")
     keys = set(w.current_settings().to_dict())
     assert keys == set(an.Settings().to_dict())
     rec = an.Settings(denoise="median", denoise_strength=2.4, decon="rl", decon_iterations=77, psf_source="theoretical",
-                      na=1.3, immersion="oil", modality="confocal", measure_deconvolved=True)  # fmt: skip
+                      na=1.3, immersion="oil", modality="confocal", measure_deconvolved=True,
+                      background_method="tophat", background_radius=35.0)  # fmt: skip
     w._prep_from_settings(an.Settings.from_dict(rec.to_dict()))
-    assert not w.decon_iter.isHidden() and w.optics_row.isEnabled() and not w.psf_file_btn.isEnabled()
+    assert w._prep_on == {"fluo_background", "fluo_denoise", "fluo_deconvolve"}
+    strip.select("fluo_deconvolve")
+    assert strip.form.layout.isRowVisible(strip.form.widgets["decon_iterations"][1])
+    assert not w.optics_row.isHidden() and not w.psf_file_btn.isEnabled()
     s = w.current_settings()
-    for key in ("denoise", "denoise_strength", "decon", "decon_iterations", "psf_source", "na", "immersion", "modality", "measure_deconvolved"):
+    for key in ("denoise", "denoise_strength", "decon", "decon_iterations", "psf_source", "na", "immersion", "modality",
+                "measure_deconvolved", "background_method", "background_radius"):  # fmt: skip
         want = getattr(rec, key)
         assert getattr(s, key) == (pytest.approx(want) if isinstance(want, float) else want), key
     assert s.decon_tv == 0.0 and set(s.to_dict()) == keys  # TV has no input on the page: left at its default
     assert isinstance(s.decon_iterations, int) and isinstance(s.denoise_strength, float)
     w._prep_from_settings(an.Settings(decon="wiener", psf_source="file", psf_path="beads_psf.tif"))
-    assert w.decon_iter.isHidden() and w.psf_file_btn.isEnabled() and "beads_psf.tif" in w.psf_label.text()
+    strip.select("fluo_deconvolve")
+    assert not strip.form.layout.isRowVisible(strip.form.widgets["decon_iterations"][1])  # Wiener: no iterations
+    assert w.psf_file_btn.isEnabled() and w.optics_row.isHidden() and "beads_psf.tif" in w.psf_label.text()
     s = w.current_settings()
     assert (s.decon, s.psf_source, s.psf_path, s.denoise, s.na) == ("wiener", "file", "beads_psf.tif", "none", None)
+    w._prep_from_settings(an.Settings(background_radius=0.0))  # a record made with 均一化 off
+    assert "fluo_background" not in w._prep_on and w.current_settings().background_radius == 0.0
+
+
+def test_prep_buttons_show_their_effect_and_the_curtain_compares(window):
+    """A click on a step turns it on and shows its few settings; while ② is open the picture is
+    the preprocessed image (computed in the background) and 卷帘 shows the picture before left of
+    the line; elsewhere the picture is the image as it is. A click on the step shown turns it off."""
+    w = window
+    strip = w.prep_strip
+    w.open_step("prep")
+    raw = w.view.image_item.pixmap().toImage().copy()
+    strip.buttons["fluo_denoise"].click()
+    assert "fluo_denoise" in w._prep_on and strip.is_shown("fluo_denoise")
+    assert list(strip.form.widgets) == ["denoise", "denoise_strength"]  # no "关": the button is the switch
+    assert w.wait_prep_preview() and w._preview["channels"] is not None
+    assert w.view.image_item.pixmap().toImage() != raw and w.view.curtain.before is not None
+    assert "预处理后" in w.preview_note.text()
+    assert w.toggle_compare_split() and w.split_act.isChecked() and w.view.split == 0.5 and w.view.curtain.active()
+    assert w.split_act.iconText() == "卷帘" and w.split_act in w.toolbar.actions()
+    strip.form.widgets["denoise_strength"][1].setValue(3.0)  # an edit: the preview again
+    assert w.wait_prep_preview() and w._preview_settings().denoise_strength == 3.0
+    w.open_step("analysis")  # elsewhere: the image as it is, nothing to compare
+    assert w.view.curtain.before is None and w.view.image_item.pixmap().toImage() == raw
+    w.open_step("prep")
+    assert w.wait_prep_preview() and w.view.curtain.before is not None
+    strip.buttons["fluo_background"].click()  # on but not shown: shows it, stays on
+    assert "fluo_background" in w._prep_on and strip.current == "fluo_background"
+    assert strip.form.widgets["background_radius"][1].specialValueText() == "自动"
+    strip.buttons["fluo_background"].click()  # the one shown: off
+    assert "fluo_background" not in w._prep_on and strip.current is None
+    strip.buttons["fluo_denoise"].click()
+    strip.buttons["fluo_denoise"].click()
+    assert not w._prep_on and w.view.curtain.before is None  # nothing on: the image as it is
+    assert "不扣除背景" in w.steps.summary("prep")
+    assert not w.toggle_compare_split() and w.view.split is None
+
+
+def test_time_points_keep_the_workflow_and_play(app, tmp_path):
+    """A time series: the T slider shows another time point without dropping the workflow, the
+    channels' display or the preprocessing; a result belongs to the frame it was run on; ▶ plays."""
+    from vexel.ui.fluo_window import FluoWindow
+
+    frames = [np.roll(cells_image(160, 6, seed=1)[0], 5 * t, axis=-1) for t in range(4)]
+    path = tmp_path / "series.ome.tif"
+    tifffile.imwrite(path, np.stack(frames).astype(np.uint16), ome=True, metadata={"axes": "TCYX", "Channel": {"Name": NAMES}})
+    w = FluoWindow()
+    w.show()
+    try:
+        assert w.open_path(path, offer=False)
+        assert w.img.n_timepoints == 4 and not w.ts_bar.isHidden() and w.t_slider.maximum() == 3 and w.t_play.isVisibleTo(w)
+        w.choose_workflow("cells")
+        w.prep_strip.buttons["fluo_denoise"].click()
+        w.ranges[1] = (5.0, 900.0)
+        assert w.run(wait=True) and w.result is not None
+        first = w.img.channels.copy()
+        w.t_slider.setValue(2)
+        assert w.img.timepoint == 2 and not np.array_equal(w.img.channels, first)
+        assert w.workflow == "cells" and w.result is None and "fluo_denoise" in w._prep_on and w.ranges[1] == (5.0, 900.0)
+        assert "3 / 4" == w.t_label.text() and "时间帧 3" in w.statusBar().currentMessage()
+        w.t_play.setChecked(True)
+        w._play_step()
+        assert w.t_slider.value() == 3
+        w._play_step()
+        assert w.t_slider.value() == 0  # loops
+        w.t_play.setChecked(False)
+        assert not w._t_timer.isActive() and w.t_play.text() == "▶"
+        assert len(w._t_cache) >= 2  # frames read once are kept
+    finally:
+        w.close()
 
 
 def test_flat_field_that_does_not_fit_a_new_image_is_switched_off(window, tmp_path):

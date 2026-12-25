@@ -554,7 +554,7 @@ def lineage_text(ref: str) -> str:
     if when:
         lines.append(f"训练于 {when}" + (f"（{e['minutes']} 分钟）" if e.get("minutes") is not None else ""))
     parent = lin.get("parent") or e.get("parent")
-    lines.append(f"从 {parent} 继续训练" if parent else "从头训练（或父模型没有记录）")
+    lines.append(f"从 {parent} 继续训练" if parent else "从头训练")
     ts = lin.get("trainset") or e.get("trainset")
     if ts:
         lines.append(f"训练集 {ts.get('name')} 第 {ts.get('version')} 版：训练 {ts.get('train_images')} 张图 {ts.get('train_regions')} 个区域；"

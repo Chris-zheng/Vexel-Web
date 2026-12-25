@@ -39,7 +39,7 @@ def add_module_menu(window: Any) -> None:
         return
     menu = window.menuBar().addMenu(tr("模块"))
     for m in modules():
-        action = menu.addAction(module_name(m) + (tr("（开发中）") if not m.ready else ""), lambda _c=False, mid=m.id: open_module(mid))
+        action = menu.addAction(module_name(m) + (" · " + tr("开发中") if not m.ready else ""), lambda _c=False, mid=m.id: open_module(mid))
         action.setEnabled(can_open(m))
     menu.addSeparator()
     menu.addAction(tr("选择模块…"), show_launcher)
@@ -83,7 +83,7 @@ class Launcher(QWidget):
             card.setObjectName("card")
             row = QHBoxLayout(card)
             text = QVBoxLayout()
-            text.addWidget(heading(module_name(m) + (tr("（开发中）") if not m.ready else "")))
+            text.addWidget(heading(module_name(m) + (" · " + tr("开发中") if not m.ready else "")))
             text.addWidget(muted(tr(m.description)))
             row.addLayout(text, 1)
             button = QPushButton(tr("打开") if can_open(m) else tr("开发中"))

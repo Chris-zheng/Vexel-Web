@@ -143,7 +143,7 @@ class DistributionChart(QWidget):
         for box in (self.xq, self.yq):
             box.blockSignals(True)
             box.clear()
-        self.yq.addItem(tr("（直方图）"), "")
+        self.yq.addItem(tr("直方图"), "")
         for k in self.columns:
             self.xq.addItem(k, k)
             self.yq.addItem(k, k)

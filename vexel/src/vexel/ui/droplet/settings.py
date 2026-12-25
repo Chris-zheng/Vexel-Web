@@ -79,7 +79,7 @@ class SettingsMixin:
 
     def _offer_earlier(self, path: Path) -> None:
         """A saved run of this recording beside it (``<name>_vexel/<time>/``, the newest whose
-        input digest is this file's): 加载上次结果 shows it, 从零开始 leaves it."""
+        input digest is this file's): 载入上次分析结果 shows it, 从头开始 leaves it."""
         import json
 
         from vexel.engine.provenance import content_sha256
@@ -96,7 +96,7 @@ class SettingsMixin:
         except (StopIteration, OSError, ValueError, KeyError):
             return
         when = run.name.replace("-", " ", 1) if run.name[:8].isdigit() else run.name
-        if self._ask_load_earlier(tr(f"这个录像以前分析过（{when}）。加载上次结果，还是从零开始？")):
+        if self._ask_load_earlier(tr(f"这个录像以前分析过（{when}）。载入上次分析结果，还是从头开始？")):
             self.load_results(run)
 
     def _fill_models(self) -> None:
@@ -108,7 +108,7 @@ class SettingsMixin:
             self.seg_combo.removeItem(2)
         if supported() is None:
             for card in with_head("droplets"):
-                cells = tr("（含细胞计数）") if "cells" in (card.output.get("heads") or []) else ""
+                cells = " · " + tr("含细胞计数") if "cells" in (card.output.get("heads") or []) else ""
                 self.seg_combo.addItem(tr("模型") + f" {card.id}（{card.version}）{cells}", f"model:{card.ref}")
         self.seg_combo.setCurrentIndex(max(0, self.seg_combo.findData(current)))
 
@@ -169,11 +169,31 @@ class SettingsMixin:
     def choose_workflow(self, key: str) -> None:
         """A tile: what to measure (the cell-counting and fluorescence options behind it)."""
         cells, fluo = next(flags for k, _n, flags, _t in WORKFLOWS if k == key)
+        old = self.workflow() if self._workflow_chosen else None
         self.cells_check.setChecked(cells)
         self.fluo_check.setChecked(fluo)
         self._workflow_chosen = True
         self._sync_tiles()
+        self._reset_results_if_changed(old)
         self._suggestion_followed(key)  # the suggestion log (droplet/suggest)
+
+    def _reset_results_if_changed(self, old: str | None) -> bool:
+        """Another workflow than the shown results were made with (2026-12-24): their outlines come
+        off the frames and ④ / ⑤ wait for a new run, so nothing stale is shown. A saved run stays
+        where it is (文件 → 载入记录… shows it again); a preview was temporary anyway."""
+        if old is None or old == self.workflow() or not self._has_results:
+            return False
+        saved = None if self._preview else self.run_dir
+        self.frame_view.set_run(None)
+        self.run_dir = None
+        self._has_results = self._previewed = self._preview = self._reported = False
+        self.report_step.set_ready(False)
+        self._layer_notes()
+        self._sync_layers()
+        self.show_page("image")
+        self._update_step_summaries()
+        self.statusBar().showMessage(tr("换了工作流：上次的结果已从图上移除") + (tr(f"（仍保存在 {saved.parent.name}/{saved.name}）") if saved else ""), 10000)
+        return True
 
     def _sync_tiles(self) -> None:
         from vexel.ui.launcher import preview_enabled
@@ -196,7 +216,7 @@ class SettingsMixin:
             combo.clear()
             for i in range(n):
                 name = names[i] if names and i < len(names) and names[i] else ""
-                combo.addItem(tr(f"通道 {i + 1}") + (f"（{name}）" if name else ""), i)
+                combo.addItem(tr(f"通道 {i + 1}") + (f" · {name}" if name else ""), i)
             combo.setCurrentIndex(min(default, n - 1))
         self.n_channels = n
         self._toggle_cells()

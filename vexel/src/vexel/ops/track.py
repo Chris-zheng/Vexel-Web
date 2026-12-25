@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from pydantic import Field
@@ -19,6 +21,11 @@ class LinkParams(Params):
         False,
         description="estimate the flow from the detections, frame by frame, and remove it before linking "
         "(replaces expected_shift_px); needed when objects move more than about half their spacing per frame",
+    )
+    divisions: bool = Field(
+        False,
+        description="let a track split in two (a cell dividing); adds parent_id (-1: none) and lineage_id columns, "
+        "a daughter gets a new track_id",
     )
 
 
@@ -98,6 +105,9 @@ def link(params: LinkParams, ctx: Context, *, table: pd.DataFrame) -> OpResult:
     out = table.reset_index(drop=True).copy()
     if out.empty:
         out["track_id"] = pd.Series(dtype=np.int64)
+        if params.divisions:
+            out["parent_id"] = pd.Series(dtype=np.int64)
+            out["lineage_id"] = pd.Series(dtype=np.int64)
         return OpResult({"table": out}, {"n_tracks": 0.0, "mean_track_length": 0.0})
 
     from laptrack import LapTrack
@@ -129,15 +139,27 @@ def link(params: LinkParams, ctx: Context, *, table: pd.DataFrame) -> OpResult:
         gap_closing_metric="sqeuclidean",
         gap_closing_cutoff=cutoff if params.max_gap_frames > 0 else False,
         gap_closing_max_frame_count=max(1, params.max_gap_frames),
-        splitting_cutoff=False,
+        splitting_cutoff=cutoff if params.divisions else False,
         merging_cutoff=False,
     )
-    tracked, _, _ = tracker.predict_dataframe(coords, coordinate_cols=["y", "x"], frame_col="frame", only_coordinate_cols=False)
-    ids = tracked.set_index("row")["track_id"].reindex(np.arange(len(out))).to_numpy()
-    # Renumber by order of first appearance so ids do not depend on solver internals.
-    _, first = np.unique(ids, return_index=True)
-    remap = {ids[i]: k for k, i in enumerate(np.sort(first))}
+    tracked, splits, _ = tracker.predict_dataframe(coords, coordinate_cols=["y", "x"], frame_col="frame", only_coordinate_cols=False)
+    by_row = tracked.set_index("row")
+    ids = by_row["track_id"].reindex(np.arange(len(out))).to_numpy()
+    remap = _first_seen(ids)  # ids by order of first appearance, not the solver's internals
     out["track_id"] = np.array([remap[i] for i in ids], dtype=np.int64)
     lengths = out.groupby("track_id").size()
     qc = {"n_tracks": float(len(lengths)), "mean_track_length": float(lengths.mean()), **qc_flow}
+    if params.divisions:
+        parent = {remap[c]: remap[p] for p, c in zip(splits.get("parent_track_id", []), splits.get("child_track_id", []))}
+        out["parent_id"] = out["track_id"].map(lambda t: parent.get(t, -1)).astype(np.int64)
+        trees = by_row["tree_id"].reindex(np.arange(len(out))).to_numpy()
+        tree_map = _first_seen(trees)
+        out["lineage_id"] = np.array([tree_map[i] for i in trees], dtype=np.int64)
+        qc["n_divisions"] = float(len({p for p in parent.values()}))
     return OpResult({"table": out}, qc)
+
+
+def _first_seen(ids: np.ndarray) -> dict[Any, int]:
+    """0, 1, 2 … for the values of ``ids`` in the order they first appear."""
+    _, first = np.unique(ids, return_index=True)
+    return {ids[i]: k for k, i in enumerate(np.sort(first))}

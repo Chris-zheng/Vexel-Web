@@ -577,7 +577,7 @@ class SemManualMeasureMixin:
         self._push_undo()
         self.ms.remove(item_id)
         self._changed(select=None)
-        self.say(tr(f"已删除 #{item_id}（可撤销）"))
+        self.say(tr(f"已删除 #{item_id}"))
 
     def delete_all(self) -> None:
         """Delete every manual measurement of this image (undo brings them back)."""
@@ -764,7 +764,7 @@ class SemManualMeasureMixin:
             self.table.clearSelection()
         self._filling = False
         n = len(self.ms.items)
-        unit_note = "" if self.ms.scale.pixel_size else tr("（未标定：以像素为单位）")
+        unit_note = "" if self.ms.scale.pixel_size else " · " + tr("未标定，以像素为单位")
         tilt_note = tr(f"；倾斜校正 {self.ms.scale.tilt:.1f}°") if self.ms.scale.tilt else ""
         self.summary.setText(tr(f"{n} 项测量{unit_note}{tilt_note}。自动保存，重新打开这张图时恢复。") if n else tr(f"还没有测量{unit_note}。"))
         self._show_item_detail(self.values.get(select) if select is not None else None, unit, f)

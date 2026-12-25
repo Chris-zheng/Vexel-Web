@@ -95,7 +95,7 @@ class FluoChannelMixin:
         if show:
             container = int(round(np.log2(float(img.saturation) + 1)))
             source = tr("文件记录") if "significant_bits" in img.meta else tr("按文件类型")
-            self.bit_combo.addItem(tr(f"{container} 位（{source}）"), None)
+            self.bit_combo.addItem(tr(f"{container} 位") + " · " + source, None)
             for bits in (8, 10, 12, 14, 16):
                 if bits <= container and bits != container:
                     self.bit_combo.addItem(tr(f"{bits} 位"), bits)
@@ -107,7 +107,7 @@ class FluoChannelMixin:
             guess = likely_bit_depth(img)
             why = tr("文件没有记录相机位深，现在按文件类型判断饱和。12 位或 14 位相机存成 16 位时，饱和像素不会被标出：请选相机的位深。")
             # one line in the panel (12-21), the explanation on hover
-            self.bit_hint.setText(tr(f"⚠ 请选相机位深（可能是 {guess} 位）") if guess else tr("⚠ 请选相机位深"))
+            self.bit_hint.setText(tr(f"⚠ 请选相机位深 · 可能是 {guess} 位") if guess else tr("⚠ 请选相机位深"))
             self.bit_hint.setToolTip(why)
         self.bit_hint.setVisible(unknown)
     def _bit_depth_changed(self) -> None:
@@ -272,9 +272,40 @@ class FluoChannelMixin:
         return [r["visible"].isChecked() for r in self.channel_rows]
     def _compose(self, channels: np.ndarray) -> np.ndarray:
         """Any (C, Y, X) of this image in the channels' colours, ranges, gammas and eyes."""
+        return self._colour()(channels)
+    def _colour(self, visible: list[bool] | None = None) -> Any:
+        """How (C, h, w) of this image is coloured now (``visible``: these channels, not the eyes'):
+        the colours, ranges and gammas as they are at this moment."""
         assert self.img is not None
         gammas = [r["gamma"].value() / 100 for r in self.channel_rows] if self.channel_rows else None
-        return composite(np.nan_to_num(channels, nan=-1e30), self.img.colours, self.ranges, self.visible_channels(), gammas)
+        colours, ranges, vis = list(self.img.colours), list(self.ranges), list(visible if visible is not None else self.visible_channels())
+        return lambda c: composite(np.nan_to_num(c, nan=-1e30), colours, ranges, vis, gammas)
+    def _side_by_side_eyes(self) -> tuple[list[list[bool]], list[str]]:
+        """The side-by-side tiles: each visible channel alone, then the merge (eyes, label per tile)."""
+        assert self.img is not None
+        vis = self.visible_channels()
+        eyes = [[k == i for k in range(len(vis))] for i, on in enumerate(vis) if on]
+        labels = [self.img.names[i] for i, on in enumerate(vis) if on]
+        if len(eyes) > 1:
+            eyes, labels = eyes + [vis], labels + [tr("合并")]
+        return (eyes, labels) if eyes else ([vis], [""])
+    def _show_tiled(self, channels: np.ndarray) -> None:
+        """A huge picture: coloured tile by tile at screen resolution (the side-by-side view and the
+        ② preview with its 卷帘 too), never composited whole."""
+        from vexel.packs.fluo.render import montage_corners
+
+        if self.side_by_side_act.isChecked():
+            eyes, labels = self._side_by_side_eyes()
+            corners = montage_corners(len(eyes), channels.shape[-2:])
+            self.view.set_tiled(channels, [(self._colour(e), c) for e, c in zip(eyes, corners)])
+            self.view.set_tiles(tuple(channels.shape[-2:]), corners, labels)
+            return
+        self.view.set_tiles(None)
+        prep = self._prep_source()  # on ②: the preview, 卷帘 against the picture before
+        if prep is None:
+            self.view.set_tiled(channels, [(self._colour(), (0, 0))])
+        else:
+            self.view.set_tiled(prep[0], [(prep[1], (0, 0))], before=(channels, self._colour()))
     def _refresh_display(self) -> None:
         if self.img is None:
             return
@@ -310,32 +341,21 @@ class FluoChannelMixin:
             self.view.set_composite(rgb)
             return
         self._shown = self._display_channels(mode)
-        if self.side_by_side_act.isChecked():
+        if self.view.wants_tiles(self._shown.shape):
+            self._show_tiled(self._shown)
+        elif self.side_by_side_act.isChecked():
             self._show_side_by_side(self._shown)
         else:
             self.view.set_tiles(None)
-            self.view.set_composite(self._compose(self._shown))
+            self.view.set_composite(*self._prep_picture(self._compose(self._shown)))  # on ②: the preview, 卷帘 against the picture before
         if self.result is not None and self.result.dims == 3:
             self._show_result_labels()
     def _show_side_by_side(self, channels: np.ndarray) -> None:
         """Each visible channel alone in its colour, then the merge (the eyes choose the channels)."""
         from vexel.ui.fluo_canvas import montage
 
-        assert self.img is not None
-        vis = self.visible_channels()
-        gammas = [r["gamma"].value() / 100 for r in self.channel_rows] if self.channel_rows else None
-        c = np.nan_to_num(channels, nan=-1e30)
-        tiles, labels = [], []
-        for i, on in enumerate(vis):
-            if on:
-                only = [k == i for k in range(len(vis))]
-                tiles.append(composite(c, self.img.colours, self.ranges, only, gammas))
-                labels.append(self.img.names[i])
-        if len(tiles) > 1:
-            tiles.append(composite(c, self.img.colours, self.ranges, vis, gammas))
-            labels.append(tr("合并"))
-        if not tiles:
-            tiles, labels = [composite(c, self.img.colours, self.ranges, vis, gammas)], [""]
+        eyes, labels = self._side_by_side_eyes()
+        tiles = [self._colour(e)(channels) for e in eyes]
         pic, corners = montage(tiles)
         self.view.set_composite(pic)
         self.view.set_tiles(tiles[0].shape[:2], corners, labels)
@@ -346,7 +366,7 @@ class FluoChannelMixin:
         path, _ = QFileDialog.getSaveFileName(self, tr("导出当前显示的图"), f"{stem}_view.png", "PNG (*.png)")
         if path:
             ok = self.view.render_png(path)
-            self.statusBar().showMessage(tr(f"已保存 {Path(path).name}") if ok else tr("保存失败"))
+            self.statusBar().showMessage(self.view.saved_note(Path(path).name) if ok else tr("保存失败"))
     def _display_channels(self, mode: str) -> np.ndarray:
         assert self.img is not None
         if self.img.stack is None or mode == "max":
