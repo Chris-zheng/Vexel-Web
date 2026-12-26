@@ -18,6 +18,8 @@ same deterministic code as the threshold route.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import numpy as np
@@ -236,17 +238,39 @@ def instance_classes(labels: np.ndarray, class_probs: np.ndarray) -> np.ndarray:
     return out
 
 
-def normalise(image: np.ndarray, sample: int = 1_000_000) -> np.ndarray:
-    """The model's input: the whole image scaled by its 0.5 / 99.5 % levels (one scaling for the
-    whole image, so tiles agree), float32 in about 0-1. A (C, H, W) image: each channel on its
-    own (channels have unrelated units: DAPI and a membrane stain)."""
-    a = np.asarray(image, np.float32)
-    if a.ndim == 3:
-        return np.stack([normalise(c, sample) for c in a])
-    flat = a.ravel()
+def grey_levels(image: np.ndarray, sample: int = 1_000_000) -> tuple[float, float]:
+    """The 0.5 and 99.5 % levels of a one-channel image (of at most about ``sample`` of its pixels)."""
+    flat = np.asarray(image, np.float32).ravel()
     if flat.size > sample:
         flat = flat[:: flat.size // sample + 1]
     lo, hi = np.percentile(flat, (0.5, 99.5))
+    return float(lo), float(hi)
+
+
+LEVELS: ContextVar[tuple[float, float] | None] = ContextVar("vexel_grey_levels", default=None)
+
+
+@contextmanager
+def image_levels(levels: tuple[float, float] | None):  # noqa: ANN201
+    """Within this block ``normalise`` scales one-channel images by these levels: a region cut out
+    of an image then looks to a model as it does in the whole image. None: each by its own."""
+    token = LEVELS.set(tuple(levels) if levels is not None else None)
+    try:
+        yield
+    finally:
+        LEVELS.reset(token)
+
+
+def normalise(image: np.ndarray, sample: int = 1_000_000) -> np.ndarray:
+    """The model's input: the whole image scaled by its 0.5 / 99.5 % levels (one scaling for the
+    whole image, so tiles agree), float32 in about 0-1. A (C, H, W) image: each channel on its
+    own (channels have unrelated units: DAPI and a membrane stain). ``image_levels`` gives the
+    levels of the image a region was cut from."""
+    a = np.asarray(image, np.float32)
+    if a.ndim == 3:
+        with image_levels(None):  # known levels are for one channel
+            return np.stack([normalise(c, sample) for c in a])
+    lo, hi = LEVELS.get() or grey_levels(a, sample)
     return np.clip((a - lo) / max(float(hi - lo), 1e-6), -0.5, 1.5).astype(np.float32)
 
 
@@ -297,4 +321,4 @@ class OnnxInstanceModel:
         return to_instances(m[3 * head : 3 * head + 3], **kw)
 
 
-__all__ = ["CHANNELS", "InstanceScore", "OnnxInstanceModel", "instance_classes", "normalise", "score", "targets", "to_instances"]
+__all__ = ["CHANNELS", "InstanceScore", "LEVELS", "OnnxInstanceModel", "grey_levels", "image_levels", "instance_classes", "normalise", "score", "targets", "to_instances"]

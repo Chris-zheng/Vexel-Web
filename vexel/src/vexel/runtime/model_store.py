@@ -102,12 +102,12 @@ class OnnxInstances:
     def predict(self, image: np.ndarray, tta: bool | None = None) -> np.ndarray:
         """The probability maps; ``tta`` (default: the card's ``output.tta`` or ``VEXEL_TTA=1``):
         the mean of the maps of the image and its three flips (``docs/plan_next_phase.md`` Q6)."""
-        from vexel.runtime.instances import OnnxInstanceModel
+        from vexel.runtime.instances import LEVELS, OnnxInstanceModel
 
         if tta is None:
             tta = bool(self.card.output.get("tta")) or os.environ.get("VEXEL_TTA") == "1"
         a = np.ascontiguousarray(image, np.float32)
-        key = hashlib.blake2b(a.tobytes(), digest_size=16).digest() + str(a.shape).encode() + bytes([tta])
+        key = hashlib.blake2b(a.tobytes(), digest_size=16).digest() + str((a.shape, LEVELS.get())).encode() + bytes([tta])
         if self._last is not None and self._last[0] == key:
             return self._last[1]
         if self._net is None:
@@ -415,6 +415,7 @@ def import_model(src: str | Path, *, replace: bool = False) -> Check:
         else:
             folder = src
         result = check(folder)
+        _guard(result.card.ref, result.card.sha256)
         dest = models_dir() / result.card.id / result.card.version
         if dest.exists():
             if not replace:
@@ -471,9 +472,28 @@ def unregister(ref: str) -> None:
     _LOADED.pop(ref, None)
 
 
+def _guard(ref: str, sha: str | None = None) -> None:
+    """A standard model (``vexel.runtime.defaults``) is never overwritten by other weights or removed."""
+    from vexel.runtime.defaults import ProtectedModel, guard
+
+    try:
+        guard(ref, sha)
+    except ProtectedModel as e:
+        raise ImportError_(str(e)) from None
+
+
+def set_id(folder: str | Path, model_id: str) -> None:
+    """Give an exported, not yet installed model another id (a trained model: the person's own id)."""
+    path = Path(folder) / CARD
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["id"] = model_id
+    path.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def remove(ref: str) -> None:
     """Delete an imported model from this computer (results made with it keep its card in their
-    provenance)."""
+    provenance). A standard model cannot be removed (``ImportError_``)."""
+    _guard(ref)
     for card, folder in installed() + prompt_models():
         if card.ref == ref:
             unregister(ref)
@@ -485,4 +505,4 @@ def remove(ref: str) -> None:
 
 
 __all__ = ["ACCEPTANCE", "CARD", "WEIGHTS", "Check", "ImportError_", "OnnxInstances", "card_raw", "check", "update_card", "import_model", "installed", "prompt_models",
-           "register_installed", "remove", "supported", "with_head", "write_acceptance", "write_prompt_acceptance"]  # fmt: skip
+           "register_installed", "remove", "set_id", "supported", "with_head", "write_acceptance", "write_prompt_acceptance"]  # fmt: skip

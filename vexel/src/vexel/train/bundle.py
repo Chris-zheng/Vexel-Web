@@ -60,6 +60,7 @@ class Sample:
     pixel_size: float | None = None  # metres per pixel of the image it came from, when calibrated (never written)
     classical: dict[str, Any] = field(default_factory=dict)  # the classical method's settings for this region: the baseline (never written)
     group: str = ""  # the image it came from (SHA-256): regions of one image share brightness levels when training (never written)
+    levels: tuple[float, float] | None = None  # the whole image's 0.5 / 99.5 % grey levels, which the model scales by when used (one channel); optional
 
 
 @dataclass
@@ -130,7 +131,8 @@ def write(path: str | Path, bundle: Bundle) -> str:
             name = f"samples/{i:04d}.npz"
             zf.writestr(name, buf.getvalue())
             meta["samples"].append({"file": name, "heads": sorted(s.labels), "note": s.note} | ({"classes": sorted(s.classes)} if v2 else {})
-                                   | ({"weights": sorted(s.weights)} if s.weights else {}))  # fmt: skip
+                                   | ({"weights": sorted(s.weights)} if s.weights else {})
+                                   | ({"levels": [float(v) for v in s.levels]} if s.levels else {}))  # fmt: skip
         zf.writestr("bundle.json", json.dumps(meta, indent=1, ensure_ascii=False))
     return sha256(path)
 
@@ -158,7 +160,8 @@ def read(path: str | Path, expect_sha256: str | None = None, task: str | None = 
             with np.load(io.BytesIO(zf.read(s["file"]))) as z:
                 samples.append(Sample(z["image"].astype(np.float32), {h: z[f"labels_{h}"].astype(np.int32) for h in s["heads"]}, s.get("note", ""),
                                       {h: z[f"classes_{h}"].astype(np.int16) for h in s.get("classes", [])},
-                                      {h: z[f"weights_{h}"].astype(np.float32) for h in s.get("weights", [])}))  # fmt: skip
+                                      {h: z[f"weights_{h}"].astype(np.float32) for h in s.get("weights", [])},
+                                      levels=tuple(s["levels"]) if s.get("levels") else None))  # fmt: skip
     return Bundle(meta["task"], meta["heads"], meta["license"], bool(meta.get("customer")), samples, meta.get("source", ""),
                   {h: list(v) for h, v in (meta.get("classes") or {}).items()})  # fmt: skip
 

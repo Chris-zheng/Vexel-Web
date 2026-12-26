@@ -178,8 +178,6 @@ class FluoTimeLapseMixin:
     def _stop_run(self: Any, wait_ms: int = 5000) -> None:
         if self._track_thread is not None:
             self.stop_tracking()
-            self._track_thread.quit()
-            self._track_thread.wait(wait_ms)
         super()._stop_run(wait_ms)  # type: ignore[misc]
 
     def wait_for_job(self: Any, timeout_ms: int = 120000) -> None:

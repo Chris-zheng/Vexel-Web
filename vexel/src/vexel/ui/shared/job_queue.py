@@ -134,6 +134,14 @@ class AsyncJobQueue(QObject):
             return bool(self._thread.wait(timeout_ms))
         return True
 
+    def stop(self, wait_ms: int = 2000) -> None:
+        """Cancel, and let go of the thread if the item it is on takes longer than ``wait_ms``."""
+        from vexel.ui.shared.threads import retire
+
+        self.cancel()
+        if not retire(self._thread, self._worker, wait_ms=wait_ms):
+            self._thread = self._worker = None
+
     def _on_finished(self, result: BatchJobResult) -> None:
         self.finished.emit(result)
 

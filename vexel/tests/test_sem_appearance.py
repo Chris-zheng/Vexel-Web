@@ -26,7 +26,7 @@ def _se(material: float, *, seed: int = 0, interaction: float = 1.0, power: floa
 @pytest.mark.parametrize(("se", "invert", "kind", "preset", "extra"), [
     (True, False, "bright_rim", "particles_rim", {"rim_polarity": "bright_rim"}),
     (True, True, "dark_rim", "particles_rim", {"rim_polarity": "dark_rim"}),
-    (False, False, "filled_bright", "particles_edge", {"feature": "bright"}),
+    (False, False, "filled_bright", "particles", {"feature": "bright"}),
     (False, True, "filled_dark", "particles", {"feature": "dark"}),
 ])  # fmt: skip
 def test_appearance_names_how_particles_look_and_the_method(se, invert, kind, preset, extra):

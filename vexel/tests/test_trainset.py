@@ -122,6 +122,8 @@ def test_lineage_disable_and_rollback(tmp_path, monkeypatch):
         tp.record({"ref": r, "samples": 3, "minutes": 1.0, "fine_tuned": True, "test": {"model": {"f1": 0.9, "objects": 40}}, "enabled": True,
                    "parent": None, "trainset": {"name": "default", "version": 2, "test_version": 1, "train_images": 2, "train_regions": 6,
                                                 "test_images": 1, "test_regions": 3}})  # fmt: skip
+    assert tp.my_model() is None and tp.status(refs[1]) == "自己训练的"  # nobody chose one: training alone switches nothing in
+    assert tp.enable(refs[0]) and tp.enable(refs[1])
     assert tp.my_model() == refs[1] and tp.status(refs[1]) == "我的模型"
     assert tp.disable(refs[1]) == refs[0] and tp.status(refs[1]) == "已停用"  # back to the one before
     assert tp.enable(refs[1]) and tp.my_model() == refs[1]

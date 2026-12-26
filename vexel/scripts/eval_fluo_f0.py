@@ -1,4 +1,4 @@
-"""F0: score fluorescence segmentation methods on the public CC0 sets (plan P8).
+"""F0: score fluorescence segmentation methods on public sets with hand outlines (plan P8).
 
 The data stays outside the repository. Unzip the four downloads (docs/f0_dataset_candidates.md)
 into one folder each under ``--data`` (default ``~/VexelData/f0x``):
@@ -7,6 +7,9 @@ into one folder each under ``--data`` (default ``~/VexelData/f0x``):
     BBBC038/   <id>/images/<id>.png, <id>/masks/*.png             (nuclei; fluorescence images of stage1_train)
     S-BSST265/ rawimages/*.tif, groundtruth/*.tif, image_description.csv   (Kromp et al.; nuclei)
     BBBC007/   BBBC007_v1_images/*/*, BBBC007_v1_outlines/*/*     (Drosophila nuclei + cells, two channels)
+    Galectin3/ {development,test}_cells/{original_png,annotations}  (U2OS whole cells, one channel;
+               Zenodo 12193890, CC BY 4.0 - credit Aits lab when showing results; train_cells is left
+               for training. An image outlined by several people is scored against the first.)
 
 Methods: ``classical`` always; ``stardist``, ``instanseg`` (and ``cellsam``) when installed in the
 Python running this script (``vexel.packs.fluo.models``). The scores are the object-matching ones
@@ -173,22 +176,49 @@ def load_bbbc007(root: Path, what: str):
         yield key, img, _from_outlines(outline), {"nuclear": 0, "cytoplasm": 1 if what == "cells" else None}
 
 
+def load_galectin(root: Path):
+    """EGFP-Galectin-3 whole cells: one grey channel, annotations one colour per cell."""
+    from PIL import Image
+
+    for split in ("development_cells", "test_cells"):
+        for f in sorted((root / split / "original_png").glob("*.png")) if (root / split).is_dir() else []:
+            ann = sorted((root / split / "annotations").glob(f"{f.stem}_*.png"))
+            if not ann:
+                continue
+            a = np.asarray(Image.open(ann[0]))[..., :3].reshape(-1, 3).astype(np.int64)
+            key = (a[:, 0] << 16) | (a[:, 1] << 8) | a[:, 2]
+            truth = np.unique(key, return_inverse=True)[1].reshape(Image.open(ann[0]).size[::-1])  # black (0) sorts first
+            img = np.asarray(Image.open(f), np.float32)
+            yield f.stem[-12:], img[None], truth.astype(np.int32), {"nuclear": None, "cytoplasm": 0}
+
+
 SETS = {
     "BBBC039": ("nuclei", lambda r: load_bbbc039(r / "BBBC039")),
     "BBBC038-fluo": ("nuclei", lambda r: load_bbbc038(r / "BBBC038")),
     "S-BIAD634": ("nuclei", lambda r: load_kromp(r / "S-BSST265")),
     "BBBC007-nuclei": ("nuclei", lambda r: load_bbbc007(r / "BBBC007", "nuclei")),
     "BBBC007-cells": ("cells", lambda r: load_bbbc007(r / "BBBC007", "cells")),
+    "Galectin3-cells": ("cells", lambda r: load_galectin(r / "Galectin3")),
 }
 
 
 # -- running -------------------------------------------------------------------------------------
 
 
+PICKS: dict[str, int] = {}  # consensus: how often each method was picked
+
+
 def predict(method: str, img: np.ndarray, roles: dict, task: str) -> np.ndarray:
     from vexel.packs.fluo import segment as sg
 
     cyto = roles.get("cytoplasm") if task == "cells" else None
+    if method == "consensus":  # S1: every usable method, the one the others agree with most
+        from vexel.packs.fluo.consensus import choose
+
+        ranked = choose(img, roles.get("nuclear"), cyto)
+        PICKS[ranked[0].method] = PICKS.get(ranked[0].method, 0) + 1
+        lab = ranked[0].labels(task == "cells")
+        return np.asarray(lab if lab is not None else np.zeros(img.shape[-2:], np.int32), np.int32)
     seg = sg.segment(img, roles.get("nuclear"), cyto, method=method)
     if method != "classical" and "classical" in seg.used and method not in seg.used:
         raise RuntimeError(f"{method} did not run: {seg.note}")
@@ -233,6 +263,9 @@ def evaluate(sets: list[str], methods: list[str], data: Path, limit: int | None)
                              "ap50": round(ap[0.5], 4), "ap75": round(ap[0.75], 4), "ap50_90": round(float(np.mean(list(ap.values()))), 4),
                              "precision50": round(p, 4), "recall50": round(r, 4), "f1_50": round(2 * p * r / max(p + r, 1e-9), 4),
                              "ap50_image_mean": round(float(np.mean(per_image)), 4), "seconds_per_image": round(secs / len(samples), 2)})  # fmt: skip
+                if m == "consensus":
+                    rows[-1]["picked"] = dict(PICKS)
+                    PICKS.clear()
                 print(json.dumps(rows[-1]))
     return rows
 
@@ -250,7 +283,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", default=os.path.expanduser("~/VexelData/f0x"))
     ap.add_argument("--set", action="append", choices=list(SETS), help="default: all")
-    ap.add_argument("--method", action="append", help="classical, stardist, instanseg, cellsam (default: classical)")
+    ap.add_argument("--method", action="append", help="classical, stardist, instanseg, cellsam, consensus (default: classical)")
     ap.add_argument("--limit", type=int, help="only the first N images of each set (a quick look)")
     ap.add_argument("--json", help="also write the rows here")
     ap.add_argument("--baseline", help="AP50 per method and set (scripts/f0_baseline.json); exit 1 if a score drops")

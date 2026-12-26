@@ -145,21 +145,22 @@ class SemCalibrationMixin:
         return True
 
     def _stop_thread(self) -> None:
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(5000)
-            self._thread = None
+        """Another image was opened: the text recognition of the last one ends by itself."""
+        from vexel.ui.shared.threads import retire
+
+        retire(self._thread, self._job)
+        self._thread = self._job = None
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt
-        self._stop_thread()
-        self._end_plan()
-        self._end_tilt()
-        self._end_processing(60000)
-        self._end_auto()
-        for t, _job in self._rec_jobs:
-            t.quit()
-            t.wait(60000)
-        self._rec_jobs = []
+        from vexel.ui.shared.threads import retire_all
+
+        for _t, job in getattr(self, "_cons_jobs", ()):
+            job.stop = True
+        if getattr(self, "_train_job", None) is not None:
+            self._train_job.cancelled = True  # it stops at the next epoch
+        if getattr(self, "_batch_queue", None) is not None:  # its thread is inside the queue
+            self._batch_queue.stop()
+        retire_all(self)
         super().closeEvent(event)
 
     # -- calibration display -----------------------------------------------------------------

@@ -67,6 +67,9 @@ def main(folder: str) -> int:
         w.run_analysis()
         app.processEvents()
         seen += texts(w)
+        if name == "particles":  # 候选 (S1)
+            w.compare_methods(wait=True)
+            seen += texts(w) + [b.toolTip() for b in w.cons_row.shown()] + [w.consensus_act.text(), w.consensus_act.toolTip(), w.cons_row.info.info_text()]
         w.show_page("charts")  # 图表 in the image area (UI8)
         seen += texts(w) + [w.page_bar.buttons["charts"].toolTip()]
         w.show_page("image")

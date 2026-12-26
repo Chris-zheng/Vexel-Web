@@ -279,6 +279,13 @@ def spheres_labels(a: np.ndarray, *, diameter: float | None = None, min_diameter
     if d is None:
         return np.zeros(np.shape(a)[:2], np.int32), None
     labels, picks, _i = pick(a, diameter=d, sensitivity=sensitivity, mask=mask)
+    seen = pick(a, diameter=d, mask=mask, work_radius=24.0, outline=False)[1]  # as the size scan saw them
+    want = float(np.median([q.score for q in seen])) if seen else 0.0
+    if len(picks) < 3 or float(np.median([q.score for q in picks])) < 0.6 * want:
+        # on noisy images the scan's best size can lie up to a third too small: at full resolution the
+        # rings are then the particles' texture (many, scoring low). Look a little above it
+        tries = [(dd, *pick(a, diameter=dd, sensitivity=sensitivity, mask=mask)[:2]) for dd in (1.2 * d, 1.45 * d)]
+        d, labels, picks = max(tries + [(d, labels, picks)], key=lambda t: len(t[2]) >= 3 and float(np.median([q.score for q in t[2]])))
     if picks:  # once more at the outlined particles' own median size when the scan's size is off by over 10 %
         d2 = float(2 * np.median([q.r for q in picks]))
         if abs(d2 / d - 1) > 0.1:

@@ -1152,7 +1152,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     if args.models_command == "remove":
         try:
             store.remove(args.ref)
-        except KeyError as e:
+        except (KeyError, store.ImportError_) as e:
             print(e.args[0])
             return 1
         print(f"removed {args.ref}")
@@ -1273,29 +1273,27 @@ def cmd_trainset(args: argparse.Namespace) -> int:
 
 def _trainset_train(ts, args: argparse.Namespace) -> int:  # noqa: ANN001
     """Train a particle model on the whole training set and score it on the fixed test images,
-    with the Q6 switches; it is switched in only by the gate (or never, with --no-enable)."""
-    from vexel.ui.train_panel import TrainJob, base_checkpoint, my_model, training_summary
+    with the Q6 switches; it is saved as the person's own model, and used by the windows only with
+    --enable (and only when it passes the gate)."""
+    from vexel.ui.train_panel import TrainJob, base_checkpoint, enable, model_in_use, training_summary
 
     train, test = ts.samples("train"), ts.samples("test")
     if not train:
         print("the training set has no training regions")
         return 1
     if not test:
-        print("note: no test image yet - the new model is not compared with anything and is not switched in")
-    start = args.base or my_model()
+        print("note: no test image yet - the new model is not compared with anything")
+    start = args.base or model_in_use()
     options = {"pixel_size": args.pixel_nm * 1e-9 if args.pixel_nm else None, "scale_aug": args.scale_aug, "elastic": args.elastic}
     lic = "; ".join(sorted({str(i.get("license")) for i in ts.images.values()}))
     job = TrainJob(train, license=lic or "local", customer=ts.summary()["customer"], quality=args.quality, base=base_checkpoint(start), test=test,
-                   classical=ts.classical(test), base_ref=start, classes=ts.classes if len(ts.classes) >= 2 else None, current_ref=my_model(),
+                   classical=ts.classical(test), base_ref=start, classes=ts.classes if len(ts.classes) >= 2 else None, current_ref=model_in_use(),
                    trainset=ts.stamp(), options={k: v for k, v in options.items() if v})  # fmt: skip
     job.progress.connect(lambda line: print(line, flush=True))
     res = job._run()
-    if args.no_enable and res.get("enabled"):
-        from vexel.ui.train_panel import disable
-
-        disable(res["ref"])
-        res["enabled"] = False
     print(training_summary(res))
+    if args.enable:
+        print("now used by the windows" if res["passed"] and enable(res["ref"]) else "not switched in: it did not pass the comparison")
     return 0
 
 
@@ -1303,7 +1301,8 @@ def cmd_sem_benchmark(args: argparse.Namespace) -> int:
     from vexel.packs.sem import benchmark as B
 
     try:
-        scores = B.run(args.folder, labels=args.labels, model=args.model, sam=args.sam, edge_rule=args.edge_rule, use_ocr=args.ocr)
+        scores = B.run(args.folder, labels=args.labels, model=args.model, sam=args.sam, edge_rule=args.edge_rule, use_ocr=args.ocr,
+                       consensus=args.consensus)
     except (FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -1318,6 +1317,10 @@ def cmd_sem_benchmark(args: argparse.Namespace) -> int:
     r = sm["recommended"]
     if r["images"]:
         print(f"recommended method: {r['images']} images, mean F1 {r['f1']:.3f}, within 0.05 of the best on {r['within_0.05_of_best']:.0%}")
+    for name, c in (("consensus", sm.get("consensus")), ("  >5 particles", (sm.get("consensus") or {}).get("more_than_5_particles"))):
+        if c:
+            print(f"{name}: {c['images']} images, mean F1 {c['f1']:.3f} (best window candidate {c['best_candidate_f1']:.3f}), "
+                  f"within 0.05 of it on {c['within_0.05_of_best']:.0%}, {c['seconds']:.1f} s per image")  # fmt: skip
     if args.output:
         B.write(scores, args.output)
         print(f"written: {args.output}")
@@ -1802,7 +1805,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--pixel-nm", type=float, help="Q6: resample every region to this many nm per pixel (the model asks for it at inference)")
     t.add_argument("--scale-aug", type=float, default=0.0, help="Q6: random zoom of +- this fraction (e.g. 0.2)")
     t.add_argument("--elastic", type=float, default=0.0, help="Q6: smooth random displacement of about this many pixels (e.g. 4)")
-    t.add_argument("--no-enable", action="store_true", help="never switch the new model in (for experiments)")
+    t.add_argument("--enable", action="store_true", help="use the new model in the windows (我的模型) when it passes the comparison on the test images")
     p.set_defaults(func=cmd_trainset)
 
     p = sub.add_parser("brush", help="train a pixel classifier by painting strokes; writes a recipe that uses it")
@@ -2071,6 +2074,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--sam", action="store_true", help="also each result refined by the imported Segment Anything")
     c.add_argument("--edge-rule", action="store_true", help="also each result with the outer-edge rule")
     c.add_argument("--ocr", action="store_true", help="find the data bar by OCR too (otherwise metadata only)")
+    c.add_argument("--consensus", action="store_true", help="also the window's candidates and the one consensus selection picks")
     c.add_argument("-o", "--output", type=Path, help="results (.json)")
     c.set_defaults(func=cmd_sem_benchmark)
     c = ssub.add_parser("info", help="instrument metadata of an SEM image")

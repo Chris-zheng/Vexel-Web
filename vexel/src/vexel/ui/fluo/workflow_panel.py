@@ -61,10 +61,12 @@ class FluoWorkflowMixin:
     _job: Any = None  # common._Job on that thread
 
     def _stop_run(self, wait_ms: int = 5000) -> None:
-        """Stop waiting for the running analysis (closing the window)."""
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(wait_ms)
+        """Stop waiting for whatever is still running (closing the window)."""
+        from vexel.ui.shared.threads import retire_all
+
+        for _t, job in getattr(self, "_cmp_jobs", ()):
+            job.stop = True
+        retire_all(self, wait_ms)
     def roles(self) -> tuple[int | None, int | None, list[int]]:
         keys = [r["role"].currentData() for r in self.channel_rows]
         nuc = next((i for i, k in enumerate(keys) if k == "nuclear"), None)
@@ -90,6 +92,7 @@ class FluoWorkflowMixin:
         self.workflow_info.set_text("")
         self.run_button.setEnabled(False)
         self.choice_box.hide()
+        self._compare_forget()
     def choose_workflow(self, key: str) -> bool:
         """Choose a workflow; switching from another one with results asks before removing them."""
         if self.img is None:
@@ -126,6 +129,7 @@ class FluoWorkflowMixin:
     def _refresh_workflow(self) -> None:
         if self.workflow is None or self.img is None:
             return
+        self._compare_forget()  # another workflow or other channels: the comparison no longer applies
         nuc, cyto, markers = self.roles()
         s = an.workflow_settings(self.workflow, self.img, nuclear=nuc, cytoplasm=cyto, markers=markers)
         if self.workflow == "spots" and self.spot_choice in self.img.names:
@@ -446,6 +450,8 @@ class FluoWorkflowMixin:
                 notes.append(tr(an.COSTES_NOTE))
         if res.summary.get("z_note"):
             notes.append(tr(res.summary["z_note"]))
+        if res.summary.get("cells_note"):
+            notes.append(tr(res.summary["cells_note"]))
         if res.summary.get("saturated_cells"):
             notes.append(tr(f"{res.summary['saturated_cells']} 个细胞含饱和像素：它们的强度偏低"))
         if res.segmentation.note and res.segmentation.used == "classical":

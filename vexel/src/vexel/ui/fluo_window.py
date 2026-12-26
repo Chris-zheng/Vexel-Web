@@ -44,6 +44,7 @@ from vexel.packs.fluo.io import SUFFIXES, FluoImage, read
 from vexel.packs.fluo.prep import channel_qc
 from vexel.ui.fluo.session import session_properties
 from vexel.ui.fluo.charts import FluoChartsMixin
+from vexel.ui.fluo.compare_panel import FluoCompareMixin
 from vexel.ui.fluo.prep_panel import FluoPrepMixin
 from vexel.ui.fluo.tools import FluoRegionMixin, FluoToolsMixin
 from vexel.ui.fluo.steps import FluoStepsMixin
@@ -88,6 +89,7 @@ class FluoWindow(
     FluoEditMixin,
     FluoRegionMixin,
     FluoWorkflowMixin,
+    FluoCompareMixin,  # 比较方法: every usable method ranked by agreement
     FluoSuggestMixin,
     FluoChartsMixin,
     FluoStepsMixin,
@@ -509,6 +511,7 @@ class FluoWindow(
             add_choice(self.method_combo, tr(label), key)
         model_row.note.show()
         pl.addWidget(model_row)
+        pl.addWidget(self._build_compare_row())  # 比较方法 and its 候选 (fluo/compare_panel.py)
         self._show_models()
 
         pl.addWidget(self._build_region_row())  # 区域: 整张图 or 框选区域 (UI9, fluo/tools.py)

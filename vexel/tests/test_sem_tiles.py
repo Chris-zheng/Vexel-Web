@@ -91,11 +91,13 @@ def test_an_old_workflow_key_selects_its_tile_and_method(sem, app):
 
 
 def test_the_particles_tile_follows_the_recommendation(sem, app):
-    """A click on 颗粒 picks the method the particles' appearance points to (the 推荐 tag), and the
-    tag sits on the 颗粒 tile when it points to 环形 or 亮边屏障."""
+    """With 比较全部颗粒方法 off (on, 候选 decides: test_sem_consensus_ui), a click on 颗粒 picks the
+    method the particles' appearance points to (the 推荐 tag), and the tag sits on the 颗粒 tile
+    when it points to 环形 or 亮边屏障."""
     from vexel.ui.sem_window import TAB_AUTO
 
     w = sem
+    w.consensus_act.setChecked(False)
     w.tabs.setCurrentIndex(TAB_AUTO)
     w.recommended = "particles_rim"
     w.recipe_tiles.set_recommended(tile_of(w.recommended))

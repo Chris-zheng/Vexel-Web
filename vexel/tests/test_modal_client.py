@@ -387,7 +387,7 @@ def test_droplet_online_training_sends_the_droplet_task(tmp_path, monkeypatch):
     job.done.connect(done.append)
     job.failed.connect(lambda why: pytest.fail(why))
     job.run()
-    assert done and done[0]["ref"].startswith("vexel-droplet-cells@") and done[0]["cost_usd"] == 0.02
+    assert done and done[0]["ref"].startswith("user-droplet-cells@") and done[0]["cost_usd"] == 0.02
     j = sent["job"]
     assert j.task == "droplet_cells" and j.bundles and "se_fraction" not in j.synthetic and j.id.startswith("droplet-cells-ui-")
 

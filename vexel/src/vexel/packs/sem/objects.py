@@ -758,6 +758,12 @@ def nested(a: np.ndarray, *, parent: str = "membrane", child: str = "dark", memb
             sd = max(1.4826 * float(np.median(np.abs(cv - med))), 2 * noise / max(child_smooth, 1.0))
             sel = core & ((locc < med - contrast_z * sd) if child == "dark" else (locc > med + contrast_z * sd))
             sel = ndi.binary_fill_holes(ndi.binary_closing(sel, iterations=2)) & core
+            # that finds the child but draws it too large (a low bar on a smoothed edge): its outline
+            # is where the grey is halfway between the child's middle and the parent
+            inner = ndi.binary_erosion(sel, iterations=max(2, int(round(2 * child_smooth))))
+            if inner.sum() >= 16:
+                half = (float(np.median(locc[inner])) + med) / 2
+                sel = ndi.binary_fill_holes(sel & ((locc < half) if child == "dark" else (locc > half)))
         else:
             try:
                 tc, lo, hi = _mid_threshold(vals)

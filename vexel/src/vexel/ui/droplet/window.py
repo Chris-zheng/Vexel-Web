@@ -824,6 +824,8 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
         self.model_dialog.show()
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
+        from vexel.ui.shared.threads import retire_all
+
         if getattr(self, "batch_window", None) is not None and self.batch_window.is_running():
             self.batch_window.shutdown()
         for name in ("live_window", "review_window", "batch_window"):
@@ -831,10 +833,7 @@ class DropletWindow(DashboardMixin, SettingsMixin, RunMixin, DropletSuggestMixin
                 getattr(self, name).close()
         if self._worker is not None:
             self._worker.cancel()
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(30000)
-        self._stop_probe()
+        retire_all(self, 30000)
         for d in self._preview_dirs:
             shutil.rmtree(d, ignore_errors=True)
         super().closeEvent(event)

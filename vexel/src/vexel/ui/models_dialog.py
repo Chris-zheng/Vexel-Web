@@ -59,6 +59,7 @@ class ModelsDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(2, self.table.horizontalHeader().ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.itemSelectionChanged.connect(lambda: self._update_buttons())
         v.addWidget(self.table)
         row = QHBoxLayout()
         self.import_btn = QPushButton(tr("导入模型…"))
@@ -70,7 +71,7 @@ class ModelsDialog(QDialog):
         self.lineage_btn.setToolTip(tr("这个模型从哪个模型继续训练、用了哪一版训练集、在测试图上和经典方法比的结果"))
         self.lineage_btn.clicked.connect(lambda: self.show_lineage())
         self.disable_btn = QPushButton(tr("停用"))
-        self.disable_btn.setToolTip(tr("不再把这个在本机训练的模型当作我的模型：回到上一版（或经典方法）。模型仍保留，可以再启用"))
+        self.disable_btn.setToolTip(tr("不再把这个在本机训练的模型当作我的模型：回到上一版或标准模型。模型仍保留，可以再启用"))
         self.disable_btn.clicked.connect(lambda: self.disable_selected())
         self.enable_btn = QPushButton(tr("设为我的模型"))
         self.enable_btn.clicked.connect(lambda: self.enable_selected())
@@ -102,9 +103,18 @@ class ModelsDialog(QDialog):
                     cell.setToolTip(card.description)
                 self.table.setItem(i, j, cell)
         self.table.resizeColumnsToContents()
-        self.remove_btn.setEnabled(bool(items))
-        for b in (self.lineage_btn, self.disable_btn, self.enable_btn):
-            b.setEnabled(bool(items))
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        """A standard model can be neither removed nor switched (``vexel.runtime.defaults``)."""
+        from vexel.runtime.defaults import is_standard
+
+        ref = self.selected_ref()
+        std = is_standard(ref)
+        self.lineage_btn.setEnabled(ref is not None)
+        for b in (self.remove_btn, self.disable_btn, self.enable_btn):
+            b.setEnabled(ref is not None and not std)
+        self.remove_btn.setToolTip(tr("标准模型不能删除") if std else "")
 
     def selected_ref(self) -> str | None:
         rows = {i.row() for i in self.table.selectedItems()}
@@ -128,8 +138,8 @@ class ModelsDialog(QDialog):
         ref = ref or self.selected_ref()
         if not ref:
             return None
-        if not status(ref):
-            QMessageBox.information(self, tr("停用"), tr("只有在本机训练的模型可以停用；导入的模型可以删除"))
+        if status(ref) != "我的模型":
+            QMessageBox.information(self, tr("停用"), tr("只有我的模型可以停用"))
             return None
         now = disable(ref)
         self.refresh()
@@ -140,11 +150,13 @@ class ModelsDialog(QDialog):
         from vexel.ui.train_panel import enable, status
 
         ref = ref or self.selected_ref()
-        if not ref or not status(ref):
-            if ref:
-                QMessageBox.information(self, tr("设为我的模型"), tr("只有在本机训练的模型可以设为我的模型；导入的模型在分割设置里直接选用"))
+        if not ref:
             return False
         ok = enable(ref)
+        if not ok:
+            why = "标准模型不用设置：停用我的模型就回到它" if status(ref) == "标准模型" else "只有找颗粒的模型可以设为我的模型"
+            QMessageBox.information(self, tr("设为我的模型"), tr(why))
+            return False
         self.refresh()
         self.changed.emit()
         return ok
@@ -177,7 +189,7 @@ class ModelsDialog(QDialog):
         return True
 
     def remove_selected(self) -> None:
-        from vexel.runtime.model_store import remove
+        from vexel.runtime.model_store import ImportError_, remove
 
         rows = {i.row() for i in self.table.selectedItems()}
         if not rows:
@@ -186,7 +198,11 @@ class ModelsDialog(QDialog):
         ok = QMessageBox.question(self, tr("删除模型"), tr(f"从这台电脑删除 {ref}？用它做过的结果仍记录着它的模型卡，但不能再用它重新计算。"))
         if ok != QMessageBox.StandardButton.Yes:
             return
-        remove(ref)
+        try:
+            remove(ref)
+        except ImportError_ as e:
+            QMessageBox.warning(self, tr("删除模型"), tr(str(e)))
+            return
         self.refresh()
         self.changed.emit()
 

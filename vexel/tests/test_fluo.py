@@ -224,6 +224,21 @@ def test_classical_nuclei_and_cells_match_truth(scene):
     assert len(mc) / n_true >= 0.9
 
 
+def test_cells_with_a_stain_brightest_at_their_borders():
+    """Actin and membrane stains: the border is where the stain is brightest, not dimmest."""
+    from scipy import ndimage as ndi
+
+    yy, xx = np.mgrid[:120, :180].astype(float)
+    centres = [(30, 30), (30, 90), (30, 150), (90, 30), (90, 90), (90, 150)]
+    d = np.array([np.hypot(yy - y, xx - x) for y, x in centres])
+    truth = np.array([[r * 3 + c + 1 for c in range(3)] for r in range(2)]).repeat(60, 0).repeat(60, 1)
+    border = (np.abs((yy % 60) - 30) > 27) | (np.abs((xx % 60) - 30) > 27)
+    stain = ndi.gaussian_filter(np.where(border, 900.0, 300.0), 1.5) + np.random.default_rng(0).normal(0, 15, yy.shape)
+    nuc = np.where(d.min(0) < 10, d.argmin(0) + 1, 0)
+    cells = sg.cells_from_nuclei(nuc, stain, threshold=150.0)
+    assert (cells == truth).mean() > 0.95
+
+
 def test_touching_nuclei_are_split():
     img, t = cells_image(384, 45, seed=3, touching=True, cell_radius=14, nucleus_radius=10)
     c = prep.subtract_offset(img.astype(np.float32), 100)

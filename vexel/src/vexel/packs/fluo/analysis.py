@@ -542,6 +542,8 @@ def _measure(img: FluoImage, s: Settings, seg_c: np.ndarray, meas_c: np.ndarray,
         summary["region"] = [int(v) for v in s.region]
     if seg.note:
         summary["segmentation_note"] = seg.note
+    if seg.nuclei is None and s.nuclear is None and seg.used.startswith("classical") and not s.viability:
+        summary["cells_note"] = "没有核染色：细胞轮廓只按亮度划出，挨在一起的细胞常分不开。请核对轮廓"  # F1 0.39 on Galectin-3 (docs/audit_default_methods.md)
     if seg.details.get("provenance"):
         summary["models"] = [seg.details["provenance"]]  # licence, versions, weight SHA-256 (vexel.runtime.weights)
     if len(df):

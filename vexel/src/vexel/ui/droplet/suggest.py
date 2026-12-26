@@ -199,10 +199,5 @@ class DropletSuggestMixin:
         if self.path is not None:
             self._suggest_tracker().chosen(str(self.path), key, via, bool(getattr(self, "_has_results", False)))
 
-    def _stop_probe(self) -> None:
-        if self._probe_thread is not None:
-            self._probe_thread.quit()
-            self._probe_thread.wait(30000)
-
 
 __all__ = ["DropletSuggestMixin"]

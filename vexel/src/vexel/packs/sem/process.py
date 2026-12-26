@@ -79,12 +79,14 @@ class Param(_catalog.Param):
     """A setting (``vexel.ops.prep.catalog.Param``), plus the SEM recipes' model choice."""
 
     def model_choices(self) -> list[tuple[str, str]]:
-        """Kind "model": no model first, then the imported models with the right output."""
+        """Kind "model": no model first, then the standard one, then the others with the right output."""
+        from vexel.runtime.defaults import is_standard, is_user_model
         from vexel.runtime.model_store import supported, with_head
 
         out = [("", "阈值")]
         if supported() is None:
-            out += [(c.ref, f"模型 {c.id}（{c.version}）") for c in with_head(self.head)]
+            cards = sorted(with_head(self.head), key=lambda c: not is_standard(c.ref))
+            out += [(c.ref, "标准模型" if is_standard(c.ref) else f"自己训练的 {c.version}" if is_user_model(c.ref) else f"模型 {c.id}（{c.version}）") for c in cards]
         return out
 
 

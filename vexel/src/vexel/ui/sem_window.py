@@ -88,6 +88,7 @@ from vexel.ui.sem.common import (
     plan_preview,
 )
 from vexel.ui.sem_canvas import BRUSH_TOOLS, TOOL_HINTS, ImageView
+from vexel.ui.sem.consensus_panel import SemConsensusMixin
 from vexel.ui.sem.suggest_panel import SemSuggestMixin
 from vexel.ui.shared.audit_mixin import AuditQcMixin
 from vexel.ui.toast import WheelGuardFilter
@@ -117,6 +118,7 @@ class SemWindow(
     SemProcessMixin,
     SemManualMeasureMixin,
     SemAutoMeasureMixin,
+    SemConsensusMixin,
     SemSuggestMixin,
     SemExportMixin,
     SemBatchMixin,
@@ -298,6 +300,7 @@ class SemWindow(
         self.adapt_act.setChecked(self._auto_adapt())
         self.adapt_act.setToolTip(tr("选择方法时，按这张图的亮暗、对比度和噪声调整工作流各步的参数（步骤和顺序不变）"))
         self.adapt_act.toggled.connect(lambda on: (_set_config("sem_auto_adapt", bool(on)), self._adapt_cache.clear(), self._show_recipe()))
+        self._add_consensus_action(self.view_menu)  # 比较全部颗粒方法 (sem/consensus_panel)
         self._apply_advanced()
         self._update_tabs()
         for box in self.tabs.findChildren(QComboBox):  # long choices must not widen the panel

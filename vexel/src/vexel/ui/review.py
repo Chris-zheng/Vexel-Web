@@ -877,13 +877,11 @@ class ReviewWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run_dir / CORRECTED_DIR / "report.html")))
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        from vexel.ui.shared.threads import retire_all
+
         if self._train_thread is not None:
             self.cancel_training()
-            self._train_thread.quit()
-            self._train_thread.wait(60000)
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(60000)
+        retire_all(self, 60000)
         super().closeEvent(event)
 
 

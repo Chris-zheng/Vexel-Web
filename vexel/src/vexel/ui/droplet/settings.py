@@ -101,15 +101,17 @@ class SettingsMixin:
 
     def _fill_models(self) -> None:
         """Imported models that find droplets, as choices after the built-in methods."""
+        from vexel.runtime.defaults import is_standard, is_user_model
         from vexel.runtime.model_store import supported, with_head
 
         current = self.seg_combo.currentData()
         while self.seg_combo.count() > 2:
             self.seg_combo.removeItem(2)
         if supported() is None:
-            for card in with_head("droplets"):
+            for card in sorted(with_head("droplets"), key=lambda c: not is_standard(c.ref)):
                 cells = " · " + tr("含细胞计数") if "cells" in (card.output.get("heads") or []) else ""
-                self.seg_combo.addItem(tr("模型") + f" {card.id}（{card.version}）{cells}", f"model:{card.ref}")
+                name = tr("标准模型") if is_standard(card.ref) else tr(f"自己训练的 {card.version}") if is_user_model(card.ref) else tr("模型") + f" {card.id}（{card.version}）"
+                self.seg_combo.addItem(name + cells, f"model:{card.ref}")
         self.seg_combo.setCurrentIndex(max(0, self.seg_combo.findData(current)))
 
     def open_models(self) -> None:

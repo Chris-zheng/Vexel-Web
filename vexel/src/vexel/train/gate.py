@@ -104,9 +104,9 @@ def describe(gate: dict[str, Any], has_current: bool = False, noun: str = "颗�
     """One sentence for the training panel (Chinese; ``vexel.i18n.tr`` translates it)."""
     v = gate["verdict"]
     if v == "unverified":
-        return f"留出的数据只有 {gate['objects']} 个看过的{noun}（至少要 {gate['min_objects']} 个），无法验证：没有启用，可以自己决定是否保留"
+        return f"留出的数据只有 {gate['objects']} 个看过的{noun}（至少要 {gate['min_objects']} 个），无法验证，可以自己看结果决定是否使用"
     text = VERDICTS[v].format(base=base, also="和正在用的模型" if has_current else "")
-    return text + ("：已启用" if gate["enabled"] else "：没有启用")
+    return text + ("：建议使用" if gate["enabled"] else "：不建议使用")
 
 
 __all__ = ["DRAWS", "MIN_OBJECTS", "TILE", "VERDICTS", "bootstrap", "decide", "describe", "n_tiles", "tile_counts"]

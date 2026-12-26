@@ -365,6 +365,34 @@ def _shear_rows(sm: np.ndarray, shift: np.ndarray) -> np.ndarray:
     return out
 
 
+def bright_edges(a: np.ndarray, *, smooth: float = 1.0) -> bool:
+    """Whether the (vertical) lines in ``a`` show as pairs of bright edge peaks, as secondary
+    electron images of lines do: narrow bright peaks whose gaps are alternately the line's body
+    and the space, two different greys. The threshold and gradient definitions then find both
+    flanks of every peak and take each peak for a line; ``peak`` pairs them up."""
+    from scipy import ndimage as ndi
+
+    a = np.asarray(a, IMAGE_DTYPE)
+    if min(a.shape) < 16:
+        return False
+    sm = ndi.gaussian_filter1d(np.nan_to_num(a, nan=float(np.nanmean(a))), smooth, axis=1, mode="nearest") if smooth else a
+    mean = _shear_rows(sm, _skew(sm) * (np.arange(a.shape[0]) - a.shape[0] / 2)).mean(0)
+    pos = [p for p, _ in _find_on_mean(mean, "peak", 0.5, 0.0, 3)]
+    if len(pos) < 4:
+        return False
+    gaps, top = [], []
+    for a_, b_ in zip(pos, pos[1:]):
+        i0, i1 = int(round(a_ + 0.3 * (b_ - a_))), int(round(a_ + 0.7 * (b_ - a_)))
+        gaps.append(float(np.median(mean[i0 : i1 + 1])))
+        top.append(min(mean[int(round(a_))], mean[int(round(b_))]))
+    g = np.array(gaps)
+    if np.mean(np.array(top) - g > 0.25 * float(np.ptp(mean))) < 0.8:  # plateaus, not peaks
+        return False
+    odd, even = g[::2], g[1::2]
+    spread = max(float(np.median(np.abs(odd - np.median(odd)))), float(np.median(np.abs(even - np.median(even)))), 1e-9)
+    return abs(float(np.median(odd) - np.median(even))) > max(5 * spread, 0.05 * float(np.ptp(mean)))
+
+
 def lines_spaces(a: np.ndarray, *, feature: str = "bright", method: str = "threshold", level: float = 0.5, smooth: float = 1.0,
                  average: int = 1, mask: np.ndarray | None = None) -> LineResult:  # fmt: skip
     """CD, space, pitch, LER and LWR of a pattern of vertical lines filling ``a``.
@@ -449,6 +477,8 @@ def lines_spaces(a: np.ndarray, *, feature: str = "bright", method: str = "thres
         "sampled_lines": rows, "missing": float(np.mean([ln["missing"] for ln in res.lines])),
         "slant_deg": math.degrees(math.atan(info["slant_px_per_line"])),
     }  # fmt: skip
+    if method != "peak" and bright_edges(a, smooth=smooth):
+        res.warnings.append("线条两侧有亮边：阈值和最大梯度会把每条亮边当成一条线，线宽和线条数不可信。请把“边缘定义”改为“亮边峰值”")
     if rows < 64:
         res.warnings.append(f"区域只有 {rows} 行：粗糙度至少需要几百行（覆盖若干个相关长度）才可靠")
     if res.summary["missing"] > 0.05:
@@ -462,12 +492,36 @@ def lines_spaces(a: np.ndarray, *, feature: str = "bright", method: str = "thres
 # -- cross-sections ----------------------------------------------------------------------------
 
 
+def _strong_interfaces(mean: np.ndarray, pos: list[float]) -> list[int]:
+    """Indices of the interfaces left when those between two almost equal greys (less than a
+    quarter of the largest step) are taken away one by one, the weakest first."""
+    keep = list(range(len(pos)))
+    while len(keep) > 1:
+        cuts = [0.0, *(pos[i] for i in keep), len(mean) - 1.0]
+        level = []
+        for a_, b_ in zip(cuts, cuts[1:]):
+            i0, i1 = int(round(a_ + 0.2 * (b_ - a_))), int(round(a_ + 0.8 * (b_ - a_)))
+            level.append(float(np.median(mean[i0 : i1 + 1])))
+        step = np.abs(np.diff(level))
+        k = int(np.argmin(step))
+        if step[k] >= 0.25 * step.max():
+            break
+        del keep[k]
+    return keep
+
+
 def layers(a: np.ndarray, *, method: str = "gradient", level: float = 0.5, smooth: float = 1.5, average: int = 1,
            mask: np.ndarray | None = None) -> dict[str, Any]:  # fmt: skip
     """Interfaces of a horizontal layer stack (cross-section), followed across every column;
     thickness of each layer between consecutive interfaces. Positions in pixels (y)."""
     edges, info = track_edges(np.asarray(a).T, method=method, level=level, smooth=smooth, average=average,
                               mask=None if mask is None else mask.T, weak=True)  # fmt: skip
+    strong = _strong_interfaces(info["mean_profile"], [e.start for e in edges]) if len(edges) > 3 else list(range(len(edges)))
+    dropped = len(edges) - len(strong)
+    if dropped >= 3 and dropped >= 0.4 * len(edges):  # mostly stripes or shading, not a stack with one or two faint interfaces
+        edges = [edges[i] for i in strong]
+    else:
+        dropped = 0
     interfaces = []
     for i, e in enumerate(edges):
         r = roughness(e.position)
@@ -482,6 +536,8 @@ def layers(a: np.ndarray, *, method: str = "gradient", level: float = 0.5, smoot
                       "sd": float(np.nanstd(t)) if ok.any() else None, "min": float(np.nanmin(t)) if ok.any() else None,
                       "max": float(np.nanmax(t)) if ok.any() else None, "series": t})  # fmt: skip
     warnings = []
+    if dropped:
+        warnings.append(f"另有 {dropped} 个很弱的界面没有计入：多半是扫描条纹或层内的明暗。如果其中有真的薄层，请只框选那一段再测")
     if not edges:
         warnings.append("没有找到界面：区域内应包含水平的层（必要时先做倾斜校正和背景校平）")
     if abs(math.degrees(math.atan(info["slant_px_per_line"]))) > 2:

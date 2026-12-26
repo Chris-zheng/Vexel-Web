@@ -78,6 +78,7 @@ class SemBatchMixin:
         return m
 
     def _save_method_dialog(self: Any) -> None:
+        from vexel.packs.sem import methods
         from vexel.packs.sem.analysis import RECIPES
 
         row = self.auto_list.currentRow()
@@ -85,9 +86,17 @@ class SemBatchMixin:
             return
         spec = self.ms.analyses[row]
         default = spec.name if spec.name and spec.name != "自动规划" else tr(RECIPES[spec.recipe].label)
+        used = {m.name for m in methods.list_methods()}
+        default = next(n for n in (default, *(f"{default} {i}" for i in range(2, len(used) + 3))) if n not in used)
         name, ok = QInputDialog.getText(self, tr("存为方案"), tr("方案名称（例如“M1 线宽”）："), text=default)
-        if ok and name.strip():
-            self.save_method(name)
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in used and QMessageBox.question(self, tr("存为方案"), tr(f"已有方案“{name}”。用现在的设置替换它吗？"),
+                                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:  # fmt: skip
+            return  # somebody else's, perhaps: never replaced silently
+        self.save_method(name)
 
     def apply_method(self: Any, name: str | None = None, record: bool = True) -> Any:
         from vexel.packs.sem import methods
@@ -273,7 +282,7 @@ class SemBatchMixin:
         queue.progress.connect(_on_progress)
         queue.item_done.connect(_on_item)
         queue.finished.connect(_on_finished)
-        dlg.finished.connect(lambda _code: (queue.cancel(), queue.wait(2000)))
+        dlg.finished.connect(lambda _code: queue.stop())
 
         lay.addWidget(buttons)
         dlg.resize(840, 560)

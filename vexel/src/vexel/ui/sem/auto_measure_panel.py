@@ -155,6 +155,10 @@ class SemAutoMeasureMixin:
         points to (the 推荐 tag's, else this image's appearance), otherwise the tile's own."""
         from vexel.packs.sem.analysis import PRESETS, tile_of
 
+        if tile == "particles":
+            pick = self._consensus_tile_pick()  # 候选: the method the others agree with most (sem/consensus_panel)
+            if pick:
+                return pick
         rec = getattr(self, "recommended", None)
         if rec in PRESETS and tile_of(rec) == tile:
             return rec
@@ -193,17 +197,15 @@ class SemAutoMeasureMixin:
         _set_config("sem_seg_mode", mode)
 
     def _particle_model(self) -> str | None:
-        from vexel.runtime.model_store import supported, with_head
-
+        """我的模型 when the person made one, else the standard model (``vexel.runtime.defaults``)."""
         if self._pmodel is False:
-            from vexel.ui.train_panel import my_model
+            from vexel.ui.train_panel import model_in_use
 
-            models = with_head("particles") if supported() is None else []
-            self._pmodel = my_model() or (models[-1].ref if models else None)  # trained here and switched in, else the newest imported
+            self._pmodel = model_in_use()
         return self._pmodel
 
     def run_model_particles(self) -> Any:
-        """Particles found by the newest imported particle model (the particles recipe, kind "model")."""
+        """Particles found by the model in use (the particles recipe, kind "model")."""
         ref = self._particle_model()
         if ref is None or self.ms is None:
             self.say(tr("还没有导入颗粒模型：文件 → 模型"))
@@ -446,16 +448,17 @@ class SemAutoMeasureMixin:
         return text
 
     def disable_my_model(self, *, ask: bool = True) -> str | None:
-        """停用: 我的模型 is switched off; the model before it (still installed) is used again, or the
-        classical method when there is none. Returns the model now in use."""
-        from vexel.ui.train_panel import disable, my_model
+        """停用: 我的模型 is switched off; the person's model before it (still installed) is used again,
+        or the standard one (the classical method when that is not installed). Returns the model now in use."""
+        from vexel.ui.train_panel import disable, model_in_use, my_model
 
         ref = my_model()
         if ref is None:
             return None
         if ask and QMessageBox.question(self, tr("停用模型"), tr(f"停用 {ref.split('@')[-1]}？模型仍保留在 文件 → 模型 里，可以再启用。")) != QMessageBox.StandardButton.Yes:
             return ref
-        now = disable(ref)
+        disable(ref)
+        now = model_in_use()
         self._pmodel = False
         self._models_changed()
         if now:
@@ -534,14 +537,15 @@ class SemAutoMeasureMixin:
             self.roi_suggest_add_btn.setText(tr("加为训练区域") + f" · {len(self.suggestions)}")
 
     def keep_trained_model(self) -> str | None:
-        """保存模型: the newest trained model becomes 我的模型 (even when it did not beat the classical
-        method on the held-back regions: the person looked at the result and wants it)."""
+        """设为我的模型: the newest trained model becomes the one this window starts with (even when it did
+        not beat the classical method on the held-back regions: the person looked at the result and
+        wants it). The standard model stays as it is; 停用 goes back to it."""
         from vexel.ui.train_panel import enable
 
         res = self.last_training
         if not res:
             return None
-        enable(res["ref"])
+        res["enabled"] = enable(res["ref"])
         self._pmodel = False
         self._models_changed()
         self.select_seg_model(res["ref"])
@@ -697,6 +701,7 @@ class SemAutoMeasureMixin:
             self._tile_group.setExclusive(True)
         self._sync_variants(None)
         self.clear_live_preview()
+        self._consensus_forget()
         if hasattr(self, "run_btn"):
             self.run_btn.setEnabled(False)
         if hasattr(self, "workflow_label"):
@@ -758,6 +763,7 @@ class SemAutoMeasureMixin:
         if hasattr(self, "nav_bar"):
             self._update_nav()  # 下一步 now runs this method
         self._suggestion_followed(key, had_results)  # the suggestion log (sem/suggest_panel)
+        self._consensus_after_choose(key)  # 候选 for a particle method (sem/consensus_panel)
         return True
 
     def _cur_recipe(self) -> str:
@@ -1602,8 +1608,9 @@ class SemAutoMeasureMixin:
             elif an.spec.recipe in PREVIEW_RECIPES:
                 lines.append(f"<span style='color:{colors()['warn']}'>{tr('预览：新的测量，还没有在真实图像上验收')}</span>")
             self.auto_summary.setText("<br>".join(lines))
-        self.auto_notes.setText("\n".join(f"• {tr(w)}" for w in an.warnings))
-        self.auto_notes.setVisible(bool(an.warnings))
+        said = [*an.warnings, *an.extra.get("notes", [])]
+        self.auto_notes.setText("\n".join(f"• {tr(w)}" for w in said))
+        self.auto_notes.setVisible(bool(said))
         df = objects_table([an], unit, f).drop(columns=["analysis", "recipe"], errors="ignore").head(500)
         deletable = an.spec.recipe == "particles" and not an.error
         if self.view._highlight_layer == "auto":

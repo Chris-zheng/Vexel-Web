@@ -9,7 +9,10 @@ TIFF), e.g. ``images/a.tif`` + ``labels/a.png`` - the layout of EMPS (``images/`
 ``segmaps/``) works as it is. Every method runs on every image (the data bar left out when
 the calibration finds one), and each result is matched to the outlines: F1 at IoU 0.5, the
 mean IoU of the matches and the median diameter error; also which method the appearance
-check recommends and how far it is from the best one on that image.
+check recommends and how far it is from the best one on that image. With ``consensus`` also the
+window's own candidates (``packs.sem.consensus``: each 颗粒 method adjusted to the image, both
+polarities, the model) and the one consensus selection picks among them, so the selection is
+scored as the window would make it (no size limit taken from the outlines).
 
 Nothing leaves the computer; the images are never copied into the results.
 """
@@ -37,6 +40,8 @@ class ImageScore:
     appearance: str
     recommended: str | None
     scores: dict[str, dict[str, float]] = field(default_factory=dict)  # method -> f1, mean_iou, diameter_error, seconds
+    window: dict[str, dict[str, float]] = field(default_factory=dict)  # consensus: the window's candidates -> f1, mean_iou, score, seconds
+    consensus: str | None = None  # the candidate consensus selection picked (a key of ``window``)
 
     @property
     def best(self) -> str:
@@ -142,9 +147,10 @@ RECOMMENDED = {("particles", "bright"): "颗粒·亮", ("particles", "dark"): "�
 
 
 def run(folder: str | Path, *, labels: str | None = None, model: str | None = None, sam: bool = False, edge_rule: bool = False,
-        use_ocr: bool = False, log: Callable[[str], None] = print) -> list[ImageScore]:  # fmt: skip
+        use_ocr: bool = False, consensus: bool = False, log: Callable[[str], None] = print) -> list[ImageScore]:  # fmt: skip
     """Score every method on every outlined image in ``folder``. ``sam``: also each method's
-    result refined by the imported SAM; ``edge_rule``: also with the outer-edge rule."""
+    result refined by the imported SAM; ``edge_rule``: also with the outer-edge rule;
+    ``consensus``: also the window's candidates and the consensus pick among them."""
     from vexel.packs.sem.annotate import evaluate
     from vexel.packs.sem.appearance import appearance, recommendation
 
@@ -195,10 +201,18 @@ def run(folder: str | Path, *, labels: str | None = None, model: str | None = No
                 e = evaluate(lab_v, truth)
                 sc.scores[k] = {"f1": round(e["f1"], 4), "mean_iou": round(e["mean_iou"], 4), "diameter_error": round(e["diameter_error"], 4),
                                 "seconds": round(s, 2)}  # fmt: skip
+        if consensus:
+            from vexel.packs.sem.consensus import choose
+
+            for c in choose(img, model=model):
+                e = evaluate(c.labels, truth)
+                sc.window[c.label] = {"f1": round(e["f1"], 4), "mean_iou": round(e["mean_iou"], 4), "score": c.score, "seconds": round(c.seconds, 2)}
+                sc.consensus = sc.consensus or c.label
         out.append(sc)
         b = sc.best
         log(f"{img_path.name}: {n} 个颗粒，外观 {app.name}，推荐 {pick or '—'}"
-            + (f"（F1 {sc.scores[pick]['f1']:.2f}）" if pick else "") + f"，最好 {b}（F1 {sc.scores[b]['f1']:.2f}）")  # fmt: skip
+            + (f"（F1 {sc.scores[pick]['f1']:.2f}）" if pick else "") + f"，最好 {b}（F1 {sc.scores[b]['f1']:.2f}）"
+            + (f"，一致性挑选 {sc.consensus}（F1 {sc.window[sc.consensus]['f1']:.2f}）" if sc.consensus else ""))  # fmt: skip
     return out
 
 
@@ -216,9 +230,21 @@ def summary(scores: list[ImageScore]) -> dict[str, Any]:
     rec = [s for s in scores if s.recommended]
     plain = lambda s: {k: v for k, v in s.scores.items() if "+" not in k}  # noqa: E731 - the methods as they are
     close = [max(x["f1"] for x in plain(s).values()) - s.scores[s.recommended]["f1"] <= 0.05 for s in rec]
-    return {"images": len(scores), "particles": int(sum(s.particles for s in scores)), "methods": per,
-            "recommended": {"images": len(rec), "within_0.05_of_best": float(np.mean(close)) if close else None,
-                            "f1": float(np.mean([s.scores[s.recommended]["f1"] for s in rec])) if rec else None}}  # fmt: skip
+    out = {"images": len(scores), "particles": int(sum(s.particles for s in scores)), "methods": per,
+           "recommended": {"images": len(rec), "within_0.05_of_best": float(np.mean(close)) if close else None,
+                           "f1": float(np.mean([s.scores[s.recommended]["f1"] for s in rec])) if rec else None}}  # fmt: skip
+    con = [s for s in scores if s.window]
+    if con:
+        def sel(group: list[ImageScore]) -> dict[str, Any]:
+            got = [s.window[s.consensus]["f1"] if s.consensus else 0.0 for s in group]
+            top = [max(v["f1"] for v in s.window.values()) for s in group]
+            return {"images": len(group), "f1": float(np.mean(got)), "best_candidate_f1": float(np.mean(top)),
+                    "within_0.05_of_best": float(np.mean([t - g <= 0.05 for g, t in zip(got, top)])),
+                    "seconds": float(np.mean([sum(v["seconds"] for v in s.window.values()) for s in group]))}  # fmt: skip
+
+        many = [s for s in con if s.particles > 5]
+        out["consensus"] = sel(con) | ({"more_than_5_particles": sel(many)} if many else {})
+    return out
 
 
 def write(scores: list[ImageScore], path: str | Path) -> None:

@@ -64,6 +64,7 @@ class RoiSample:
     weights: np.ndarray | None = None  # (H, W) loss weight of the first head's pixels (0.5 on particles nobody reviewed); None: all 1
     pixel_size: float | None = None  # metres per pixel of the image it came from (``RoiTrainConfig.pixel_size`` resamples to one size)
     group: str = ""  # the image it came from: regions of one image share its brightness levels (``_normalise_rois``)
+    levels: tuple[float, float] | None = None  # that image's own 0.5 / 99.5 % levels (one channel), when known
 
     def planes(self) -> np.ndarray:
         """Labels as (k_given, H, W)."""
@@ -612,8 +613,10 @@ def _write_roi_acceptance(out_dir: Path, samples: list[RoiSample], min_area: int
 
 
 def _normalise_rois(rois: list[RoiSample], already_normalised: bool, full_image_percentiles: tuple[float, float] | None) -> list[RoiSample]:
-    """Whole-image 0.5/99.5 % levels (given, or over all regions of the same image, ``RoiSample.group``),
-    for each channel on its own: regions from different images (the training set) keep their own levels."""
+    """Whole-image 0.5/99.5 % levels (``RoiSample.levels``, or given, or over all regions of the same
+    image, ``RoiSample.group``), for each channel on its own: regions from different images (the
+    training set) keep their own levels. The model is used on whole images, so their levels are the
+    right ones: +0.05 F1 after fine-tuning on 32 real images (docs/eval_retraining.md)."""
     if already_normalised:
         return list(rois)
     imgs = [r.image.astype(np.float32) for r in rois]
@@ -630,7 +633,7 @@ def _normalise_rois(rois: list[RoiSample], already_normalised: bool, full_image_
     out = []
     for r, im in zip(rois, imgs):
         chans = im if multi else im[None]
-        levels = levels_of[r.group]
+        levels = [r.levels] if r.levels is not None and not multi else levels_of[r.group]
         n = np.stack([np.clip((ch - lo) / max(float(hi - lo), 1e-6), -0.5, 1.5) for ch, (lo, hi) in zip(chans, levels)]).astype(np.float32)
         out.append(replace(r, image=n if multi else n[0], labels=r.labels.astype(np.int32)))
     return out
@@ -747,6 +750,10 @@ def finetune_from_rois(
     from vexel.train.unet import build, parameters_m, trainable_parameters_m
 
     config.validate()
+    if config.register_model:  # never into a standard model's place
+        from vexel.runtime.defaults import guard
+
+        guard(f"{config.model_id}@{config.version}")
     t0 = time.monotonic()
     dev = resolve_device(config.device)
     task = TASKS[config.task]

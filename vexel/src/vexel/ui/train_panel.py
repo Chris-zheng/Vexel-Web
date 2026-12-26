@@ -73,17 +73,20 @@ def base_checkpoint(model_ref: str | None) -> tuple[str, str] | None:
 
 def base_for(head: str, hint: str = "") -> tuple[str | None, tuple[str, str] | None]:
     """The installed model with output ``head`` to continue training from, and its checkpoint:
-    one named in ``hint`` (e.g. the run's recipe) when it has a checkpoint, else the last one
-    installed with a checkpoint; (None, None) when none has (training starts from scratch)."""
+    one named in ``hint`` (e.g. the run's recipe: the person chose it) when it has a checkpoint,
+    else the standard model; (None, None) when that has none (training starts from scratch).
+    Never another trained model nobody asked for: one person's corrections would leak into
+    another's model."""
+    from vexel.runtime.defaults import default_model
     from vexel.runtime.model_store import supported, with_head
 
     if supported() is not None:
         return None, None
-    cards = list(with_head(head))
-    for c in [c for c in cards if c.ref in hint] + cards[::-1]:
-        b = base_checkpoint(c.ref)
+    std = default_model(head)
+    for ref in [c.ref for c in with_head(head) if c.ref in hint] + ([std] if std else []):
+        b = base_checkpoint(ref)
         if b is not None:
-            return c.ref, b
+            return ref, b
     return None, None
 
 
@@ -263,12 +266,14 @@ class TrainJob(QObject):
         epochs, crops, limit = FINETUNE[self.quality]
         rois = [RoiSample(f"r{i}", (0, 0, smp.image.shape[1], smp.image.shape[0]), np.asarray(smp.image, np.float32),
                           np.asarray(smp.labels["particles"], np.int32), smp.note, classes=smp.classes.get("particles"),
-                          weights=smp.weights.get("particles"), pixel_size=smp.pixel_size, group=smp.group)
+                          weights=smp.weights.get("particles"), pixel_size=smp.pixel_size, group=smp.group, levels=smp.levels)
                 for i, smp in enumerate(self.samples)]  # fmt: skip
         arch = arch_of_checkpoint(_resolve_base_checkpoint(self.base_ref)) or "unet_s"  # fine-tuning keeps the base model's network
         est = finetune_minutes(len(rois), crops, epochs, 192, arch)
         self.progress.emit(f"预计约 {max(est, 0.1):.1f} 分钟（{local_device_label()}，{arch}；最多 {limit / 60:.0f} 分钟）")
-        cfg = RoiTrainConfig(model_id=self.base_ref.split("@")[0], version=self.job_id, arch=arch, epochs=epochs, patch_size=192,
+        from vexel.runtime.defaults import user_model_id
+
+        cfg = RoiTrainConfig(model_id=user_model_id(self.base_ref.split("@")[0]), version=self.job_id, arch=arch, epochs=epochs, patch_size=192,
                              crops_per_roi=crops, lr=1e-3, patience=8, max_seconds=limit, base_model_ref=self.base_ref, register_model=True,
                              classes=tuple(self.classes), **{k: v for k, v in self.options.items() if k in ("pixel_size", "scale_aug", "elastic")})  # fmt: skip
         cancel = threading.Event()
@@ -339,6 +344,11 @@ class TrainJob(QObject):
         else:
             r = run(job, home / "out", log=self._log)
             out, scores, minutes = r.out, r.scores, r.minutes
+        from vexel.runtime.defaults import user_model_id
+        from vexel.runtime.model_store import set_id
+        from vexel.train.tasks import TASKS
+
+        set_id(out, user_model_id(TASKS[self.task].model_id))  # the person's own model, not a version of the shipped one
         check = import_model(out, replace=True)
         res = {"ref": check.card.ref, "scores": scores, "minutes": minutes, "fine_tuned": bool(self.base), "samples": len(bundle.samples),
                "out": str(out), "test": None, "engine": "cloud" if remote else "mixed", "task": self.task}  # fmt: skip
@@ -350,8 +360,9 @@ class TrainJob(QObject):
 
 
     def _gate(self, res: dict[str, Any]) -> None:
-        """Score the new model on the held-back data and decide whether it is switched in
-        (``vexel.train.gate``): ``res["test"]``, ``res["gate"]``, ``res["enabled"]``."""
+        """Score the new model on the held-back data (``vexel.train.gate``): ``res["test"]``,
+        ``res["gate"]`` and ``res["passed"]`` (worth using). It is never switched in here:
+        ``res["enabled"]`` turns true only when the person makes it 我的模型 (``enable``)."""
         from vexel.train.gate import decide
 
         if self.test:
@@ -360,7 +371,8 @@ class TrainJob(QObject):
             res["gate"] = res["test"].pop("gate")
         else:
             res["gate"] = decide({"model": {"f1": 0.0, "objects": 0}, "classical": {"f1": 0.0}})
-        res["enabled"] = res["gate"]["enabled"]
+        res["passed"] = bool(res["gate"]["enabled"])
+        res["enabled"] = False
         res["current"] = self.current_ref
         res["parent"] = self.base_ref if res.get("fine_tuned") else None
         res["trainset"] = self.trainset
@@ -390,9 +402,19 @@ def training_summary(res: dict[str, Any], noun: str = "颗粒", base: str = "经
         text = head + "："
     if g:
         text += tr(describe(g, has_current=bool(t and "current" in t), noun=noun, base=base))
-    if not res["enabled"] and still_listed:
-        text += tr("（文件 → 模型 里仍可选用）")
+    if still_listed:
+        text += tr("。已另存为你自己的模型，只适合和训练图相似的图像；标准模型没有改动")
     return text
+
+
+def _who() -> str:
+    """The computer account that trained a model (a shared computer: whose model is it)."""
+    import getpass
+
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        return ""
 
 
 def write_lineage(res: dict[str, Any]) -> None:
@@ -406,7 +428,7 @@ def write_lineage(res: dict[str, Any]) -> None:
     g = res.get("gate") or {}
     lineage = {"parent": res.get("parent"), "previous": res.get("current"), "trainset": res.get("trainset"), "engine": res.get("engine"),
                "trained": time.strftime("%Y-%m-%d %H:%M"), "test": scores, "verdict": g.get("verdict"), "ci": g.get("ci"),
-               "enabled": bool(res.get("enabled"))}  # fmt: skip
+               "passed": bool(res.get("passed")), "by": _who()}  # fmt: skip
     try:
         update_card(res["ref"], lineage=lineage)
     except (OSError, ValueError):
@@ -428,6 +450,7 @@ def score_on_test(ref: str, test: list[Any], classical: list[Any], current_ref: 
 
     from vexel.packs.sem.annotate import evaluate
     from vexel.plugins import load_model
+    from vexel.runtime.instances import image_levels
     from vexel.train import gate
     from vexel.train.tasks import TASKS
 
@@ -442,10 +465,11 @@ def score_on_test(ref: str, test: list[Any], classical: list[Any], current_ref: 
         truth = smp.labels[head]
         ignore = (getattr(smp, "ignore", None) or {}).get(head, [])
         img = np.asarray(smp.image, np.float32)
-        found = model.instances(img, 0)
-        preds = {"model": found, "classical": cl}
-        if current is not None:
-            preds["current"] = current.instances(img, 0)
+        with image_levels(getattr(smp, "levels", None)):  # as in the whole image, where the model is used
+            found = model.instances(img, 0)
+            preds = {"model": found, "classical": cl}
+            if current is not None:
+                preds["current"] = current.instances(img, 0)
         for k, pred in preds.items():
             r = evaluate(pred, truth, ignore=ignore, detail=True)
             got[k].append((r, max(1, r["objects"])))
@@ -453,7 +477,9 @@ def score_on_test(ref: str, test: list[Any], classical: list[Any], current_ref: 
         offset += gate.n_tiles(truth.shape)
         cm = smp.classes.get(head) if getattr(smp, "classes", None) else None
         if cm is not None and getattr(model, "classes", None):
-            r, t = _class_hits(truth, cm, found, model.instance_classes(img, found))
+            with image_levels(getattr(smp, "levels", None)):
+                kinds = model.instance_classes(img, found)
+            r, t = _class_hits(truth, cm, found, kinds)
             right, total = right + r, total + t
     out: dict[str, Any] = {k: _pool(v) for k, v in got.items()} | {"samples": len(test)}
     for k in names:  # the number of reviewed objects, not the weights
@@ -489,7 +515,7 @@ def record(res: dict[str, Any]) -> None:
 
     h = history()
     h.append({"ref": res["ref"], "date": time.strftime("%Y-%m-%d %H:%M"), "samples": res["samples"], "minutes": round(res["minutes"], 1),
-              "fine_tuned": res["fine_tuned"], "test": res["test"], "enabled": res["enabled"], "engine": res.get("engine"),
+              "fine_tuned": res["fine_tuned"], "test": res["test"], "enabled": False, "passed": bool(res.get("passed")), "by": _who(), "engine": res.get("engine"),
               "cost_usd": res.get("cost_usd"), "task": res.get("task", "sem_particles"), "gate": res.get("gate"),
               "current": res.get("current"), "parent": res.get("parent"), "trainset": res.get("trainset")})  # fmt: skip
     history_path().parent.mkdir(parents=True, exist_ok=True)
@@ -497,10 +523,18 @@ def record(res: dict[str, Any]) -> None:
 
 
 def enable(ref: str) -> bool:
-    """Switch a model trained here in as 我的模型 (the person kept it after seeing its result)."""
+    """Make a model 我的模型 (the person chose it): the starting choice instead of the standard one,
+    until ``disable``. Also an imported model; never the standard one, which is ``disable``'s job."""
     import json
 
+    from vexel.runtime.defaults import is_standard
+    from vexel.runtime.model_store import with_head
+
+    if is_standard(ref):
+        return False
     h = history()
+    if not any(e["ref"] == ref for e in h) and any(c.ref == ref for c in with_head("particles")):
+        h.append({"ref": ref, "date": time.strftime("%Y-%m-%d %H:%M"), "imported": True, "test": None, "enabled": False})
     hit = False
     for e in h:
         if e["ref"] == ref:
@@ -511,14 +545,14 @@ def enable(ref: str) -> bool:
     if hit:  # the newest enabled entry is 我的模型: this one moves to the end
         mine = [e for e in h if e["ref"] == ref]
         h = [e for e in h if e["ref"] != ref] + mine
-    if hit:
+        history_path().parent.mkdir(parents=True, exist_ok=True)
         history_path().write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding="utf-8")
     return hit
 
 
 def disable(ref: str) -> str | None:
-    """停用: a model trained here is no longer 我的模型; the one before it (switched in and still
-    installed) takes over. Returns that one, or None."""
+    """停用: a model is no longer 我的模型; the one the person had chosen before it (still installed)
+    takes over. Returns that one, or None (the standard model)."""
     import json
 
     h = history()
@@ -533,14 +567,18 @@ def disable(ref: str) -> str | None:
 
 
 def status(ref: str) -> str:
-    """A model's place in the history: "我的模型", "已停用", "没有启用", or "" (not trained here)."""
+    """What a model is here: "标准模型", "我的模型", "已停用", "启用过", "自己训练的", or "" (imported)."""
+    from vexel.runtime.defaults import is_standard, is_user_model
+
+    if is_standard(ref):
+        return "标准模型"
     mine = my_model()
     e = next((e for e in reversed(history()) if e["ref"] == ref), None)
     if e is None:
-        return ""
+        return "自己训练的" if is_user_model(ref) else ""
     if ref == mine:
         return "我的模型"
-    return "已停用" if e.get("disabled") else "启用过" if e.get("enabled") else "没有启用"
+    return "已停用" if e.get("disabled") else "启用过" if e.get("kept") else "" if e.get("imported") else "自己训练的"
 
 
 def lineage_text(ref: str) -> str:
@@ -581,16 +619,25 @@ def lineage_text(ref: str) -> str:
 
 
 def my_model() -> str | None:
-    """The newest model trained here that was switched in and is still installed."""
+    """The model the person chose with ``enable`` (the last one still installed), or None: the
+    standard one. Models that versions before 0.8.0b8 switched in by themselves (no ``kept``) do
+    not count: nobody chose them."""
     from vexel.runtime.model_store import supported, with_head
 
     if supported() is not None:
         return None
     installed = {c.ref for c in with_head("particles")}
     for e in reversed(history()):
-        if e.get("enabled") and e["ref"] in installed:
+        if e.get("kept") and e["ref"] in installed:
             return e["ref"]
     return None
+
+
+def model_in_use() -> str | None:
+    """The particle model the windows start with: 我的模型 when there is one, else the standard one."""
+    from vexel.runtime.defaults import default_model
+
+    return my_model() or default_model("particles")
 
 
 def run_tool(parent: Any, title: str, cmd: list[str], text: str, timeout_s: int = 900) -> tuple[bool, str]:

@@ -102,6 +102,7 @@ def model_instances(model: Any, image: Any, *, tta: bool | None = None, pixel_si
 def methods_for(refs: list[str], classical: list[np.ndarray] | None, tta: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """(methods, class methods) for ``score``: "经典方法" from the given labels, then each model."""
     from vexel.plugins import load_model
+    from vexel.runtime.instances import image_levels
 
     methods: dict[str, Any] = {}
     cls: dict[str, Any] = {}
@@ -111,11 +112,16 @@ def methods_for(refs: list[str], classical: list[np.ndarray] | None, tta: bool =
         m = load_model(ref)
 
         def run(s: Any, i: int, m: Any = m) -> np.ndarray:
-            return model_instances(m, s.image, tta=tta, pixel_size=s.pixel_size)
+            with image_levels(s.levels):
+                return model_instances(m, s.image, tta=tta, pixel_size=s.pixel_size)
 
         methods[ref] = run
         if getattr(m, "classes", None):
-            cls[ref] = lambda s, pred, m=m: m.instance_classes(np.asarray(s.image, np.float32), pred, pixel_size=s.pixel_size)
+            def kinds(s: Any, pred: np.ndarray, m: Any = m) -> Any:
+                with image_levels(s.levels):
+                    return m.instance_classes(np.asarray(s.image, np.float32), pred, pixel_size=s.pixel_size)
+
+            cls[ref] = kinds
     return methods, cls
 
 

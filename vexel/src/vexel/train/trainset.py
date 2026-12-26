@@ -146,6 +146,8 @@ class TrainSet:
             labels = np.asarray(it["labels"], np.int32)
             arrays: dict[str, np.ndarray] = {"image": np.asarray(it["image"], np.float32), "labels": labels,
                                              "reviewed": np.asarray(it["reviewed"], bool)}  # fmt: skip
+            if it.get("levels"):
+                arrays["levels"] = np.asarray(it["levels"], np.float32)
             cm = it.get("classes")
             if cm is not None:
                 cm = np.asarray(cm, np.int16)
@@ -218,6 +220,8 @@ class TrainSet:
             smp.pixel_size = self.images.get(r["image"], {}).get("pixel_size")
             smp.classical = dict(r.get("classical") or {})
             smp.group = r["image"]
+            if "levels" in a:  # regions added before 0.8.0b8 have none: pooled over the image's regions
+                smp.levels = (float(a["levels"][0]), float(a["levels"][1]))
             out.append(smp)
         return out
 

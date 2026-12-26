@@ -67,6 +67,10 @@ def main(folder: str) -> int:
         seen += texts(w) + [w.page_bar.buttons["charts"].toolTip()]
         w.show_page("image")
     w.choose_workflow("cells")
+    w.compare_methods(wait=True)  # 比较方法 (S1)
+    seen += texts(w) + [b.toolTip() for b in w.compare_row.shown()] + [w.compare_btn.toolTip(), w.compare_row.info.info_text(), w.statusBar().currentMessage()]
+    w.compare_row.picked.emit(0)
+    seen += [w.statusBar().currentMessage()]
     w.run(wait=True)
     w.edit_link.click()  # 标注与训练
     app.processEvents()

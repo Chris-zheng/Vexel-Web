@@ -720,7 +720,7 @@ class SemPanelBuildersMixin:
           box) → ③ 运行, results; "结果不满意？" leads to
         - 标注与训练: the segmentation outlines are hidden, ≥ 3 training regions are outlined with
           SAM clicks or the brush, the model is trained here or on the online GPU, and the new
-          model's result comes back on the 分割 page (继续微调 / 保存模型)."""
+          model's result comes back on the 分割 page (继续微调 / 设为我的模型)."""
         from qtpy.QtWidgets import QButtonGroup
 
         from vexel.ui.section import Section
@@ -830,6 +830,7 @@ class SemPanelBuildersMixin:
         v.addWidget(self.recipe_tiles)
         self._add_ai_tile()
         self._build_variant_row(v)  # 方法: 颗粒's 灰度阈值 / 亮边屏障 / 环形 / 球形匹配, … (sem/auto_measure_panel)
+        self._build_consensus_row(v)  # 候选: every particle method ranked by agreement (sem/consensus_panel)
         # describing the workflow in words (the AI tile)
         self.ai_box = DescribeBox(tr("例如：统计亮颗粒的粒径分布，忽略边缘的颗粒"),
                                   tr("识别这张图，按描述选择方法、设置、预处理和区域，先试运行再填到下面；联网时用 AI，离线时按关键词规则"))  # fmt: skip
@@ -951,9 +952,9 @@ class SemPanelBuildersMixin:
         self.finetune_btn = QPushButton(tr("继续微调"))
         self.finetune_btn.setToolTip(tr("回到“标注与训练”：再加区域或修正标注，从这个模型继续训练"))
         self.finetune_btn.clicked.connect(lambda: self.set_seg_page("train", mode=self.train_mode))
-        self.keep_model_btn = QPushButton(tr("保存模型"))
+        self.keep_model_btn = QPushButton(tr("设为我的模型"))
         self.keep_model_btn.setObjectName("primary")
-        self.keep_model_btn.setToolTip(tr("把这个模型设为“我的模型”：以后在 ② 分割模型 里默认选它"))
+        self.keep_model_btn.setToolTip(tr("把这个模型设为“我的模型”：以后在 ② 分割模型 里默认选它。标准模型不变，随时可以换回"))
         self.keep_model_btn.clicked.connect(lambda: self.keep_trained_model())
         orow.addWidget(self.finetune_btn)
         orow.addWidget(self.keep_model_btn)

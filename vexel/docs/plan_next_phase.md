@@ -73,7 +73,7 @@ Q3–Q6 已完成（12-15，未提交）：
   - 翻转平均。
 
   数据到了（每类 ≥ 10 个区域）以后：
-  1. 用 `vexel trainset train --no-enable` 加各开关训练；
+  1. 用 `vexel trainset train` 加各开关训练；
   2. 用 `vexel eval` 在固定测试集上比较；
   3. 有提升的才改默认。
 
@@ -182,6 +182,8 @@ P7 已完成（12-20），见 `f0_dataset_candidates.md`：细胞核有三套 CC
 | AS4 | 大模型复核（可选）：看叠加图，指出漏分、错分，给参数建议；用户主动开启 | AS2；`agent/models.py` 的 `send_images` | 3–4 天 |
 
 修正后再训练（5–20 张）沿用 2.1b 的通路，不另做。AS3、AS4 在 AS2 的验证门通过后再决定做不做。
+
+12-25 实测与新顺序见 `plan_segmentation_quality.md`：EMPS 上一致性挑选不要人工即把平均 F1 从 0.48 提到 0.64，AS2 拆成 S1（一致性挑选）、S2（示例点选换方法），另加 S3（荧光轮廓精修）、S4（修正后一键再训练）。
 
 ### 2.7 三个模块的界面统一（12-21 评估，`docs/plan_ui_unification.md`）
 

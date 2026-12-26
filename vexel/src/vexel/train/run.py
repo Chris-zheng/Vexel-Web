@@ -239,10 +239,10 @@ def bundle_classes(job: Job) -> tuple[list[str], bool]:
 def bundle_sets(job: Job, size: int, log: Callable[[str], None], extras: bool = False):  # noqa: ANN201
     """Training and validation crops from the job's bundles: (x, y, mask) and (x, y, mask,
     labels). Every fifth sample (at least one when there are two or more) is held out for
-    validation, so the best epoch is chosen on real images too. Images are normalised whole,
-    then cropped, as the desktop does before tiling. ``extras``: the targets end with the two
+    validation, so the best epoch is chosen on real images too. Images are normalised whole (a
+    region by its image's levels, ``Sample.levels``), then cropped, as the desktop does before tiling. ``extras``: the targets end with the two
     ``class_extras`` channels of the first head."""
-    from vexel.runtime.instances import normalise, targets
+    from vexel.runtime.instances import image_levels, normalise, targets
     from vexel.train.bundle import crops, read
 
     task = TASKS[job.task]
@@ -258,7 +258,8 @@ def bundle_sets(job: Job, size: int, log: Callable[[str], None], extras: bool = 
         for smp in bun.samples:
             held = len(bun.samples) >= 2 and i % 5 == 4
             i += 1
-            smp.image = normalise(smp.image)
+            with image_levels(smp.levels):
+                smp.image = normalise(smp.image)
             area = smp.image.shape[-2] * smp.image.shape[-1]
             one = type(bun)(bun.task, bun.heads, bun.license, bun.customer, [smp], bun.source, bun.classes)
             for img, labs, cms, wms in crops(one, size, rng, max(1, min(16, round(2 * area / size**2))), with_weights=True):

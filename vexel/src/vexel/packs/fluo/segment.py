@@ -5,9 +5,9 @@ Classical routes (no model, always available):
 - ``nuclei_classical``: smoothing, Otsu (or Li for dim nuclei) threshold, holes filled, touching
   nuclei split by a distance-transform watershed whose seeds are at least 0.35 nucleus
   diameters apart;
-- ``cells_from_nuclei``: each nucleus grows into its cell: on a cytoplasm or membrane channel by
-  a watershed seeded with the nuclei and limited to the stained area; without one, by expanding
-  the nuclei a fixed distance (``expand``), never into a neighbour.
+- ``cells_from_nuclei``: each nucleus grows into its cell: with a cytoplasm or membrane channel,
+  each stained pixel goes to the nearest nucleus; without one, by expanding the nuclei a fixed
+  distance (``expand``), never into a neighbour.
 
 Models (``vexel.packs.fluo.models``) run in a separate process. ``segment`` chooses:
 CellSAM by default (non-commercial: used only after the user has accepted that and given a
@@ -96,10 +96,14 @@ def cells_from_nuclei(nuclei: np.ndarray, cytoplasm: np.ndarray | None = None, *
                       threshold: str | float = "li", smooth: float = 1.5, max_expand: float | None = None) -> np.ndarray:  # fmt: skip
     """Cell labels grown from nucleus labels (same numbers: cell i contains nucleus i).
 
-    With ``cytoplasm`` (a cytoplasm or membrane channel): seeded watershed on the inverted,
-    smoothed channel within its stained area (``threshold``), at most ``max_expand`` pixels
-    from the nucleus (default: 3 x the nucleus diameter). Without: nuclei expanded by
-    ``expand`` pixels."""
+    With ``cytoplasm`` (a cytoplasm or membrane channel): within its stained area (``threshold``),
+    each pixel goes to the nearest nucleus (a watershed on the distance), at most ``max_expand``
+    pixels from it (default: 3 x the nucleus diameter), as in 3D (``seg3d.cells_3d``). Without:
+    nuclei expanded by ``expand`` pixels.
+
+    Until 0.8.0b8 the watershed flooded the inverted intensity, which puts the border where the
+    stain is dimmest: with a stain brightest at the border (actin, membranes) that is inside the
+    cells. BBBC007 (16 images, outlined by hand): F1 0.26 then, 0.69 now."""
     from skimage import filters, segmentation
 
     nuc = np.asarray(nuclei, np.int32)
@@ -117,10 +121,8 @@ def cells_from_nuclei(nuclei: np.ndarray, cytoplasm: np.ndarray | None = None, *
         areas = areas[areas > 0]
         d = 2 * np.sqrt(np.median(areas) / np.pi) if areas.size else 20.0
         max_expand = 3.0 * d
-    reach = ndi.distance_transform_edt(nuc == 0) <= max_expand
-    # watershed on the inverted intensity: boundaries fall where the stain is dimmest between cells
-    cells = segmentation.watershed(-c, nuc, mask=fg & reach)
-    return cells.astype(np.int32)
+    dist = ndi.distance_transform_edt(nuc == 0).astype(np.float32)
+    return segmentation.watershed(dist, nuc, mask=fg & (dist <= max_expand)).astype(np.int32)
 
 
 # -- choosing a route -----------------------------------------------------------------------------

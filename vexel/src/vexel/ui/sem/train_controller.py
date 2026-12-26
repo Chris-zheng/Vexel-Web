@@ -151,6 +151,7 @@ class SemTrainMixin:
     def _update_my_model_card(self) -> None:
         if not hasattr(self, "my_model_card"):
             return
+        from vexel.runtime.defaults import is_standard
         from vexel.ui.train_panel import history
 
         ref = self._particle_model()
@@ -162,7 +163,7 @@ class SemTrainMixin:
             self.my_model_info.setText(tr(f"{ref.split('@')[-1]}：留出区域上 F1 {t['model']['f1']:.2f}（经典方法 {t['classical']['f1']:.2f}），"
                                           f"直径误差 {t['model']['diameter_error']:.1%}"))  # fmt: skip
         else:
-            self.my_model_info.setText(tr(f"导入的模型 {ref.split('@')[-1]}"))
+            self.my_model_info.setText(tr("标准模型") if is_standard(ref) else tr(f"导入的模型 {ref.split('@')[-1]}"))
             self.my_model_info.setToolTip(ref)
         ready = self.ms is not None and self.image is not None
         self.my_model_more.setEnabled(ref is not None)
@@ -762,9 +763,9 @@ class SemTrainMixin:
                 self.say(tr("没有该组织的同意，不能上传到云端；可以选本机训练"))
                 return None
         start = self.seg_model.currentData() or self._particle_model()  # 继续微调: from the model shown in ②
-        from vexel.ui.train_panel import my_model
+        from vexel.ui.train_panel import model_in_use
 
-        current = self.seg_model.currentData() or my_model()  # the model in use: the new one must not be worse than it
+        current = self.seg_model.currentData() or model_in_use()  # the new one must not be worse than it
         names = self._class_names()
         job = TrainJob(train, license=license, customer=any_customer, quality=quality, base=base_checkpoint(start), test=test,
                        classical=classical, base_ref=start, consent=consent, classes=names if len(names) >= 2 else None,
@@ -899,21 +900,21 @@ class SemTrainMixin:
         self._train_finish_thread()
         self.last_training = res
         self._models_changed()  # offers the new model in the settings (and forgets the cached choice)
-        self._pmodel = False  # 我的模型 is looked up again: the new one when it was switched in
+        self._pmodel = False  # looked up again (the new one only after 设为我的模型)
         from vexel.ui.train_panel import training_summary
 
         self.train_result.setText(training_summary(res))
         if res.get("cost_usd") is not None:
             self.train_result.setText(self.train_result.text() + tr(f"（Modal 费用约 {res['cost_usd']:.2f} 美元）"))
         self.train_result.show()
-        self.train_use_btn.setVisible(bool(res["enabled"]))
+        self.train_use_btn.setVisible(bool(res["passed"]))
         self._update_train_section()
         self.say(tr("训练完成"))
         self._show_trained_result(res)
 
     def _show_trained_result(self, res: dict[str, Any]) -> Any:
         """显示新的结果: the new model segments this image (the region chosen in ③), replacing the
-        earlier particle results (undo brings them back), and 分割 shows it with 继续微调 / 保存模型."""
+        earlier particle results (undo brings them back), and 分割 shows it with 继续微调 / 设为我的模型."""
         if self.ms is None or self.image is None:
             return None
         i = self.recipe.findData("particles")
@@ -942,8 +943,8 @@ class SemTrainMixin:
 
             text += "<br>" + tr(describe(res["gate"], has_current=bool(t and "current" in t)))
         self.train_outcome_text.setText(f"<b>{text}</b>")
-        self.keep_model_btn.setEnabled(not res.get("enabled"))
-        self.keep_model_btn.setText(tr("已是我的模型") if res.get("enabled") else tr("保存模型"))
+        self.keep_model_btn.setEnabled(True)
+        self.keep_model_btn.setText(tr("设为我的模型"))
         self.train_outcome.show()
         self.improve_row.hide()
         return an

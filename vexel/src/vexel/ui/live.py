@@ -496,11 +496,11 @@ class LiveWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run_dir / "report.html")))
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        from vexel.ui.shared.threads import retire_all
+
         if self._worker is not None:
             self._worker.stop()
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(30000)
+        retire_all(self, 30000)
         super().closeEvent(event)
 
 

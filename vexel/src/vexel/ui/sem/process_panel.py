@@ -121,11 +121,11 @@ class SemProcessMixin:
         self._auto_key = None
         self._refresh()
 
-    def _end_processing(self, wait_ms: int | None = None) -> None:
-        """Stop the processing thread (waiting for it: ``wait_ms``, or until it ends)."""
+    def _end_processing(self) -> None:
+        """Stop the processing thread, waiting until it ends."""
         if self._proc_thread is not None:
             self._proc_thread.quit()
-            self._proc_thread.wait() if wait_ms is None else self._proc_thread.wait(wait_ms)
+            self._proc_thread.wait()
             self._proc_thread, self._proc_job = None, None
 
     def _processing_done(self, result: Any, key: str, processor: Any) -> None:

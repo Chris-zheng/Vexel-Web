@@ -173,18 +173,29 @@ def adapt(preset: Any, a: np.ndarray, mask: np.ndarray | None = None, prof: Prof
         put_r("feature", "bright" if app.kind == "filled_bright" else "dark", looks)
     if preset.recipe == "particles" and sep == "rim" and looks and app.kind in ("bright_rim", "dark_rim"):
         put_r("rim_polarity", app.kind, looks)
-    if preset.recipe == "particles" and sep in ("edge", "rim") and app is not None and app.diameter and app.count >= 4:
+    if preset.recipe == "particles" and sep in ("threshold", "edge", "rim") and not cur.get("model") and app is not None and app.diameter and app.count >= 4:
         want = _clip(max(4.0, 0.35 * app.diameter), rdef["min_diameter"].lo, rdef["min_diameter"].hi, rdef["min_diameter"].step)
         if want < 0.8 * float(cur["min_diameter"]) or want > 1.25 * float(cur["min_diameter"]):
             put_r("min_diameter", want, f"典型颗粒直径约 {app.diameter:.0f} 像素；最小直径取其 35%")
-    for name in ("rim_sensitivity", "sphere_sensitivity"):
-        if preset.recipe == "particles" and name in rdef and cur.get("separation") == ("rim" if name.startswith("rim") else "spheres"):
-            if cnr_r < 0.6:
-                put_r(name, _clip(cur[name] + 0.1, 0, 1, 0.05), faint + "；提高灵敏度以找出较淡的对象")
-            elif noise_r > 1.8:
-                put_r(name, _clip(cur[name] - 0.1, 0, 1, 0.05), noisy + "；降低灵敏度以免把噪声当成对象")
-    if preset.recipe == "particles" and "smooth" in rdef and noise_r > 1.8 and cur["smooth"] < 1.0:
+    # the sphere matching keeps its settings: more or less sensitive, it mistakes the texture of the
+    # particles for small ones and loses their size (docs/audit_default_methods.md)
+    if preset.recipe == "particles" and sep == "rim":
+        if cnr_r < 0.6:
+            put_r("rim_sensitivity", _clip(cur["rim_sensitivity"] + 0.1, 0, 1, 0.05), faint + "；提高灵敏度以找出较淡的对象")
+        elif noise_r > 1.8:
+            put_r("rim_sensitivity", _clip(cur["rim_sensitivity"] - 0.1, 0, 1, 0.05), noisy + "；降低灵敏度以免把噪声当成对象")
+    # not for the sphere matching: it finds the particles' size on the unsmoothed shells
+    if preset.recipe == "particles" and sep != "spheres" and "smooth" in rdef and noise_r > 1.8 and cur["smooth"] < 1.0:
         put_r("smooth", 1.0, noisy + "；轮廓多平滑一些")
+
+    if preset.recipe == "lines" and cur["method"] != "peak" and "method" not in preset.params:
+        from vexel.packs.sem.analysis import _orientation
+        from vexel.packs.sem.metrology import bright_edges
+
+        g = np.asarray(a, np.float32)
+        way = cur["orientation"] if cur["orientation"] != "auto" else _orientation(g)
+        if bright_edges(g.T if way == "horizontal" else g, smooth=float(cur["smooth"])):
+            put_r("method", "peak", "线条两侧有亮边；阈值会把每条亮边当成一条线")
 
     out.preset = replace(preset, params=params, prep=prep)
     return out

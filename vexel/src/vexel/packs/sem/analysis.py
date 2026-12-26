@@ -193,6 +193,8 @@ def _lines(a: np.ndarray, mask: np.ndarray | None, X0: int, Y0: int, sx: float, 
                 an.shapes.append(("polyline", pts, colour, tuple(pts[0]), label))
     an.objects = pd.DataFrame(rows)
     an.extra = {"edge_psd": [ln["ler_left"].get("psd") for ln in res.lines][:1], "freq": [ln["ler_left"].get("freq") for ln in res.lines][:1]}
+    if p["method"] == "peak":  # true of every such measurement: said, but nothing to check on this image
+        an.extra["notes"] = ["线宽按两条亮边的峰值之间计算，通常比外缘窄几个百分点；要绝对线宽请用标样核对"]
     return an
 
 
@@ -867,7 +869,7 @@ PRESETS: dict[str, Preset] = {
                help="先扣除背景亮度不均，再按灰度阈值分割，适合分散在基底上、与背景对比分明的颗粒"),
         Preset("particles_edge", "叠压晶体（亮边）", "particles", params={"separation": "edge", "min_diameter": 16.0},
                prep=[_GAUSS(0.75)], tile="particles", variant="亮边屏障",
-               short="叠压晶体", help="二次电子像中挤在一起、相互压盖的晶体或颗粒，颗粒中心与边一样亮：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并。亮边暗心（中心接近背景或更暗）的颗粒请用“环形颗粒”"),
+               short="叠压晶体", help="二次电子像中挤在一起、相互压盖的晶体或颗粒，颗粒中心与边一样亮：轻度去噪后，按亮边、缝隙与梯度划出每个颗粒的边界，再把边界很弱的相邻块合并。多数图上灰度阈值更准：灰度阈值把挤在一起的颗粒连成一片时再试这个方法，并核对轮廓。亮边暗心（中心接近背景或更暗）的颗粒请用“环形颗粒”"),
         Preset("particles_rim", "环形颗粒（亮边暗心）", "particles", params={"separation": "rim", "min_diameter": 12.0},
                prep=[_st("background")], short="环形颗粒", tile="particles", variant="环形",
                help="边比中心亮（或暗）的颗粒：空心球、病毒衣壳、负染的囊泡与外泌体。先找出亮（暗）边，补上小缺口，每个被围住的中心向外长到边的外缘；"
@@ -882,8 +884,8 @@ PRESETS: dict[str, Preset] = {
         Preset("traces", RECIPES["traces"].label, "traces", prep=[_st("background")]),
         Preset("layers", RECIPES["layers"].label, "layers", prep=[_GAUSS(0.8)], variant="标准"),
         Preset("layers_curved", "弯曲、弱对比的层", "layers", params={"geometry": "curved", "orientation": "auto"},
-               prep=[_st("local_contrast", window=24.0, clip=2.6, blend=0.9), _GAUSS(1.0)],
-               short="弯曲层", tile="layers", variant="弯曲、弱对比", help="弯曲、明暗不均、噪声大的层：先做局部对比度归一化与去噪，再沿层的走向拉平后测厚度"),
+               prep=[_GAUSS(1.0)],  # no local contrast: it turns every layer's plateau into slopes, which read as extra interfaces
+               short="弯曲层", tile="layers", variant="弯曲、弱对比", help="弯曲、噪声大的层：先去噪，再沿层的走向拉平后测厚度"),
         Preset("profile", RECIPES["profile"].label, "profile"),
         Preset("nested", RECIPES["nested"].label, "nested", prep=[_GAUSS(1.0)], variant="膜线围成"),
         Preset("nested_cell", "细胞 → 细胞核", "nested", params={"parent": "ring", "child_method": "robust", "min_diameter": 40.0, "child_max": 0.65},

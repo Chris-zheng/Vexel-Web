@@ -297,32 +297,24 @@ def appearance(image: np.ndarray, *, mask: np.ndarray | None = None, min_diamete
     return Appearance(kind, float(shares[k1]), shares, packing, diameter, len(cands), covered, reasons)
 
 
-SPARSE = 0.05  # candidates covering less than this share of the image: sparse specks
-
-
 def recommendation(app: Appearance) -> tuple[str, dict[str, Any], str] | None:
     """The method (a preset key), its parameters and the reason, for this appearance; None
     when it is unclear.
 
-    Measured on EMPS and synthetic SE images (docs/sem_segmentation_review.md): bright
-    filled particles are outlined best by the edge barrier (叠压晶体), except sparse specks,
-    where it misses the small ones and a threshold is better; dark filled particles by a
-    threshold (the edge barrier on dark particles scores the same on average); rimmed
-    particles by the ring method."""
+    Measured on 252 real images outlined by hand (docs/audit_default_methods.md): filled
+    particles, bright or dark, are outlined best by a grey threshold. The edge barrier (叠压晶体)
+    was the choice for bright ones until 0.8.0b8; on the 123 images it was named for it scored
+    0.14 lower than the threshold (95 % interval 0.09 to 0.19), at every size and coverage. It
+    stays a method to pick by hand and a candidate. Rimmed particles: the ring method."""
     if app.kind == "unclear":
         return None
     d = app.diameter or 0.0
     share = f"{app.confidence:.0%} 的候选颗粒如此"
-    if app.kind == "filled_bright" and app.coverage >= SPARSE:
-        p: dict[str, Any] = {"feature": "bright"}
-        if d:
-            p["min_diameter"] = round(max(4.0, 0.35 * d), 1)
-        return "particles_edge", p, f"颗粒整颗亮（{share}），占图 {app.coverage:.0%}：按亮边与缝隙划界比灰度阈值更稳，挨在一起的颗粒也能分开"
     if app.kind == "filled_bright":
-        return "particles", {"feature": "bright"}, f"颗粒整颗亮（{share}），颗粒稀疏：按灰度阈值分割亮色颗粒"
+        return "particles", {"feature": "bright"}, f"颗粒整颗亮（{share}）：按灰度阈值分割亮色颗粒"
     if app.kind == "filled_dark":
         return "particles", {"feature": "dark"}, f"颗粒整颗暗（{share}）：按灰度阈值分割暗色颗粒"
-    p = {"rim_polarity": app.kind}
+    p: dict[str, Any] = {"rim_polarity": app.kind}
     if d:
         p["min_diameter"] = round(max(4.0, 0.35 * d), 1)
     if app.kind == "bright_rim":

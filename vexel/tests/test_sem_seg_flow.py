@@ -244,12 +244,11 @@ def test_train_then_new_result_continue_or_keep(sem, app, monkeypatch):
     w.finetune_btn.click()
     assert w.train_page.isVisible() and len(w._rois()) == 3
     w.set_seg_page("segment")
-    if not res["enabled"]:
-        assert w.keep_model_btn.isEnabled()
-        w.keep_model_btn.click()
-        assert train_panel.my_model() == res["ref"] and not w.keep_model_btn.isEnabled()
-    else:
-        assert not w.keep_model_btn.isEnabled() and train_panel.my_model() == res["ref"]
+    # saved as the person's own model; the window goes on starting with the standard one until they say otherwise
+    assert res["ref"].startswith("user-") and not res["enabled"] and train_panel.my_model() is None
+    assert w.keep_model_btn.isEnabled()
+    w.keep_model_btn.click()
+    assert train_panel.my_model() == res["ref"] == w._particle_model() and not w.keep_model_btn.isEnabled()
 
 
 # -- opening never processes the image (2026-12-07) ----------------------------------------------------
@@ -527,7 +526,7 @@ def test_confirming_automatic_particles_in_a_region(sem, app):
     w.run_analysis()
     w.finetune_result_btn.click()
     app.processEvents()
-    roi = w.add_training_roi([10, 10, 200, 130])
+    roi = w.add_training_roi([10, 10, 390, 290])  # several particles: one confirmed is a part of them
     w.select_training_roi(0)
     n, rev, pts = w.review_state()
     assert n > 0 and rev == 0 and len(pts) == n  # all found automatically, none looked at

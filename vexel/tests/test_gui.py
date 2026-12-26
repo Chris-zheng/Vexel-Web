@@ -434,7 +434,7 @@ def test_review_window_trains_a_droplet_model_from_corrected_frames(app, hard_ru
     trained: list[str] = []
     w.model_trained.connect(trained.append)
     res = w.train_model(license="test video", customer=False, quality="quick", wait=True)
-    assert res is not None and res["ref"].startswith("vexel-droplet-cells@") and res["samples"] == 1
+    assert res is not None and res["ref"].startswith("user-droplet-cells@") and res["samples"] == 1
     assert trained == [res["ref"]] and w.train_result.text().startswith("新模型")
     assert train_panel.history()[-1]["task"] == "droplet_cells"
     from vexel.runtime.model_store import with_head
@@ -2291,11 +2291,10 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
     assert w.seg_page.isVisible() and w.train_outcome.isVisible()  # the new model's result is shown on 分割
     hist = train_panel.history()
     assert hist[-1]["ref"] == res["ref"] and hist[-1]["enabled"] == res["enabled"]
-    if res["enabled"]:  # a one-epoch model is rarely better; when it is, it becomes 我的模型
-        assert w._particle_model() == res["ref"] and w.my_model_btn.isEnabled()
-    else:
-        assert "没有启用" in w.train_result.text() and train_panel.my_model() != res["ref"]  # shown, but not switched in
-        assert hist[-1]["gate"]["verdict"] in ("worse_classical", "worse_current", "unverified")
+    # shown and offered, never switched in by itself; saved under the person's own id
+    assert not res["enabled"] and train_panel.my_model() is None and w._particle_model() is None
+    assert res["ref"].startswith("user-sem-particles@") and "标准模型没有改动" in w.train_result.text()
+    assert res["passed"] == (hist[-1]["gate"]["verdict"] in ("better", "same"))
     assert res.get("engine") != "roi_finetune"  # no checkpoint to start from: synthetic images and the regions
     # again: the model just trained kept its checkpoint, so this run fine-tunes it on the regions only
     monkeypatch.setitem(train_panel.FINETUNE, "quick", (1, 2, 5.0))
@@ -2312,7 +2311,8 @@ def test_sem_train_from_training_regions(app, tmp_path, monkeypatch):
     assert card_raw(res2["ref"])["lineage"]["parent"] == res["ref"]
     train_panel.enable(res2["ref"])
     w._pmodel = False
-    assert w.disable_my_model(ask=False) in (res["ref"] if res["enabled"] else None, None)  # back to the one before (or the classical method)
+    assert w._particle_model() == res2["ref"]
+    assert w.disable_my_model(ask=False) is None  # back to the standard model (none installed here: the classical method)
     assert train_panel.status(res2["ref"]) == "已停用"
     w.close()
 

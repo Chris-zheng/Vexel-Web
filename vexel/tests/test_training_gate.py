@@ -114,7 +114,7 @@ def test_gate_rules():
     t = _tiles({"model": [(5, 0, 0)] * 2 + [(4, 1, 1)] * 18, "classical": [(0, 3, 5)] * 2 + [(4, 1, 1)] * 18})
     g = gate.decide(_scores(0.85, 0.8, 100), t, 20)
     assert g["enabled"] and g["verdict"] == "same" and g["ci"]["classical"][0] <= 0 < g["ci"]["classical"][1]
-    assert "没有启用" in gate.describe(gate.decide(_scores(0.6, 0.7, 100))) and "无法验证" in gate.describe(gate.decide(_scores(1, 0, 3)))
+    assert "不建议使用" in gate.describe(gate.decide(_scores(0.6, 0.7, 100))) and "无法验证" in gate.describe(gate.decide(_scores(1, 0, 3)))
 
 
 def test_bootstrap_is_paired():
