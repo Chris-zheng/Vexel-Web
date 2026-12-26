@@ -743,17 +743,17 @@ def finetune_from_rois(
     cancel_event: threading.Event | None = None,
 ) -> RoiTrainResult:
     """Fine-tune a Vexel U-Net instance segmenter on 1..N annotated ROIs and export ONNX."""
+    config.validate()
+    if config.register_model:  # never into a standard model's place
+        from vexel.runtime.defaults import guard
+
+        guard(f"{config.model_id}@{config.version}")
     import torch
 
     from vexel.plugins import Dataset, ModelCard, models_dir
     from vexel.train.loop import FitConfig, Part, Pool, fit
     from vexel.train.unet import build, parameters_m, trainable_parameters_m
 
-    config.validate()
-    if config.register_model:  # never into a standard model's place
-        from vexel.runtime.defaults import guard
-
-        guard(f"{config.model_id}@{config.version}")
     t0 = time.monotonic()
     dev = resolve_device(config.device)
     task = TASKS[config.task]

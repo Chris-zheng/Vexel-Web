@@ -65,3 +65,42 @@ def test_old_logs_are_pruned(tmp_path, monkeypatch, n):
     for _ in range(n + 4):
         crash.write_log(RuntimeError, RuntimeError("x"), None)
     assert len(crash.recent_logs(100)) == n
+
+
+def test_garbage_is_collected_on_the_interface_thread_only():
+    """A closed window's leftovers, collected inside a background calculation, crash Qt."""
+    import gc
+    import threading
+
+    from qtpy.QtCore import QCoreApplication
+    from qtpy.QtWidgets import QApplication
+
+    from vexel.ui.shared import garbage
+
+    app = QApplication.instance() or QApplication([])
+    freed: list[int] = []
+
+    class Node:
+        def __init__(self) -> None:
+            self.me = self  # a cycle: only the collector frees it
+
+        def __del__(self) -> None:
+            freed.append(threading.get_ident())
+
+    was = gc.isenabled()
+    try:
+        garbage.collect_on_this_thread()
+        garbage.collect_on_this_thread()  # once is enough
+        assert not gc.isenabled() and len(app.findChildren(garbage._Collector)) == 1
+        t = threading.Thread(target=lambda: [Node() for _ in range(5000)])
+        t.start()
+        t.join()
+        assert freed == []  # nothing was collected on that thread
+        app.findChild(garbage._Collector).check()
+        assert len(freed) == 5000 and set(freed) == {threading.get_ident()}
+        assert app.findChild(garbage._Collector).check() == -1  # nothing due
+    finally:
+        app.findChild(garbage._Collector).deleteLater()
+        QCoreApplication.sendPostedEvents(None, 52)
+        if was:
+            gc.enable()

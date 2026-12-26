@@ -894,6 +894,9 @@ def main(argv: list[str] | None = None) -> int:
 
     argv = sys.argv[1:] if argv is None else argv
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    from vexel.ui.shared.garbage import collect_on_this_thread
+
+    collect_on_this_thread()
     macos_app_name()
     app.setApplicationName("Vexel")
     from vexel.ui.theme import apply as apply_theme

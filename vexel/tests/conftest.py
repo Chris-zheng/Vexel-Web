@@ -27,6 +27,47 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.slow)
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Qt ends the process on a fatal error; on Windows that skips Python's crash report, and
+    pytest holds back what was printed. So fatal messages go to the real stderr."""
+    import os
+    import sys
+
+    try:
+        from qtpy.QtCore import QtMsgType, qInstallMessageHandler
+    except ImportError:
+        return
+    capture = config.pluginmanager.getplugin("capturemanager")
+    if capture is None:
+        return
+    with capture.global_and_fixture_disabled():
+        fd = os.dup(2)
+
+    def show(kind, _context, message) -> None:
+        if kind == QtMsgType.QtFatalMsg:
+            os.write(fd, f"\nQt fatal: {message} [{os.environ.get('PYTEST_CURRENT_TEST')}]\n".encode())
+        else:
+            print(message, file=sys.stderr)
+
+    qInstallMessageHandler(show)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item):
+    """As in the application (``vexel.ui.shared.garbage``): once windows exist, Python's garbage is
+    collected on this thread only, here after each test."""
+    import gc
+    import sys
+
+    if "qtpy.QtWidgets" not in sys.modules:
+        return (yield)
+    gc.disable()
+    try:
+        return (yield)
+    finally:
+        gc.collect()
+
+
 def pytest_runtest_teardown(item: pytest.Item) -> None:
     """Keep the QApplication alive for the whole run. The GUI test files hold it in module
     fixtures; freed when a module ends while windows from earlier tests still exist, Qt aborts the

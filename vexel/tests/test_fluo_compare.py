@@ -55,10 +55,12 @@ def test_two_opinions_keep_the_preferred_order():
     assert [r.key for r in rank(res)][0] != "instanseg"  # three independent opinions: agreement decides
 
 
-def test_choose_ranks_the_methods():
+def test_choose_ranks_the_methods(monkeypatch):
+    from vexel.packs.fluo import models
     from vexel.packs.fluo.consensus import choose
     from vexel.packs.fluo.segment import nuclei_classical
 
+    monkeypatch.setattr(models, "available", lambda _mid: (True, ""))  # installed or not on this computer
     img, _ = cells_image(192, 10, seed=4)
 
     def fake(mid, c, *, nuclear, cytoplasm, pixel_size=None, diameter=None):

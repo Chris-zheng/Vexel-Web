@@ -1479,6 +1479,9 @@ def cmd_brush(args: argparse.Namespace) -> int:
 
     base = Recipe.load(args.recipe)
     app = QApplication.instance() or QApplication(_sys.argv[:1])
+    from vexel.ui.shared.garbage import collect_on_this_thread
+
+    collect_on_this_thread()
     macos_app_name()
     from vexel.ui.theme import apply as apply_theme
 

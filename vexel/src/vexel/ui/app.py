@@ -118,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
 
         os.environ["VEXEL_PREVIEW"] = "1"
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    from vexel.ui.shared.garbage import collect_on_this_thread
+
+    collect_on_this_thread()
     macos_app_name()
     app.setApplicationName("Vexel")
     app.setOrganizationName("Vexel")
