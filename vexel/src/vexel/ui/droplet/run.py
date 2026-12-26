@@ -11,6 +11,7 @@ from typing import Any
 
 from qtpy.QtCore import QThread
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.droplet.common import PREVIEW_FRAMES, parse_positive
 from vexel.ui.worker import RunWorker
@@ -73,7 +74,7 @@ class RunMixin:
         self._set_running(True)
         self.run_status("running", tr("预览中…") if preview else tr("运行中…"))
         self.status.setText(tr("准备中…"))
-        self._thread.start()
+        threads.start(self._thread, self._worker)
         return True
 
     def cancel(self) -> None:
@@ -168,7 +169,7 @@ class RunMixin:
         self.plan_btn.setEnabled(False)
         self.status.setText(tr("正在规划：看数据、起草设置、试运行…"))
         self.describe_box.say(tr("正在规划：看数据、起草设置、试运行…"))
-        self._plan_thread.start()
+        threads.start(self._plan_thread, self._plan_worker)
         self._update_steps()
         return True
 

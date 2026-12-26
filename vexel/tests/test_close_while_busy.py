@@ -58,7 +58,30 @@ del w; gc.collect(); app.processEvents()
 print("alive")
 """
 
+LATE_PREVIEW = """
+from qtpy.QtCore import QCoreApplication, QEvent
+from vexel.packs.fluo import analysis as an
+from vexel.packs.fluo.io import from_array
+from vexel.synthetic.fluo import NAMES, cells_image
+from vexel.ui.fluo_window import FluoWindow
+gc.disable()
+real = an.make_prep
+an.make_prep = lambda *a, **k: time.sleep(3) or real(*a, **k)
+w = FluoWindow(); w.show()
+w.set_image(from_array(cells_image(256, 14, seed=2)[0], list(NAMES), pixel_size=0.325))
+w.open_step("prep"); w.prep_strip.buttons["fluo_background"].click()
+assert w._preview_timer.isActive() and w._preview["thread"] is None
+w.close()
+assert not w._preview_timer.isActive()  # nothing starts after the window closed
+w._start_preview()  # and if something does, its thread outlives the window
+assert w._preview["thread"].isRunning()
+w.deleteLater(); QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+del w; gc.collect(); time.sleep(5); app.processEvents()
+print("alive")
+"""
+
 CASES = {
+    "fluo: preview after closing": LATE_PREVIEW,
     "sem: open another image": OPEN_ANOTHER,
     "sem: preview": ("vexel.ui.sem_window", "SemWindow", "", "w._preview_thread, w._preview_job = busy()"),
     "sem: candidates": ("vexel.ui.sem_window", "SemWindow", "", "w._cons_jobs = [busy()]"),
@@ -114,3 +137,21 @@ def test_retired_threads_are_kept_silent_and_let_go():
     app.processEvents()
     assert got == []  # nobody wants the result any more
     assert T.retire(None) and not any(k is t for k, _ in T._kept)  # let go once it has ended
+
+
+def test_every_background_thread_is_started_through_the_keeper():
+    """``threads.start`` keeps a thread until it has ended; ``thread.start()`` does not."""
+    import re
+    from pathlib import Path
+
+    import vexel.ui
+
+    bad = []
+    for f in Path(vexel.ui.__file__).parent.rglob("*.py"):
+        text = f.read_text(encoding="utf-8")
+        if f.name == "threads.py" or "QThread" not in text:
+            continue
+        names = set(re.findall(r"([\w.]+)\s*=\s*(?:QThread|_Preview)\(", text))
+        bad += [f"{f.name}: {n}.start()" for n in names if re.search(rf"^\s*{re.escape(n)}\.start\(\)", text, re.M)]
+        bad += [f"{f.name}: a QThread with a parent" for _ in re.findall(r"= QThread\([^)]", text)]
+    assert bad == []

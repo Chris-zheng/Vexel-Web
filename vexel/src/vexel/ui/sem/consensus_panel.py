@@ -14,6 +14,7 @@ from typing import Any
 
 from qtpy.QtCore import QObject, Qt, QThread, Signal
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.sem.common import _config, _set_config
 from vexel.ui.shared.candidates import CandidateRow, distinct, outline_thumbnail, to_grey8
@@ -124,7 +125,7 @@ class SemConsensusMixin:
         job.done.connect(self._consensus_ready, Qt.ConnectionType.QueuedConnection)
         job.done.connect(thread.quit)
         self._cons_jobs.append((thread, job))
-        thread.start()
+        threads.start(thread, job)
         return None
 
     def _consensus_ready(self, result: Any) -> None:

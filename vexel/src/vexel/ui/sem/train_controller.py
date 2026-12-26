@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.info import with_info
 from vexel.ui.sem_canvas import TOOL_HINTS
@@ -788,7 +789,7 @@ class SemTrainMixin:
         job.moveToThread(self._train_thread)
         self._train_thread.started.connect(job.run)
         self.task_bar.begin("train", tr("正在训练模型：准备数据"))
-        self._train_thread.start()
+        threads.start(self._train_thread, job)
         self._update_train_section()
         return None
 

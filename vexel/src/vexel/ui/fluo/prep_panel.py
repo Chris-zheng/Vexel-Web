@@ -24,6 +24,7 @@ import numpy as np
 from qtpy.QtCore import QThread, QTimer, Signal
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ops.prep.catalog import CATALOG
 from vexel.packs.fluo import restore as rs
@@ -473,7 +474,7 @@ class FluoPrepMixin:
         th.finished_with.connect(self._preview_done)
         self._preview.update(thread=th, pending=False)
         self.preview_note.setText(tr("正在计算预览…"))
-        th.start()
+        threads.start(th)
 
     def _preview_done(self: Any, key: str, out: Any) -> None:
         th = self._preview["thread"]

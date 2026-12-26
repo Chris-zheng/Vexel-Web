@@ -9,6 +9,7 @@ import numpy as np
 from qtpy.QtCore import Qt, QThread, QTimer
 from qtpy.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.theme import set_tone
 from vexel.ui.sem.common import (
@@ -141,7 +142,7 @@ class SemCalibrationMixin:
         self._job.failed.connect(self._calibration_failed)  # a method: runs on the window's thread, not the worker's
         self._job.done.connect(self._thread.quit)
         self._job.failed.connect(self._thread.quit)
-        self._thread.start()
+        threads.start(self._thread, self._job)
         return True
 
     def _stop_thread(self) -> None:
@@ -330,7 +331,7 @@ class SemCalibrationMixin:
         job.done.connect(self._recommend_ready, Qt.ConnectionType.QueuedConnection)  # a method: runs on the window's thread
         job.done.connect(thread.quit)
         self._rec_jobs.append((thread, job))
-        thread.start()
+        threads.start(thread, job)
         return None
 
     def _recommend_ready(self, result: Any) -> None:

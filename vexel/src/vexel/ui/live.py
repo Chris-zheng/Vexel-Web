@@ -33,6 +33,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.widgets import ACCENT, MUTED, Card, heading, muted
 
@@ -397,7 +398,7 @@ class LiveWindow(QMainWindow):
         self._worker.failed.connect(self._on_failed)
         self._set_running(True)
         self.status.setText(tr("正在建立背景…") if self.mode == "replay" else tr("等待图像…"))
-        self._thread.start()
+        threads.start(self._thread, self._worker)
         return True
 
     def stop(self) -> None:

@@ -14,6 +14,7 @@ from typing import Any
 from qtpy.QtCore import QObject, Qt, QThread, Signal
 from qtpy.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.shared.candidates import CandidateRow, distinct, outline_thumbnail, to_grey8
 
@@ -114,7 +115,7 @@ class FluoCompareMixin:
         job.done.connect(self._compared, Qt.ConnectionType.QueuedConnection)
         job.done.connect(thread.quit)
         self._cmp_jobs.append((thread, job))
-        thread.start()
+        threads.start(thread, job)
         return None
 
     def _compared(self, result: Any) -> None:

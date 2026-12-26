@@ -17,6 +17,7 @@ from typing import Any
 
 from qtpy.QtCore import QCoreApplication, QObject, QThread, Signal
 
+from vexel.ui.shared import threads
 from vexel.core import suggestion_log
 from vexel.i18n import tr
 from vexel.packs.droplet import suggest as sg
@@ -126,7 +127,7 @@ class DropletSuggestMixin:
         self._probe_worker.moveToThread(self._probe_thread)
         self._probe_thread.started.connect(self._probe_worker.run)
         self._probe_worker.finished.connect(self._on_probed)
-        self._probe_thread.start()
+        threads.start(self._probe_thread, self._probe_worker)
 
     def _on_probed(self, path: Path, fp: Any) -> None:
         thread, worker = self._probe_thread, self._probe_worker

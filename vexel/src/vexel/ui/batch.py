@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.batch.design import Design, DesignError, format_settings, scan_folder
 from vexel.engine import Recipe
 from vexel.i18n import tr
@@ -297,7 +298,7 @@ class BatchWindow(QWidget):
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         self._update_buttons()
-        self._thread.start()
+        threads.start(self._thread, self._worker)
         return True
 
     def cancel(self) -> None:

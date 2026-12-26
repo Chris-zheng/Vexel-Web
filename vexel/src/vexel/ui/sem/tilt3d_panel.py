@@ -11,6 +11,7 @@ from qtpy.QtCore import QObject, Qt, QThread, Signal
 from qtpy.QtGui import QGuiApplication
 from qtpy.QtWidgets import QDoubleSpinBox, QFileDialog, QTableWidgetItem
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.workflow import TAB_3D
 
@@ -207,7 +208,7 @@ class SemTilt3DMixin:
         self._tilt_thread.started.connect(self._tilt_job.run)
         self._tilt_job.done.connect(self._tilt_done)
         self._tilt_job.failed.connect(self._tilt_failed)
-        self._tilt_thread.start()
+        threads.start(self._tilt_thread, self._tilt_job)
         self._set_buttons()
         return None
 

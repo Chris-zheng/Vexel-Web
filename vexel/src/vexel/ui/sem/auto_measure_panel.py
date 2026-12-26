@@ -40,6 +40,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.theme import colors, set_tone
 from vexel.ui.info import InfoButton, with_info
@@ -1051,7 +1052,7 @@ class SemAutoMeasureMixin:
         # a bound method of the window, never a lambda: Qt then runs it in the window's thread (a
         # lambda would run in the worker's, where waiting for the worker aborts the program)
         self._preview_job.done.connect(self._preview_ready)
-        self._preview_thread.start()
+        threads.start(self._preview_thread, self._preview_job)
         return None
 
     def _preview_ready(self, res: Any, rev: int | None = None) -> Any:
@@ -1243,7 +1244,7 @@ class SemAutoMeasureMixin:
         self._plan_thread.started.connect(self._plan_job.run)
         self._plan_job.done.connect(self._plan_ready)
         self._plan_job.failed.connect(self._plan_failed)  # a method: queued to the window's thread
-        self._plan_thread.start()
+        threads.start(self._plan_thread, self._plan_job)
         self._set_buttons()
         return None
 

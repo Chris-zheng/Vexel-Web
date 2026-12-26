@@ -24,6 +24,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo import timelapse as tlm
@@ -150,7 +151,7 @@ class FluoTimeLapseMixin:
             job.run()
             return self.timelapse is not None
         self._track_job = job
-        self._track_thread = QThread(self)
+        self._track_thread = QThread()
         job.moveToThread(self._track_thread)
         self._track_thread.started.connect(job.run)
         job.done.connect(self._tracking_done)
@@ -159,7 +160,7 @@ class FluoTimeLapseMixin:
         job.failed.connect(self._track_thread.quit)
         self._track_thread.finished.connect(self._track_thread_finished)
         self.track_stop.show()
-        self._track_thread.start()
+        threads.start(self._track_thread, job)
         return True
 
     def stop_tracking(self: Any) -> None:

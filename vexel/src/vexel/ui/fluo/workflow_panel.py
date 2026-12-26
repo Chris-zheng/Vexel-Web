@@ -34,6 +34,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.packs.fluo import analysis as an
 from vexel.packs.fluo import models
@@ -340,7 +341,7 @@ class FluoWorkflowMixin:
             self._done(res)
             return True
         self._job = _Job(self._analysis_image(), s, runner)
-        self._thread = QThread(self)
+        self._thread = QThread()
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)
         self._job.step.connect(step)
@@ -349,7 +350,7 @@ class FluoWorkflowMixin:
         self._job.done.connect(self._thread.quit)
         self._job.failed.connect(self._thread.quit)
         self._thread.finished.connect(self._thread_finished)
-        self._thread.start()
+        threads.start(self._thread, self._job)
         return True
     def _thread_finished(self) -> None:
         if self._thread is not None:

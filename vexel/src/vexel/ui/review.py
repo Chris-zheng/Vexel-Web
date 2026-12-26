@@ -34,6 +34,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.engine.corrections import Corrections, Edit
 from vexel.engine.review import CORRECTED_DIR, FrameInspector, rerun_with_corrections, review_adapter
 from vexel.i18n import tr
@@ -477,7 +478,7 @@ class ReviewWindow(QMainWindow):
         job.epoch.connect(self._train_epoch, queued)
         job.done.connect(self._train_done, queued)
         job.failed.connect(self._train_failed, queued)
-        self._train_thread.start()
+        threads.start(self._train_thread, job)
         self._update_train()
         self.train_info.setText(tr("训练中…") + (" · " + tr(f"从 {ref} 继续") if ref else " · " + tr("从头训练")))
         return None
@@ -840,7 +841,7 @@ class ReviewWindow(QMainWindow):
         self.apply_btn.setEnabled(False)
         self._update_train()  # no training while the run is recomputed
         self.status.setText(tr("重算中…"))
-        self._thread.start()
+        threads.start(self._thread, self._worker)
         return True
 
     def _release(self) -> None:

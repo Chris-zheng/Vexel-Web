@@ -16,6 +16,8 @@ import gc
 
 from qtpy.QtCore import QCoreApplication, QObject, QTimer
 
+from vexel.ui.shared import threads
+
 INTERVAL_MS = 1000
 
 
@@ -30,6 +32,7 @@ class _Collector(QObject):
     def check(self) -> int:
         """Collect the oldest generation that is due (as the automatic collector would); returns
         its number, -1 when none is."""
+        threads.prune()
         due = [n > limit > 0 for n, limit in zip(gc.get_count(), gc.get_threshold())]
         if not due[0]:
             return -1

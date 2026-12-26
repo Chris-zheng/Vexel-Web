@@ -22,6 +22,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from vexel.ui.shared import threads
 from vexel.i18n import tr
 from vexel.ui.theme import colors
 from vexel.ui.preferences import (
@@ -77,7 +78,7 @@ class SemProcessMixin:
         self._proc_thread.started.connect(self._proc_job.run)
         self._proc_job.done.connect(self._processing_done)
         self._proc_job.failed.connect(self._processing_failed)
-        self._proc_thread.start()
+        threads.start(self._proc_thread, self._proc_job)
         from vexel.packs.sem.process import OPS
 
         names = [tr(OPS[st.op].label) for st in self.ms.processing.active() if st.op in OPS]
@@ -98,7 +99,7 @@ class SemProcessMixin:
         self._auto_job.done.connect(self._auto_done)
         self._auto_job.step.connect(self._auto_step)
         self.task_bar.begin("auto", tr(f"正在分割：{len(todo)} 项"), len(todo))
-        self._auto_thread.start()
+        threads.start(self._auto_thread, self._auto_job)
         self.say(tr("自动测量计算中…"))
 
     def _auto_step(self, i: int, n: int, name: str) -> None:

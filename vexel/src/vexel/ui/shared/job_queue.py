@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from qtpy.QtCore import QObject, Qt, QThread, Signal
+from vexel.ui.shared import threads
 
 
 class CancellationToken:
@@ -122,7 +123,7 @@ class AsyncJobQueue(QObject):
         self._thread = thread
         self._worker = worker
         self.started.emit(len(items))
-        thread.start()
+        threads.start(thread, worker)
         return token
 
     def cancel(self) -> None:
